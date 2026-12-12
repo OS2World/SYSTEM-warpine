@@ -12,11 +12,26 @@
 //! `resvg` and kept in a cache (ADR-0177). Warpine's own code takes icons from here
 //! by name, and so do Warpine's applications, through `WrpLoadIcon`
 //! (`warpine_api.rs`). The system icons (`SPTR_*`) stay `assets.rs`'s.
+//!
+//! Two named packs sit beside it (ADR-0194): the Tango Icon Theme
+//! (`tango.pack`, CC0-1.0, its PDF icons LGPL-2.1) and KDE's Oxygen Icons
+//! (`oxygen.pack`, LGPL-3.0-or-later), each its theme's own 16- and 32-pel
+//! PNGs in the same format (`assets/src/icon_packs.py`). A name with their
+//! prefix, `tango:folder` or `oxygen:folder`, is looked up there; any other
+//! name is Breeze's, which stays Warpine's look. They have no SVG sources:
+//! at a display scale their icons are scaled from the PNG.
 
 use super::assets::decode_rgba;
 
 /// The pack (`breeze_library.py` describes its format).
 static PACK: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icons/breeze.pack"));
+/// The named packs (ADR-0194; `icon_packs.py` builds them).
+static TANGO: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icons/tango.pack"));
+static OXYGEN: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icons/oxygen.pack"));
+/// The named packs by their prefix (without the colon).
+const NAMED_PACKS: [(&str, &[u8]); 2] = [("tango", TANGO), ("oxygen", OXYGEN)];
+/// The separator of a named pack's prefix.
+const PACK_PREFIX: char = ':';
 /// The sources pack (`breeze_library.py … --svg`).
 static SVG_PACK: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icons/breeze-svg.pack"));
 
@@ -105,10 +120,22 @@ fn u32_at(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(data.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
-/// Icon `name` (a Breeze name such as `folder-documents`) at the size
-/// [`served_size`] gives for `cx`; `None` for a name the library lacks.
+/// The pack a name is looked up in and the name there: a named pack's for
+/// `tango:…` / `oxygen:…`, `None` for another prefix; Breeze's otherwise.
+fn pack_of(name: &str) -> Option<(&'static [u8], &str, bool)> {
+    match name.split_once(PACK_PREFIX) {
+        None => Some((PACK, name, false)),
+        Some((prefix, rest)) => NAMED_PACKS.iter().find(|&&(p, _)| p == prefix).map(|&(_, data)| (data, rest, true)),
+    }
+}
+
+/// Icon `name` (a Breeze name such as `folder-documents`, or a named
+/// pack's, `tango:folder`) at the size [`served_size`] gives for `cx`;
+/// `None` for a name the library lacks.
 pub fn icon(name: &str, cx: u32) -> Option<Icon> {
-    icon_in(PACK, name, cx)
+    if name.len() > MAX_ICON_NAME { return None; }
+    let (data, name, _) = pack_of(name)?;
+    icon_in(data, name, cx)
 }
 
 fn icon_in(data: &[u8], name: &str, cx: u32) -> Option<Icon> {
@@ -204,13 +231,16 @@ static RENDERS: std::sync::Mutex<Option<Renders>> = std::sync::Mutex::new(None);
 
 /// Icon `name` rendered from its SVG source at `px` × `px` pixels (ARGB,
 /// top row first), for a display scale (ADR-0177); `None` for a name the
-/// library lacks or a size outside 1 to 512. Kept in a cache.
+/// library lacks, a named pack's (no sources) or a size outside 1 to 512.
+/// Kept in a cache.
 pub fn render(name: &str, px: u32) -> Option<std::sync::Arc<super::surface::HostImage>> {
     if name.is_empty() || name.len() > MAX_ICON_NAME || !(MIN_RENDER..=MAX_RENDER).contains(&px) { return None; }
     let key = (name.to_string(), px);
     if let Some(hit) = RENDERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| c.get(&key)) {
         return Some(hit.clone());
     }
+    // A named pack has no sources (ADR-0194).
+    if pack_of(name)?.2 { return None; }
     let image = std::sync::Arc::new(render_in(SVG_PACK, name, px)?);
     let mut cache = RENDERS.lock().unwrap_or_else(|e| e.into_inner());
     let cache = cache.get_or_insert_with(Default::default);
@@ -335,6 +365,39 @@ mod tests {
         let chosen = svg.source_for(n, 20).unwrap();
         let size = (first..first + count).map(|i| svg.source(i).unwrap()).find(|&(_, s)| s == chosen).unwrap().0;
         assert!(size >= COLOUR_SOURCE, "folder at 20 from a {size}-pel source");
+    }
+
+    /// The named packs (ADR-0194) open, sorted, every image its size;
+    /// their icons are found by prefix, and differ from Breeze's.
+    #[test]
+    fn named_packs_are_found_by_their_prefix() {
+        for (prefix, data) in NAMED_PACKS {
+            let pack = Pack::open(data).unwrap_or_else(|| panic!("{prefix} opens"));
+            assert!(pack.names > 200, "{prefix}: {}", pack.names);
+            let mut last: &[u8] = b"";
+            for i in 0..pack.names {
+                let (n, small, large) = pack.entry(i).expect("an entry");
+                assert!(n > last, "{prefix} sorted at {i}");
+                last = n;
+                for (img, size) in [(small, SMALL), (large, LARGE)] {
+                    let (w, h, _) = decode_rgba(pack.image(img).unwrap()).expect("decodes");
+                    assert_eq!((w, h), (size, size), "{prefix}:{} at {size}", String::from_utf8_lossy(n));
+                }
+            }
+            for name in ["folder", "user-trash", "text-x-generic", "go-home"] {
+                let named = format!("{prefix}:{name}");
+                let big = icon(&named, 32).unwrap_or_else(|| panic!("{named}"));
+                assert_eq!((big.size, icon(&named, 16).unwrap().size), (32, 16));
+                assert!(big.rgba.chunks(4).any(|p| p[3] > 0), "{named} is not empty");
+                assert_ne!(big.rgba, icon(name, 32).unwrap().rgba, "{named} is not Breeze's");
+                assert!(render(&named, 64).is_none(), "no sources for {named}");
+            }
+            assert!(icon(&format!("{prefix}:no-such-icon"), 32).is_none());
+            assert!(icon(&format!("{prefix}:"), 32).is_none());
+        }
+        assert!(icon("papirus:folder", 32).is_none(), "an unknown pack");
+        assert!(icon(":folder", 32).is_none());
+        assert!(icon("tango:tango:folder", 32).is_none());
     }
 
     /// A damaged pack is refused, not read past its end.

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **Tango and Oxygen as named icon packs** (ADR-0194): the Tango Icon Theme (CC0-1.0) and KDE's Oxygen Icons (LGPL-3.0-or-later), each theme's own 16- and 32-pel PNGs, embedded beside Breeze's library and asked for by a prefix: `WrpLoadIcon("tango:folder", 32)`, `oxygen:user-trash`, also in a package manifest's library icon. Breeze stays Warpine's look. 223 and 1,593 names; the pinned archives are checked by SHA-256 and cut reproducibly into subsets kept as source (`assets/src/icon_packs.sh`, `icon_packs.py`). `pm_icon_library_test` shows a Tango and an Oxygen row.
+
 ## [0.0.37] - 2026-12-12
 
 ### Changed

@@ -10648,7 +10648,7 @@ fn independent_programs_share_one_desktop() {
     let (a, b) = (first.wait_with_output().unwrap(), second.wait_with_output().unwrap());
     for out in [&a, &b] {
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("pm_icon_library_test: done 6/6"), "{text}");
+        assert!(text.contains("pm_icon_library_test: done 8/8"), "{text}");
     }
     let started = std::fs::read_to_string(&log).unwrap_or_default().matches("desktop server: SDL video driver").count();
     assert_eq!(started, 1, "one desktop server for both programs");
@@ -11095,7 +11095,8 @@ fn gui_popup_cascades_at_scale_two_match_the_golden() {
 
 /// pm_icon_library_test: KDE's Breeze Icons by name through WrpLoadIcon
 /// (WARPINE.11): 32 and 16 pels, an alias, an unknown name failing,
-/// WinDestroyPointer.
+/// WinDestroyPointer; the named packs, `tango:` and `oxygen:` (ADR-0194),
+/// and an unknown pack's prefix failing.
 #[test]
 fn icon_library_gives_breeze_icons_by_name() {
     let sample = "samples/pm_icon_library_test/pm_icon_library_test.exe";
@@ -11104,10 +11105,11 @@ fn icon_library_gives_breeze_icons_by_name() {
     let script = dir.path().join("session.script");
     std::fs::write(&script, "1500 quit\n").unwrap();
     let out = run_gui_script_env(sample, &script, true, &[]);
-    assert!(!out.contains("FAIL") && out.contains("pm_icon_library_test: done 6/6"), "{out}");
+    assert!(!out.contains("FAIL") && out.contains("pm_icon_library_test: done 8/8"), "{out}");
 }
 
-/// The icons drawn with WinDrawPointer: a row at 32 pels, one at 16.
+/// The icons drawn with WinDrawPointer: a row at 32 pels, one at 16, then
+/// the same names from Tango and from Oxygen at 32.
 #[test]
 fn gui_icon_library_matches_golden() {
     check_gui_golden("pm_icon_library", "samples/pm_icon_library_test/pm_icon_library_test.exe",

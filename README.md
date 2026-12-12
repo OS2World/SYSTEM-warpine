@@ -116,7 +116,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3562 unit tests and 416 integration tests (these need /dev/kvm)
+cargo test                                  # 3563 unit tests and 416 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
@@ -138,6 +138,7 @@ The hook runs the tests inside `systemd-run --user --scope` with hard caps (24 G
 GNU General Public License, version 3 or (at your option) any later version ([LICENSE](LICENSE)); the guest crates in `crates/` too, so programs built with them are under the GPL ([ADR-0076](doc/adr/0076-guest-crates-stay-gpl-and-the-binary-carries-its-font-notices.md)). Built into the binary, with their notices printed by `warpine --licenses`:
 - the IBM Plex families ([`vendor/ibm-plex`](vendor/ibm-plex), © IBM Corp., SIL Open Font License 1.1, [`LICENSE.txt`](vendor/ibm-plex/LICENSE.txt)) and GNU Unifont (`vendor/unifont`, GPL-2.0-or-later with the font embedding exception, [`LICENSE.txt`](vendor/unifont/LICENSE.txt), or [OFL 1.1](vendor/unifont/OFL-1.1.txt));
 - KDE's [Breeze Icons](https://github.com/KDE/breeze-icons) and [Breeze cursors](https://github.com/KDE/breeze/tree/master/cursors) (© Uri Herrera, the KDE Visual Design Group and others, LGPL-3.0-or-later, [`assets/LICENSES/LGPL-3.0-or-later.txt`](assets/LICENSES/LGPL-3.0-or-later.txt); SVG sources in [`assets/src/breeze`](assets/src/breeze), [ADR-0147](doc/adr/0147-breeze-icons-and-pointers.md); the whole icon set as Warpine's icon library, its source archive [`assets/src/breeze-icons.tar.gz`](assets/src/breeze-icons.tar.gz), [ADR-0164](doc/adr/0164-breeze-icon-library.md));
+- the [Tango Icon Theme](https://git.golem.linux.it/matteobin/tango-icon-theme) (the Tango Desktop Project and its contributors, CC0-1.0, its PDF icons LGPL-2.1) and KDE's [Oxygen Icons](https://github.com/KDE/oxygen-icons) (© Nuno Pinheiro, David Vignoni, David Miller, Johann Ollivier Lapeyre, Kenneth Wimer, Riccardo Iaconelli and others, LGPL-3.0-or-later), as named icon packs (`tango:` / `oxygen:`), their 16- and 32-pel PNGs with their licence files in [`assets/src/tango-icons-16-32.tar.gz`](assets/src/tango-icons-16-32.tar.gz) and [`assets/src/oxygen-icons-16-32.tar.gz`](assets/src/oxygen-icons-16-32.tar.gz), [ADR-0194](doc/adr/0194-named-icon-packs.md);
 - Warpine's own sounds and help library in [`assets/`](assets/README.md), under [CC-BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) ([`LICENSES/CC-BY-SA-4.0.txt`](assets/LICENSES/CC-BY-SA-4.0.txt)).
 
 ## Trademarks

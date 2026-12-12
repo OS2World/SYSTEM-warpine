@@ -40,7 +40,9 @@ APIRET APIENTRY WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin);
 APIRET APIENTRY WrpQueryRuntimeBlock(PULONG *ppBlock);
 
 /* An icon of Warpine's icon library (ADR-0164: KDE's Breeze Icons) by its
- * Breeze name, such as "folder-documents" or "drive-harddisk": a new
+ * Breeze name, such as "folder-documents" or "drive-harddisk", or of a
+ * named pack by its prefix, "tango:folder" or "oxygen:folder" (ADR-0194,
+ * the Tango and Oxygen themes): a new
  * pointer, 16 x 16 for cx up to 24, else 32 x 32 (0: the system's icon
  * size), for WinDrawPointer, WM_SETICON or a Workplace object's icon; free
  * it with WinDestroyPointer. NULLHANDLE (PMERR_RESOURCE_NOT_FOUND) for a

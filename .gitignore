@@ -26,7 +26,7 @@ samples/**/*.lib
 # The 32-bit copy of bsesub.h the VIO samples generate (samples/bsesub32.mk)
 build-bsesub32/
 *.gz
-# The icon library's source is kept (ADR-0164)
+# The icon packs' sources are kept (ADR-0164, ADR-0194)
 !/assets/src/*-icons*.tar.gz
 # Runtime artifacts from OS/2 sample apps
 test.txt

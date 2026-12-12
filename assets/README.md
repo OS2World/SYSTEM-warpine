@@ -23,6 +23,20 @@ Every file here is embedded in the `warpine` binary (`src/gui/assets.rs`,
   source is the commit's archive, kept whole in `src/breeze-icons.tar.gz`
   (checked against `library-tarball` in `src/breeze.sha256`).
   `src/breeze_library.py` renders it (called by `src/breeze.sh`).
+- **The named icon packs** (`icons/tango.pack`, `icons/oxygen.pack`,
+  ADR-0194): the [Tango Icon Theme](https://git.golem.linux.it/matteobin/tango-icon-theme)
+  (tag 0.9.0, the Tango Desktop Project and its contributors), under
+  [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
+  (`LICENSES/CC0-1.0.txt`) but for its PDF icons, under the GNU Lesser
+  General Public License 2.1 (`LICENSES/LGPL-2.1.txt`); and KDE's
+  [Oxygen Icons](https://github.com/KDE/oxygen-icons) (tag v6.33.0, © Nuno
+  Pinheiro, David Vignoni, David Miller, Johann Ollivier Lapeyre, Kenneth
+  Wimer, Riccardo Iaconelli and others), LGPL-3.0-or-later. Each theme's
+  own 16- and 32-pel PNGs, unchanged; their source, with each theme's
+  licence files, is `src/tango-icons-16-32.tar.gz` and
+  `src/oxygen-icons-16-32.tar.gz`, cut from the pinned archives by
+  `src/icon_packs.sh` (checked by SHA-256) and packed by
+  `src/icon_packs.py`.
 - **Everything else** (the sounds, the help library and the scripts' own
   work): Warpine's own, under the
   [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)

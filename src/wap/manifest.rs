@@ -27,7 +27,7 @@
 //! version = "1.2.0"               # required: 1 to 4 numbers
 //! program = "NOTES.EXE"           # required: a file in the package
 //! description = "Takes notes"     # optional
-//! icon = "accessories-text-editor"   # optional: a Breeze icon (ADR-0164)
+//! icon = "accessories-text-editor"   # optional: a Breeze icon (ADR-0164), or a named pack's, "tango:folder" (ADR-0194)
 //! icon-file = "NOTES.ICO"         # optional, instead: a file in the package
 //!
 //! [file-types]                    # optional
@@ -463,7 +463,7 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     let icon = match (string("package", "icon")?, string("package", "icon-file")?) {
         (Some(_), Some((_, line))) => return err(line, "give icon or icon-file, not both"),
         (Some((name, line)), None) => {
-            if !is_icon_name(&name) { return err(line, format!("not a Breeze icon name: {name:?}")); }
+            if !is_icon_name(&name) { return err(line, format!("not an icon library name: {name:?}")); }
             Some(Icon::Library(name))
         }
         (None, Some((path, line))) => {
@@ -667,10 +667,15 @@ fn check_os2_path(p: &str) -> Result<(), String> {
 /// package's own data folder there is given to it without a grant.
 const WARPINE_FOLDER_NAME: &str = "WARPINE";
 
-/// A Breeze icon name's characters (ADR-0164).
+/// The named icon packs' prefixes (ADR-0194; `icon_library`'s).
+const ICON_PACK_PREFIXES: [&str; 2] = ["tango:", "oxygen:"];
+
+/// An icon library name's characters (ADR-0164), after a named pack's
+/// prefix if it has one (ADR-0194).
 fn is_icon_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 255
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_' || b == b'.' || b == b'+')
+    let bare = ICON_PACK_PREFIXES.iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
+    !bare.is_empty() && name.len() <= 255
+        && bare.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_' || b == b'.' || b == b'+')
 }
 
 /// A starting manifest for `wap new`.
@@ -754,6 +759,11 @@ devices = ["sound"]
         assert_eq!(package_path(&m.program), "BIN/NOTES.EXE");
         assert_eq!(m.description.as_deref(), Some("Takes \"notes\"é"));
         assert_eq!(m.icon, Some(Icon::Library("accessories-text-editor".into())));
+        // A named pack's icon (ADR-0194).
+        for named in ["tango:folder", "oxygen:user-trash"] {
+            let m = parse(&FULL.replace("\"accessories-text-editor\"", &format!("\"{named}\""))).expect(named);
+            assert_eq!(m.icon, Some(Icon::Library(named.into())));
+        }
         assert_eq!(m.extensions, ["TXT", "NOTE"]);
         assert_eq!(m.types, ["Plain Text"]);
         assert_eq!(m.permissions.read, ["C:\\DOCUMENTS", "D:"]);
@@ -879,6 +889,8 @@ devices = ["sound"]
             ("description = \"\"\"multi\"\"\"\n", 6),
             ("description = \"a\" b\n", 6),
             ("icon = \"Not An Icon\"\n", 6),
+            ("icon = \"papirus:folder\"\n", 6),
+            ("icon = \"tango:\"\n", 6),
             ("icon = \"a\"\nicon-file = \"A.ICO\"\n", 7),
             ("a.b = \"x\"\n", 6),
             ("x = {}\n", 6),

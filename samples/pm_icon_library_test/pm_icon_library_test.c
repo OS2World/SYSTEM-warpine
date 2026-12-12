@@ -7,9 +7,11 @@
  * Checks: the call is there; icons at 32 and 16 pels (the size read back
  * as the hot spot WinQueryPointerInfo reports, which is the icon's middle);
  * an alias name of Breeze's; an unknown name failing with
- * PMERR_RESOURCE_NOT_FOUND; WinDestroyPointer. Then a window shows a row of
- * icons at 32 pels and below it the same at 16, for a golden picture; the
- * GUI script ends it. Prints "ok: ..." or "FAIL: ...", then
+ * PMERR_RESOURCE_NOT_FOUND; WinDestroyPointer; the named packs (ADR-0194)
+ * by their prefix, "tango:" and "oxygen:", at both sizes, and an unknown
+ * pack's prefix failing. Then a window shows a row of Breeze icons at 32
+ * pels, the same at 16, and the same names from Tango and from Oxygen at
+ * 32, for a golden picture; the GUI script ends it. Prints "ok: ..." or "FAIL: ...", then
  * "pm_icon_library_test: done <passed>/<total>".
  */
 #define INCL_WIN
@@ -29,7 +31,7 @@ static WRPLOADICON wrp_load_icon;
 static const char *names[ICON_COUNT] = {
     "folder", "drive-harddisk", "text-x-generic", "user-desktop", "printer", "help-browser"
 };
-static HPOINTER big[ICON_COUNT], small[ICON_COUNT];
+static HPOINTER big[ICON_COUNT], small[ICON_COUNT], tango[ICON_COUNT], oxygen[ICON_COUNT];
 
 static void check( const char *what, int good )
 {
@@ -58,6 +60,8 @@ static MRESULT EXPENTRY client_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
         for( i = 0; i < ICON_COUNT; i++ ) {
             WinDrawPointer( hps, 12 + i * 44, r.yTop - 44, big[i], DP_NORMAL );
             WinDrawPointer( hps, 20 + i * 44, r.yTop - 76, small[i], DP_NORMAL );
+            WinDrawPointer( hps, 12 + i * 44, r.yTop - 120, tango[i], DP_NORMAL );
+            WinDrawPointer( hps, 12 + i * 44, r.yTop - 164, oxygen[i], DP_NORMAL );
         }
         WinEndPaint( hps );
         return( 0 );
@@ -74,8 +78,9 @@ int main( void )
     HWND    frame, client;
     QMSG    qmsg;
     ULONG   flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_BORDER | FCF_TASKLIST;
-    HPOINTER h;
-    int     i, all = 1;
+    HPOINTER h, h16;
+    char    named[64];
+    int     i, all = 1, packs = 1;
 
     check( "WrpLoadIcon in WARPINE",
            DosLoadModule( fail, sizeof( fail ), "WARPINE", &hmod ) == NO_ERROR
@@ -99,18 +104,35 @@ int main( void )
     check( "an unknown name: NULLHANDLE, PMERR_RESOURCE_NOT_FOUND",
            wrp_load_icon( "no-such-icon", 32 ) == NULLHANDLE
            && ERRORIDERROR( WinGetLastError( hab ) ) == PMERR_RESOURCE_NOT_FOUND );
+    for( i = 0; i < ICON_COUNT; i++ ) {
+        sprintf( named, "tango:%s", names[i] );
+        tango[i] = wrp_load_icon( named, 32 );
+        h16 = wrp_load_icon( named, 16 );
+        packs = packs && icon_size( tango[i] ) == 32 && icon_size( h16 ) == 16 && WinDestroyPointer( h16 );
+        sprintf( named, "oxygen:%s", names[i] );
+        oxygen[i] = wrp_load_icon( named, 32 );
+        h16 = wrp_load_icon( named, 16 );
+        packs = packs && icon_size( oxygen[i] ) == 32 && icon_size( h16 ) == 16 && WinDestroyPointer( h16 );
+    }
+    check( "the named packs by prefix: tango: and oxygen:, at 32 and 16 pels", packs );
+    WinGetLastError( hab );
+    check( "an unknown pack's prefix: NULLHANDLE, PMERR_RESOURCE_NOT_FOUND",
+           wrp_load_icon( "papirus:folder", 32 ) == NULLHANDLE
+           && ERRORIDERROR( WinGetLastError( hab ) ) == PMERR_RESOURCE_NOT_FOUND );
     check( "WinDestroyPointer frees an icon once",
            ( h = wrp_load_icon( "edit-copy", 16 ) ) != NULLHANDLE && WinDestroyPointer( h ) && !WinDestroyPointer( h ) );
 
     WinRegisterClass( hab, "IconLibrary", client_proc, CS_SIZEREDRAW, 0 );
-    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &flags, "IconLibrary", "Breeze Icons", 0, NULLHANDLE, 0, &client );
-    WinSetWindowPos( frame, HWND_TOP, 40, 300, 300, 120, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE );
+    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &flags, "IconLibrary", "Breeze, Tango and Oxygen Icons", 0, NULLHANDLE, 0, &client );
+    WinSetWindowPos( frame, HWND_TOP, 40, 220, 300, 200, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE );
     printf( "pm_icon_library_test: done %d/%d\n", passed, total );
     fflush( stdout );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
     for( i = 0; i < ICON_COUNT; i++ ) {
         WinDestroyPointer( big[i] );
         WinDestroyPointer( small[i] );
+        WinDestroyPointer( tango[i] );
+        WinDestroyPointer( oxygen[i] );
     }
     WinDestroyWindow( frame );
     WinDestroyMsgQueue( hmq );
