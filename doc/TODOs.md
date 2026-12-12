@@ -195,11 +195,9 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 **Host and session**
 - [ ] **Launching from the host**
-  - [ ] A MIME type for LX executables, so the file manager starts them; optionally a `binfmt_misc` registration.
-  - [ ] `.desktop` menu entries with the program's icon taken from its LX resources.
+  - [ ] Menu entries for plain programs (a `.exe` outside a package) with the icon from their LX resources (ADR-0196 covers `.WAP` packages, `CMD.EXE` and the Workplace Shell; no MIME type is claimed for `.exe`, the maintainer's choice).
 - [ ] **A configuration program**: a PM program for drive mappings, codepage and country, theme, sound, the desktop window size and per-application permissions, in place of environment variables and text files; needs an ADR for where the settings live.
-- [ ] **Host drag and drop and portals** (ADR-0066; notifications reach the host's desktop through its notification service since ADR-0171)
-  - [ ] Host files dropped onto PM programs and the desktop.
+- [ ] **Host drag and drop and portals** (ADR-0066; host files dropped onto programs reach them when inside a drive, ADR-0068, and files from outside stay left out, the maintainer's choice of 2026-12-13; notifications reach the host's desktop through its notification service since ADR-0171)
   - [ ] Host documents and URLs opened through XDG desktop portals, with the user's consent.
 - [ ] **Host fonts**: fontconfig's fonts offered to PM programs, read-only through the sandbox policy (ADR-0012, 0111, 0119).
 - [ ] **Translations**: Warpine's own text (system menus, CMD messages, standard dialogs, error boxes) in other languages, following the country setting.

@@ -107,6 +107,7 @@ make -C samples/c_pm_test && cargo run -- samples/c_pm_test/c_pm_test.exe   # a 
 samples/build_sdk.sh gcc                            # every C sample with GCC (or clang)
 
 cargo run -- --compat                               # the implemented APIs; --licenses: licences and notices
+cargo run -- --install-desktop-entries              # packages, CMD.EXE and the shell in the host's menus (--remove-desktop-entries)
 RUST_LOG=debug WARPINE_TRACE=strace cargo run -- samples/hello/hello.exe   # an strace-like API log (or json)
 cargo run -- --gdb 1234 samples/hello/hello.exe     # then: gdb -ex 'target remote :1234' (or --gdb unix:PATH)
 ```
@@ -116,7 +117,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3586 unit tests and 416 integration tests (these need /dev/kvm)
+cargo test                                  # 3589 unit tests and 416 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)

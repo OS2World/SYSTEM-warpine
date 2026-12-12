@@ -15,6 +15,7 @@ pub mod namespace;
 // `wap` uses carries its own `allow(dead_code)`.
 pub mod wap;
 pub mod services;
+pub mod host_entries;
 
 use std::env;
 use std::sync::Arc;
@@ -119,6 +120,30 @@ fn is_package(path: &str) -> bool {
 
 /// The switch that prints [`license_notices`].
 const LICENSES_SWITCH: &str = "--licenses";
+/// Write menu entries for drive C's packages, CMD.EXE and the Workplace
+/// Shell on the host's desktop (ADR-0196).
+const INSTALL_ENTRIES_SWITCH: &str = "--install-desktop-entries";
+/// Remove what `--install-desktop-entries` wrote.
+const REMOVE_ENTRIES_SWITCH: &str = "--remove-desktop-entries";
+
+/// `--install-desktop-entries` / `--remove-desktop-entries`: the exit code.
+fn desktop_entries(install: bool) -> i32 {
+    let Some(data) = host_entries::data_home() else {
+        eprintln!("warpine: neither XDG_DATA_HOME nor HOME is set");
+        return 1;
+    };
+    let result = if install {
+        let warpine = env::current_exe().unwrap_or_else(|_| "warpine".into());
+        let drive_c = loader::vfs::DriveManager::default_drive_c_path();
+        host_entries::install(&data, &drive_c, &warpine).map(|n| println!("warpine: {n} menu entries written under {}", data.display()))
+    } else {
+        host_entries::remove(&data).map(|()| println!("warpine: menu entries removed from {}", data.display()))
+    };
+    match result {
+        Ok(()) => { host_entries::refresh_caches(&data); 0 }
+        Err(e) => { eprintln!("warpine: {e}"); 1 }
+    }
+}
 /// `warpine --inf-toc <file>`: an INF / HLP file's title and table of
 /// contents (ADR-0132), to check the reader against real files.
 const INF_TOC_SWITCH: &str = "--inf-toc";
@@ -422,6 +447,12 @@ fn main() {
     if args[1] == "--compat" {
         print!("{}", loader::api_registry::compat_report());
         return;
+    }
+
+    // Menu entries on the host's desktop (ADR-0196): written before any
+    // confinement, as the user's own command, into their data directory.
+    if args[1] == INSTALL_ENTRIES_SWITCH || args[1] == REMOVE_ENTRIES_SWITCH {
+        std::process::exit(desktop_entries(args[1] == INSTALL_ENTRIES_SWITCH));
     }
 
     if args[1] == INF_TOC_SWITCH {
