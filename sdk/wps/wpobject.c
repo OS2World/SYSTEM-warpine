@@ -875,7 +875,18 @@ typedef struct WrpWpAwake {
     struct WrpWpAwake *next;
     HOBJECT            handle;
     WPObject          *obj;
+    /* Its state whole: until then another thread asking for the handle
+     * waits rather than using it half made (round four, ADR-0191 rule 8). */
+    BOOL               ready;
+    /* The thread making it, which may use it before it is ready (its own
+     * restore asking for its handle). */
+    TID                maker;
 } WrpWpAwake;
+
+/* How long a thread waits for another's object of a handle to be ready, in
+ * steps of WAIT_STEP_MS (Warpine's choice, unverified). */
+#define WAIT_STEPS   2000
+#define WAIT_STEP_MS 1
 
 static WrpWpAwake *awake;
 
@@ -909,7 +920,7 @@ BOOL wrp_wps_unlock_if_awake( WPObject *obj )
     return( found );
 }
 
-BOOL wrp_wps_register( HOBJECT h, WPObject *obj )
+BOOL wrp_wps_register( HOBJECT h, WPObject *obj, BOOL ready )
 {
     WrpWpAwake *a;
     BOOL        ok = FALSE;
@@ -917,6 +928,8 @@ BOOL wrp_wps_register( HOBJECT h, WPObject *obj )
     if( !( a = (WrpWpAwake *)SOMMalloc( sizeof( *a ) ) ) ) return( FALSE );
     a->handle = h;
     a->obj = obj;
+    a->ready = ready;
+    a->maker = wrp_wps_this_thread();
     DosEnterCritSec();
     if( !lookup_locked( h ) ) {
         a->next = awake;
@@ -972,16 +985,49 @@ ULONG wrp_wps_lock_count( WPObject *obj )
     return( WPObjectGetData( obj )->locks );
 }
 
+TID wrp_wps_this_thread( void )
+{
+    PTIB tib;
+    PPIB pib;
+    DosGetInfoBlocks( &tib, &pib );
+    return( tib && tib->tib_ptib2 ? tib->tib_ptib2->tib2_ultid : 0 );
+}
+
+void wrp_wps_mark_ready( WPObject *obj )
+{
+    WrpWpAwake *a;
+    DosEnterCritSec();
+    for( a = awake; a; a = a->next ) if( a->obj == obj ) a->ready = TRUE;
+    DosExitCritSec();
+}
+
 /* The awake object of handle h, locked before another thread can free it
- * (wpclsQueryObject; ADR-0191 rule 8). */
+ * (wpclsQueryObject; ADR-0191 rule 8), once it is ready: one another
+ * thread is still awakening is waited for (at most WAIT_STEPS). 0 when
+ * none is listed, or the wait ran out. */
 static WPObject *lookup_and_lock( HOBJECT h )
 {
-    WPObject *obj;
-    DosEnterCritSec();
-    obj = lookup_locked( h );
-    if( obj ) WPObjectGetData( obj )->locks++;
-    DosExitCritSec();
-    return( obj );
+    ULONG step;
+    TID   me = wrp_wps_this_thread();
+    for( step = 0; step < WAIT_STEPS; step++ ) {
+        WrpWpAwake *a;
+        WPObject   *obj = 0;
+        BOOL        listed = FALSE;
+        DosEnterCritSec();
+        for( a = awake; a && !listed; a = a->next ) {
+            if( a->handle == h ) {
+                listed = TRUE;
+                if( a->ready || a->maker == me ) {
+                    obj = a->obj;
+                    WPObjectGetData( obj )->locks++;
+                }
+            }
+        }
+        DosExitCritSec();
+        if( !listed || obj ) return( obj );
+        DosSleep( WAIT_STEP_MS );
+    }
+    return( 0 );
 }
 
 SOM_Scope void SOMLINK wpobj_somDefaultInit( WPObject *somSelf, somInitCtrl *ctrl )
@@ -1095,6 +1141,9 @@ SOM_Scope WPObject *SOMLINK wpobjM_wpclsQueryObject( M_WPObject *somSelf, HOBJEC
     }
     obj = wrp_wps_awaken( hObject );
     if( obj ) _wpLockObject( obj );
+    /* Another thread awakening it at the same time listed its own first:
+     * that one, once ready (round four: this returned NULL). */
+    else if( ( obj = lookup_and_lock( hObject ) ) ) wrp_wps_apply_pending( obj );
     return( obj );
 }
 

@@ -46,7 +46,18 @@
 typedef struct WrpFsAwake {
     struct WrpFsAwake *next;
     WPFileSystem      *obj;
+    /* Its state restored (or set up): until then another thread asking
+     * for the file waits for it rather than using it half made, or making
+     * a second (round four, ADR-0191 rule 8). */
+    BOOL               ready;
+    /* The thread making it, which may use it before it is ready. */
+    TID                maker;
 } WrpFsAwake;
+
+/* How long a thread waits for another's object of a file to be ready, in
+ * steps of WAIT_STEP_MS (Warpine's choice, unverified). */
+#define WAIT_STEPS   2000
+#define WAIT_STEP_MS 1
 
 static WrpFsAwake *awake_files;
 
@@ -82,6 +93,46 @@ static WPFileSystem *awake_for( const char *path )
     found = awake_for_locked( path );
     DosExitCritSec();
     return( found );
+}
+
+/* `obj`'s entry marked ready: its state is whole. */
+static void mark_ready( WPFileSystem *obj )
+{
+    WrpFsAwake *a;
+    DosEnterCritSec();
+    for( a = awake_files; a; a = a->next ) if( a->obj == obj ) a->ready = TRUE;
+    DosExitCritSec();
+}
+
+/* The awake object of `path`, locked, once it is ready; 0 when none is
+ * listed. One still being made by another thread is waited for (at most
+ * WAIT_STEPS); `*busy` says the wait ran out. */
+static WPFileSystem *wait_awake( const char *path, BOOL *busy )
+{
+    ULONG step;
+    TID   me = wrp_wps_this_thread();
+    *busy = FALSE;
+    for( step = 0; step < WAIT_STEPS; step++ ) {
+        WrpFsAwake   *a;
+        WPFileSystem *found = 0;
+        BOOL          listed = FALSE;
+        DosEnterCritSec();
+        for( a = awake_files; a && !listed; a = a->next ) {
+            PSZ name = WPFileSystemGetData( a->obj )->realName;
+            if( name && same_path( name, path ) ) {
+                listed = TRUE;
+                if( a->ready || a->maker == me ) {
+                    found = a->obj;
+                    _wpLockObject( (WPObject *)found );
+                }
+            }
+        }
+        DosExitCritSec();
+        if( !listed || found ) return( found );
+        DosSleep( WAIT_STEP_MS );
+    }
+    *busy = TRUE;
+    return( 0 );
 }
 
 BOOL wrp_wps_each_file_locked( BOOL ( *f )( WPObject *, void * ), void *arg )
@@ -613,10 +664,11 @@ SOM_Scope WPFolder *SOMLINK wpfs_wpQueryFolder( WPFileSystem *somSelf )
 /* ---- M_WPFileSystem ---- */
 
 /* A new object of class cls for the file path: its name kept, listed
- * awake. Not yet restored, set up or initialized. When another thread
- * listed one for the path meanwhile, that one is in *other (locked) and
- * none is made: one file, one object (ADR-0191 rule 8). */
-static WPFileSystem *make_object( SOMClass *cls, const char *path, WPFileSystem **other )
+ * awake but not ready (mark_ready once restored or set up). When another
+ * thread listed one for the path meanwhile, *taken says so and none is
+ * made: one file, one object (ADR-0191 rule 8); that one is waited for
+ * (wait_awake), not used before it is ready. */
+static WPFileSystem *make_object( SOMClass *cls, const char *path, BOOL *taken )
 {
     WPFileSystem     *obj = (WPFileSystem *)_somNew( cls );
     WrpFsAwake       *a;
@@ -631,16 +683,15 @@ static WPFileSystem *make_object( SOMClass *cls, const char *path, WPFileSystem 
         return( 0 );
     }
     a->obj = obj;
+    a->ready = FALSE;
+    a->maker = wrp_wps_this_thread();
     DosEnterCritSec();
-    if( ( *other = awake_for_locked( path ) ) == 0 ) {
+    if( !( *taken = awake_for_locked( path ) != 0 ) ) {
         a->next = awake_files;
         awake_files = a;
-    } else {
-        /* Locked while it cannot go (ADR-0191 rule 8). */
-        _wpLockObject( (WPObject *)*other );
     }
     DosExitCritSec();
-    if( *other ) {
+    if( *taken ) {
         /* Never listed: freed as an object no one has seen. */
         SOMFree( a );
         _somFree( obj );
@@ -666,42 +717,49 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsQueryObjectFromPath( M_WPFileSystem *somS
 {
     char                 path[MAX_PATH], name[WP_MAX_TITLE];
     FILESTATUS3          st;
-    WPFileSystem        *obj, *other = 0;
+    WPFileSystem        *obj;
     SOMClass            *cls;
     unsigned char       *rec;
     const unsigned char *part = 0;
     ULONG                size = 0, part_len = 0;
-    BOOL                 named;
+    BOOL                 named, taken, busy;
+    int                  tries;
     if( !pszFQPath || !*pszFQPath ) return( 0 );
     /* An object ID names a stored object. */
     if( pszFQPath[0] == '<' ) return( _wpclsQueryObject( somSelf, WinQueryObject( pszFQPath ) ) );
     if( DosQueryPathInfo( pszFQPath, FIL_QUERYFULLNAME, path, sizeof( path ) ) != NO_ERROR ) return( 0 );
-    /* Found and locked in one step: another thread may free it between
-     * the two otherwise (ADR-0191 rule 8). Locks nest in the critical
-     * section. */
-    DosEnterCritSec();
-    if( ( obj = awake_for_locked( path ) ) != 0 ) _wpLockObject( obj );
-    DosExitCritSec();
-    if( obj ) return( obj );
-    if( !query_status( path, &st ) ) return( 0 );
-    rec = wrp_wps_read_ea( path, STATE_EA, &size );
-    named = rec && wrp_wps_record_parse( rec, size, name, &part, &part_len );
-    cls = class_for( named ? name : 0, ( st.attrFile & FILE_DIRECTORY ) != 0, path );
-    obj = cls ? make_object( cls, path, &other ) : 0;
-    if( other ) {
+    /* Twice at most: another thread's object listed while this one was
+     * made is waited for, then taken. */
+    for( tries = 0; tries < 2; tries++ ) {
+        /* Found and locked in one step, once ready: another thread may
+         * free it between the two otherwise, or still be restoring it
+         * (ADR-0191 rule 8). Locks nest in the critical section. */
+        if( ( obj = wait_awake( path, &busy ) ) != 0 ) return( obj );
+        if( busy || !query_status( path, &st ) ) return( 0 );
+        rec = wrp_wps_read_ea( path, STATE_EA, &size );
+        named = rec && wrp_wps_record_parse( rec, size, name, &part, &part_len );
+        cls = class_for( named ? name : 0, ( st.attrFile & FILE_DIRECTORY ) != 0, path );
+        taken = FALSE;
+        obj = cls ? make_object( cls, path, &taken ) : 0;
+        if( taken ) {
+            if( rec ) SOMFree( rec );
+            continue;
+        }
+        if( obj && ( ( named && !wrp_wps_store_read( obj, part, part_len ) ) || !_wpRestoreState( obj, 0 ) ) ) {
+            /* Never ready, never locked by another: freed (a waiter
+             * then finds none and makes its own). */
+            _somFree( obj );
+            obj = 0;
+        }
+        if( obj ) {
+            wrp_wps_set_initialized( obj );
+            _wpLockObject( obj );
+            mark_ready( obj );
+        }
         if( rec ) SOMFree( rec );
-        return( other );
+        return( obj );
     }
-    if( obj && ( ( named && !wrp_wps_store_read( obj, part, part_len ) ) || !_wpRestoreState( obj, 0 ) ) ) {
-        _somFree( obj );
-        obj = 0;
-    }
-    if( obj ) {
-        wrp_wps_set_initialized( obj );
-        _wpLockObject( obj );
-    }
-    if( rec ) SOMFree( rec );
-    return( obj );
+    return( 0 );
 }
 
 /* ---- Free names ---- */
@@ -760,7 +818,8 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitl
 {
     char          path[MAX_PATH], title[MAX_PATH];
     PSZ           given;
-    WPFileSystem *obj, *other = 0;
+    WPFileSystem *obj;
+    BOOL          taken = FALSE;
     given = ( pszTitle && *pszTitle ) ? pszTitle : _wpclsQueryTitle( somSelf );
     if( !given || !*given || strlen( given ) >= WP_MAX_TITLE ) return( 0 );
     if( !free_name_in( Folder, given, _somDescendedFrom( somSelf, _WPFolder ), TRUE, title, path )
@@ -775,9 +834,8 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitl
             return( 0 );
         DosClose( hf );
     }
-    if( !( obj = make_object( (SOMClass *)somSelf, path, &other ) ) ) {
+    if( !( obj = make_object( (SOMClass *)somSelf, path, &taken ) ) ) {
         /* Another thread's object of the file just made: not this one. */
-        if( other ) _wpUnlockObject( (WPObject *)other );
         return( 0 );
     }
     _wpSetTitle( obj, title );
@@ -787,6 +845,7 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitl
         return( 0 );
     }
     wrp_wps_set_initialized( obj );
+    mark_ready( obj );
     _wpSaveImmediate( obj );
     _wpAddToContent( Folder, obj );
     return( obj );

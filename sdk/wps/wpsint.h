@@ -67,7 +67,12 @@
 ULONG     wrp_wps_class_help( ULONG panel, PULONG pid, PSZ library );
 
 /* The awake objects with a handle. */
-BOOL      wrp_wps_register( HOBJECT h, WPObject *obj );
+BOOL      wrp_wps_register( HOBJECT h, WPObject *obj, BOOL ready );
+/* `obj`'s handle-table entry ready: its state is whole, and a thread
+ * waiting for it (wpclsQueryObject) takes it (round four). */
+void      wrp_wps_mark_ready( WPObject *obj );
+/* The calling thread's ID (an entry's maker, who need not wait for it). */
+TID       wrp_wps_this_thread( void );
 void      wrp_wps_unregister( WPObject *obj );
 /* Lock `obj` if it is still a live object (wpInitData to somDestruct,
  * any class, with a handle or not): TRUE and locked, else FALSE. For a pointer kept

@@ -85,7 +85,7 @@ SOM_Scope BOOL SOMLINK wpab_wpSaveImmediate( WPAbstract *somSelf )
     if( !WPAbstract_parent_WPObject_wpSaveImmediate( somSelf ) ) return( FALSE );
     if( !_handle ) {
         HOBJECT h = new_handle( somSelf );
-        if( !h || !wrp_wps_register( h, somSelf ) ) return( FALSE );
+        if( !h || !wrp_wps_register( h, somSelf, TRUE ) ) return( FALSE );
         _handle = h;
     }
     if( !( rec = wrp_wps_record_make( somSelf, &size ) ) ) return( FALSE );
@@ -293,7 +293,9 @@ WPObject *wrp_wps_awaken( HOBJECT h )
     fresh = ( count == 0 );
     if( !( obj = (WPObject *)_somNew( cls ) ) ) goto done;
     WPAbstractGetData( obj )->handle = h;
-    if( !wrp_wps_register( h, obj ) || !wrp_wps_store_read( obj, part, part_len ) ) {
+    /* Listed not ready: another thread asking for the handle waits until
+     * its state is restored (wrp_wps_mark_ready below). */
+    if( !wrp_wps_register( h, obj, FALSE ) || !wrp_wps_store_read( obj, part, part_len ) ) {
         WPAbstractGetData( obj )->handle = NULLHANDLE;
         _somFree( obj );
         obj = 0;
@@ -317,6 +319,7 @@ WPObject *wrp_wps_awaken( HOBJECT h )
     }
     WPAbstractGetData( (WPAbstract *)obj )->storedID = _wpQueryObjectID( obj ) ? copy_string( _wpQueryObjectID( obj ) ) : 0;
     wrp_wps_set_initialized( obj );
+    wrp_wps_mark_ready( obj );
     if( fresh || pending ) _wpSaveImmediate( obj );
 done:
     if( pending ) SOMFree( pending );

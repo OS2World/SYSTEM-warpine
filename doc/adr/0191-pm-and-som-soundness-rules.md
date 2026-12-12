@@ -108,3 +108,9 @@ What round three's review left open, decided:
 3. **`wpFree` does not wait for other threads' locks.** A lock is not attributed to a thread: the class library's look-ups return objects locked, and programs free them without unlocking, so a free deferred until the last unlock would never come. A pointer kept across a call on another thread is kept as its serial (`wrp_wps_serial` / `wrp_wps_lock_serial`), as the pop-up menus and drags keep theirs.
 
 Unverified (Warpine's own choices): the move semantics of a populate (the last one wins); `wpFree` not deferred. Tests: `wps_object_test`'s location check (a populate moving an object located elsewhere out of its old list, and back by `wpMoveObject`) and view-thread check (a view held off its loop is orphaned at its frame, client and a child, and not before), both also under the checked libwps (421 checks).
+
+## Addendum (2026-12-13): an object is taken only once it is whole
+
+- **The race:** a file's object (`awake_files`) and an abstract object (the handle table) were listed as awake before their state was restored, and freed if that failed. Another thread asking for the same file or handle could find one half made, lock it, and keep using it after the free; and of two threads awakening one handle at once, the second got no object.
+- **The decision:** each entry is listed *not ready* and marked ready once its state is restored or set up (`mark_ready`, `wrp_wps_mark_ready`). A thread that finds an entry not yet ready waits for it, in steps of 1 ms for at most 2 s (Warpine's choice, unverified), then takes and locks it; one that finds it gone makes its own. The thread making an entry may use it before it is ready (its own restore asking for its handle). An object freed because its restore failed was never ready, so no other thread holds it.
+- **Left open (TODOs):** `wpFree` of an object another thread holds locked still frees it; waiting for the lock, or refusing, needs its own decision.

@@ -915,6 +915,37 @@ static void same_file_checks( void )
     check( "wpclsQueryObjectFromPath: one file, one object, asked by two threads at once", same == 20 );
 }
 
+/* Two threads awakening one dormant abstract object at once get the same
+ * object, the second waiting until the first's is restored (round four:
+ * the second's wpclsQueryObject returned NULL). */
+static HOBJECT race_handle;
+
+static void APIENTRY ask_for_handle( ULONG i )
+{
+    raced[i] = _wpclsQueryObject( _WPObject, race_handle );
+}
+
+static void same_handle_checks( void )
+{
+    int i, same = 0;
+    for( i = 0; i < 20; i++ ) {
+        TID   t[2];
+        ULONG k;
+        Card *card = (Card *)_wpclsNew( _Card, "Raced", "TEXT=race", NULL, FALSE );
+        if( !card ) break;
+        race_handle = _wpQueryHandle( card );
+        _somFree( card );
+        raced[0] = raced[1] = NULL;
+        for( k = 0; k < 2; k++ ) DosCreateThread( &t[k], ask_for_handle, k, 0, 65536 );
+        for( k = 0; k < 2; k++ ) DosWaitThread( &t[k], DCWW_WAIT );
+        if( raced[0] && raced[0] == raced[1] && _wpIsObjectInitialized( raced[0] ) ) same++;
+        for( k = 0; k < 2; k++ ) if( raced[k] ) _wpUnlockObject( raced[k] );
+        if( raced[0] ) _wpFree( raced[0] );
+        if( raced[1] && raced[1] != raced[0] ) _wpFree( raced[1] );
+    }
+    check( "wpclsQueryObject: one handle, one object, awakened by two threads at once", same == 20 );
+}
+
 /* Stored data is untrusted input (ADR-0191 rule 9): broken object
  * records in the user profile and broken state and type EAs on a file are
  * refused or ignored, never followed. The record's head as libwps writes
@@ -2967,7 +2998,7 @@ int main( int argc, char **argv )
             { "class registry", class_registry_checks }, { "file", file_checks },
             { "folder", folder_checks }, { "view", view_checks }, { "copy and move", copy_move_checks },
             { "listing locks", listing_lock_checks }, { "kept pointers", kept_pointer_checks },
-            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "location", location_checks }, { "same file", same_file_checks },
+            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "location", location_checks }, { "same file", same_file_checks }, { "same handle", same_handle_checks },
             { "corrupt records", corrupt_checks }, { "junk records", junk_checks }, { "trash", trash_checks },
             { "LaunchPad", launchpad_checks }, { "drag", drag_checks }, { "DosMove", dos_move_checks },
             { "picker", picker_checks }, { "help", help_checks }, { "drives", drives_checks },
