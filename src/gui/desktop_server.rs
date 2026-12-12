@@ -99,6 +99,13 @@ pub const FIRST_CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a client may take to read an input event before input goes
 /// past it (Warpine's choice, ADR-0052).
 pub const INPUT_STALL: Duration = Duration::from_secs(5);
+/// How long a click, key or text a client once found stalled has not read
+/// yet holds up the input of the others (ADR-0160 addendum, round four):
+/// past it the others' input goes on while that client catches up, rather
+/// than all of them waiting for `INPUT_STALL` again at each of its clicks.
+/// A client never found stalled keeps the strict order. Warpine's choice,
+/// unverified.
+pub const ORDER_HOLD: Duration = Duration::from_secs(1);
 /// Most input events one client may have unread before more for it wait
 /// (ADR-0160).
 const MAX_IN_FLIGHT: usize = 64;
@@ -651,6 +658,7 @@ impl Server {
             warn!("[desktop] client {slot} does not read its input: input goes past it");
             if let Some(c) = self.clients.get_mut(&slot) { c.unresponsive = true; }
             self.in_flight.forget(slot);
+            self.in_flight.mark_slow(slot);
         }
     }
 
@@ -1068,7 +1076,7 @@ impl Server {
         if self.services.switch_generation() != switch_gen { self.broadcast(&ServerMsg::SwitchChanged); }
         let refused = self.calls.client_gone(slot);
         self.refuse(refused);
-        self.in_flight.forget(slot);
+        self.in_flight.gone(slot);
         if let Some(Dump { flush: Some((_, waiting)), .. }) = self.dump.as_mut() {
             waiting.remove(&slot);
         }
@@ -1334,7 +1342,7 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
         | Input::Button { x, y, .. } => model.pointer_target(*x, *y),
         Input::Key { .. } | Input::Text(_) => model.key_target(),
     };
-    if let Some(slot) = target && !in_flight.may_send(slot) {
+    if let Some(slot) = target && !in_flight.may_send(slot, Instant::now()) {
         return None;
     }
     let input = queue.pop_front()?;
@@ -1357,17 +1365,33 @@ struct Sent {
     at: Instant,
 }
 
-/// Input events sent to clients and not read yet, oldest first (ADR-0160).
+/// Input events sent to clients and not read yet, oldest first (ADR-0160),
+/// and the clients once found stalled, whose unread events hold the
+/// others up for `ORDER_HOLD` only.
 #[derive(Debug, Default)]
-struct InFlight(VecDeque<Sent>);
+struct InFlight(VecDeque<Sent>, HashSet<u32>);
 
 impl InFlight {
-    /// Whether an event for client `slot` may go now: the client has fewer
-    /// than `MAX_IN_FLIGHT` unread, and no other client has an unread
-    /// event that may move where input goes.
-    fn may_send(&self, slot: u32) -> bool {
+    /// Whether an event for client `slot` may go at `now`: the client has
+    /// fewer than `MAX_IN_FLIGHT` unread, and no other client has an
+    /// unread event that may move where input goes (one once found
+    /// stalled: for less than `ORDER_HOLD`).
+    fn may_send(&self, slot: u32, now: Instant) -> bool {
         let mine = self.0.iter().filter(|s| s.slot == slot).count();
-        mine < MAX_IN_FLIGHT && !self.0.iter().any(|s| s.slot != slot && s.moves_input)
+        mine < MAX_IN_FLIGHT && !self.0.iter().any(|s| s.slot != slot && s.moves_input
+            && (!self.1.contains(&s.slot) || now.saturating_duration_since(s.at) < ORDER_HOLD))
+    }
+
+    /// Client `slot` was found stalled: from now on its unread events hold
+    /// the others up for `ORDER_HOLD` only.
+    fn mark_slow(&mut self, slot: u32) {
+        self.1.insert(slot);
+    }
+
+    /// Client `slot` is gone: its slot may be another client's next.
+    fn gone(&mut self, slot: u32) {
+        self.forget(slot);
+        self.1.remove(&slot);
     }
 
     fn sent(&mut self, token: u64, slot: u32, moves_input: bool, at: Instant) {
@@ -1403,21 +1427,21 @@ mod tests {
     fn input_goes_ahead_to_a_slow_reader_and_waits_only_behind_focus_moves() {
         let t0 = Instant::now();
         let mut f = InFlight::default();
-        assert!(f.may_send(1) && f.may_send(2) && f.is_empty());
+        assert!(f.may_send(1, t0) && f.may_send(2, t0) && f.is_empty());
         // Pointer moves and wheel turns unread by client 1 hold up no one.
         f.sent(1, 1, false, t0);
         f.sent(2, 1, false, t0);
-        assert!(f.may_send(1) && f.may_send(2));
+        assert!(f.may_send(1, t0) && f.may_send(2, t0));
         // A click unread by client 1: more for client 1 goes ahead, input
         // for client 2 waits (the click may make client 1 active).
         f.sent(3, 1, true, t0);
-        assert!(f.may_send(1));
-        assert!(!f.may_send(2));
+        assert!(f.may_send(1, t0));
+        assert!(!f.may_send(2, t0));
         // Read out of order: only the event named counts as read.
         f.read(1, 1);
-        assert!(!f.may_send(2));
+        assert!(!f.may_send(2, t0));
         f.read(3, 1);
-        assert!(f.may_send(2), "the click was read");
+        assert!(f.may_send(2, t0), "the click was read");
         // A token of another client is not this one's.
         f.read(2, 9);
         assert!(!f.is_empty());
@@ -1425,7 +1449,27 @@ mod tests {
         assert!(f.is_empty());
         // At most MAX_IN_FLIGHT unread for one client.
         for t in 0..MAX_IN_FLIGHT as u64 { f.sent(100 + t, 1, false, t0); }
-        assert!(!f.may_send(1) && f.may_send(2));
+        assert!(!f.may_send(1, t0) && f.may_send(2, t0));
+    }
+
+    /// A client never found stalled keeps the strict order however long it
+    /// takes; one found stalled once holds the others up for `ORDER_HOLD`
+    /// only at its later clicks (round four: each stalled them for
+    /// `INPUT_STALL`), until its slot is another client's.
+    #[test]
+    fn a_client_found_stalled_holds_the_others_up_for_a_moment_only() {
+        let t0 = Instant::now();
+        let mut f = InFlight::default();
+        f.sent(1, 1, true, t0);
+        assert!(!f.may_send(2, t0 + ORDER_HOLD * 3), "a slow but answering client keeps the order");
+        f.forget(1);
+        f.mark_slow(1);
+        f.sent(2, 1, true, t0);
+        assert!(!f.may_send(2, t0 + ORDER_HOLD - Duration::from_millis(1)));
+        assert!(f.may_send(2, t0 + ORDER_HOLD), "past the hold, input goes on");
+        f.gone(1);
+        f.sent(3, 1, true, t0);
+        assert!(!f.may_send(2, t0 + ORDER_HOLD * 3), "a new client in the slot keeps the order");
     }
 
     #[test]
@@ -1437,7 +1481,7 @@ mod tests {
         assert_eq!(f.stalled(t0 + Duration::from_millis(4999), INPUT_STALL), None);
         assert_eq!(f.stalled(t0 + INPUT_STALL, INPUT_STALL), Some(1));
         f.forget(1);
-        assert!(f.may_send(2) && f.may_send(3), "its click no longer holds input up");
+        assert!(f.may_send(2, t0) && f.may_send(3, t0), "its click no longer holds input up");
         assert_eq!(f.stalled(t0 + INPUT_STALL, INPUT_STALL), None);
         assert_eq!(f.stalled(t0 + Duration::from_secs(6), INPUT_STALL), Some(2));
     }

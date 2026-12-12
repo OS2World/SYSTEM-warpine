@@ -443,6 +443,34 @@ mod tests {
                 "the next send calls the hooks again");
     }
 
+    /// WinSetFocus from another thread sends `WM_SETFOCUS` to the window
+    /// that gains the focus, a send across threads (round four: it was
+    /// posted), not a post left in its queue.
+    #[test]
+    fn win_set_focus_sends_to_another_threads_window() {
+        let (loader, _, _, client) = setup();
+        const OTHER: u32 = 5;
+        let other_q = loader.shared.window_mgr.lock_or_recover().create_mq(437);
+        loader.shared.window_mgr.lock_or_recover().tid_to_hmq.insert(OTHER, other_q);
+        let queued = |l: &Loader| -> Vec<u32> {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let mq = wm.find_hmq_for_hwnd(client).and_then(|q| wm.get_mq(q)).unwrap();
+            let msgs: Vec<u32> = mq.lock_or_recover().messages.drain(..).map(|m| m.msg).collect();
+            msgs
+        };
+        loader.shared.window_mgr.lock_or_recover().set_focus(0);
+        queued(&loader);
+        let c = chain(loader.set_focus_sending(OTHER, client));
+        assert!(c.inter_thread_send, "a send across threads");
+        let sends: Vec<(u32, u32)> = c.steps.iter().filter_map(|s| match s {
+            CallStep::Guest { args, .. } => Some((args[0], args[1])),
+            _ => None,
+        }).collect();
+        assert!(sends.contains(&(client, WM_SETFOCUS)), "{sends:?}");
+        assert!(!queued(&loader).contains(&WM_SETFOCUS), "nothing posted");
+        assert_eq!(loader.finish_chain(&c), ChainEnd::Return(1));
+    }
+
     #[test]
     fn a_send_to_another_threads_window_is_an_inter_thread_send() {
         let (loader, _, _, client) = setup();

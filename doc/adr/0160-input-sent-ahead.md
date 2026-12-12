@@ -37,3 +37,7 @@ A pointer move or a wheel turn changes none of this. And a program reads its own
 - Measured on a 59.96-Hz desktop (`ci/measure_smoothness.sh scroll`, release build, wheel every 16 ms): 16.7-ms frames with one missed refresh in 5.4 s, the same as before this change, as a single fast program was never held up. The 25-ms frames ADR-0052's addendum reported were the debug build's speed.
 - The scripted `dump` waits until no event is unread by any program, as before.
 - **Unverified (Warpine's choices):** the split of events into those that move the input and those that do not (a program could activate another program's window on a pointer move; such input is then routed as if it had not); `MAX_IN_FLIGHT` (64).
+
+## Addendum (2026-12-13): a client found stalled holds the others up for a moment only
+
+A click, key, text or drop another client has not read holds every other client's input until it reads it, or until it is marked unresponsive after `INPUT_STALL` (5 s). A program that kept stopping to read stalled the whole desktop for 5 s at each of its clicks. Now a client once found stalled is remembered as slow: from then on its unread events hold the others up for `ORDER_HOLD` (1 s, Warpine's choice, unverified) at most, until its slot is another client's. A client never found stalled keeps the strict order PM requires however long it takes to read (a first try bounding every client's hold to 1 s broke that order under load, the `pm_twoproc_test` input-order check).
