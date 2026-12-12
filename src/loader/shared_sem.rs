@@ -745,12 +745,17 @@ impl SharedSems {
         // it across an unbounded wait (`with_lock`), and each bounded caller
         // across its own (round three's review).
         let started = std::time::Instant::now();
+        // A short wait first, growing to SEGMENT_LOCK_STEP: two threads of
+        // one process on one semaphore usually wait microseconds.
+        let mut step = std::time::Duration::from_micros(50);
         let _g = loop {
             match self.exclusive.try_lock() {
                 Ok(g) => break g,
                 Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) if started.elapsed() < SEGMENT_LOCK_BOUND =>
-                    std::thread::sleep(SEGMENT_LOCK_STEP),
+                Err(std::sync::TryLockError::WouldBlock) if started.elapsed() < SEGMENT_LOCK_BOUND => {
+                    std::thread::sleep(step);
+                    step = (step * 2).min(SEGMENT_LOCK_STEP);
+                }
                 Err(std::sync::TryLockError::WouldBlock) => return Err(ERROR_SEM_BUSY),
             }
         };
@@ -845,10 +850,10 @@ impl SharedSems {
     }
 
     /// Whether a semaphore of any kind has the name.
-    pub fn name_exists(&self, name: &str) -> bool {
-        // A segment too busy to look counts as the name taken: a new name is
-        // refused rather than given twice (round three's review).
-        self.with_lock_bounded(|l| l.by_name(name).is_some_and(|(i, _)| l.sweep_one(i).is_some())).unwrap_or(true)
+    pub fn name_exists(&self, name: &str) -> Result<bool, u32> {
+        // A segment too busy to look: ERROR_SEM_BUSY for the caller, not a
+        // name taken or free (pre-release review of v0.0.37).
+        self.with_lock_bounded(|l| l.by_name(name).is_some_and(|(i, _)| l.sweep_one(i).is_some()))
     }
 
     /// `DosOpen*Sem`: by `name` (canonical), else by handle `h`.
@@ -1448,7 +1453,7 @@ mod tests {
         let dead = Slot { generation_no: 4, attr: 0, name: Some("\\SEM32\\GONE".into()),
             state: State::Event { post_count: 0 }, openers: vec![(proc(3, 300), 1)] };
         a.with_lock(|l| l.put(7, &dead));
-        assert!(!b.name_exists("\\SEM32\\GONE"), "its only opener is dead");
+        assert!(!b.name_exists("\\SEM32\\GONE").unwrap(), "its only opener is dead");
         a.with_lock(|l| l.put(7, &dead));
         assert_eq!(b.open(SemKind::Event, Some("\\SEM32\\GONE"), 0), Err(ERROR_SEM_NOT_FOUND));
         a.with_lock(|l| l.put(7, &dead));
@@ -1456,7 +1461,7 @@ mod tests {
         // Written without its bit: not there.
         let live = Slot { name: Some("\\SEM32\\HIDDEN".into()), openers: vec![(proc(1, 100), 1)], ..dead };
         a.with_lock(|l| l.put_raw(9000, &live.encode()));
-        assert!(!a.name_exists("\\SEM32\\HIDDEN"));
+        assert!(!a.name_exists("\\SEM32\\HIDDEN").unwrap());
         assert_eq!(a.open(SemKind::Event, None, handle(9000, 4)), Err(ERROR_INVALID_HANDLE));
     }
 

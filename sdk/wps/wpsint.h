@@ -137,6 +137,8 @@ void      wrp_wps_set_initialized( WPObject *obj );
  * if that is its folder; one more lock on a listed object (wpobject.c). */
 void      wrp_wps_unset_folder_locked( WPObject *obj, WPFolder *folder );
 void      wrp_wps_lock_live_locked( WPObject *obj );
+void      wrp_wps_unlock_live_locked( WPObject *obj );
+void      wrp_wps_set_folder_locked( WPObject *obj, WPFolder *folder );
 WPFolder *wrp_wps_folder_of_locked( WPObject *obj );
 /* A dying object out of every live folder's list (wpfolder.c). */
 void      wrp_wps_unlist_everywhere( WPObject *obj );

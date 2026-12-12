@@ -373,9 +373,9 @@ impl SemaphoreManager {
     fn check_new_name(&self, name: Option<&str>) -> Result<Option<String>, u32> {
         let Some(name) = name else { return Ok(None) };
         let upper = canonical_sem_name(name)?;
-        if self.local_name_exists(&upper) || self.shared.as_ref().is_some_and(|s| s.name_exists(&upper)) {
-            return Err(ERROR_DUPLICATE_NAME);
-        }
+        if self.local_name_exists(&upper) { return Err(ERROR_DUPLICATE_NAME); }
+        // A session segment too busy to look gives ERROR_SEM_BUSY.
+        if let Some(s) = self.shared.as_ref() && s.name_exists(&upper)? { return Err(ERROR_DUPLICATE_NAME); }
         Ok(Some(upper))
     }
 

@@ -58,15 +58,62 @@ static WrpFolderItem *find_item( WPFolderData *somThis, WPObject *obj )
     return( 0 );
 }
 
-static BOOL add_item( WPFolderData *somThis, WPObject *obj, BOOL locked )
+/* The folders that list something, from their first listing to the end of
+ * their wpUnInitData, when the list is empty: a folder leaves the live list
+ * at the start of its teardown but keeps its list until then, so a child
+ * freed meanwhile must still find it (pre-release review of v0.0.37). In
+ * the critical section. */
+typedef struct WrpFolderReg {
+    struct WrpFolderReg *next;
+    WPFolder            *folder;
+} WrpFolderReg;
+static WrpFolderReg *listing_folders;
+
+static BOOL registered_locked( WPFolder *f )
 {
+    WrpFolderReg *r;
+    for( r = listing_folders; r; r = r->next ) if( r->folder == f ) return( TRUE );
+    return( FALSE );
+}
+
+static void unregister_folder( WPFolder *f )
+{
+    WrpFolderReg **link, *gone = 0;
+    DosEnterCritSec();
+    for( link = &listing_folders; *link; link = &( *link )->next ) {
+        if( ( *link )->folder == f ) {
+            gone = *link;
+            *link = gone->next;
+            break;
+        }
+    }
+    DosExitCritSec();
+    if( gone ) SOMFree( gone );
+}
+
+/* `obj` listed in `folder` (`locked`: the listing holds a lock the caller
+ * took). The lock is settled here, in the critical section: kept by a new
+ * listing, given back for one already listed, nothing for an object freed
+ * meanwhile (its locks went with it), so no caller gives a lock back to an
+ * object made since at a freed one's address (pre-release review). */
+static BOOL add_item( WPFolder *folder, WPObject *obj, BOOL locked )
+{
+    WPFolderData  *somThis = WPFolderGetData( folder );
     WrpFolderItem *i;
+    WrpFolderReg  *reg;
     BOOL           added = FALSE;
     if( !obj || !( i = (WrpFolderItem *)SOMMalloc( sizeof( *i ) ) ) ) return( FALSE );
+    if( !( reg = (WrpFolderReg *)SOMMalloc( sizeof( *reg ) ) ) ) { SOMFree( i ); return( FALSE ); }
     i->obj = obj;
     i->locked = locked;
     i->next = 0;
+    reg->folder = folder;
     DosEnterCritSec();
+    if( !registered_locked( folder ) ) {
+        reg->next = listing_folders;
+        listing_folders = reg;
+        reg = 0;
+    }
     /* Only a live object is listed: another thread's wpFree may have freed
      * one between its look-up and here (a lock keeps an object from going
      * dormant, not from being deleted; round three's threads check found
@@ -78,23 +125,26 @@ static BOOL add_item( WPFolderData *somThis, WPObject *obj, BOOL locked )
         else _first = i;
         _last = i;
         added = TRUE;
+    } else if( locked && wrp_wps_live_locked( obj ) ) {
+        wrp_wps_unlock_live_locked( obj );
     }
     DosExitCritSec();
     if( !added ) SOMFree( i );
+    if( reg ) SOMFree( reg );
     return( added );
 }
 
-/* Item `i` out of the list, in the critical section: the object whose
- * lock it held, for the caller to unlock after leaving it, or NULL. */
-static WPObject *drop_item_locked( WPFolderData *somThis, WrpFolderItem *i )
+/* Item `i` out of the list, in the critical section, the lock it held
+ * given back there (no call on the object, which no one can free while the
+ * critical section is held). */
+static void drop_item_locked( WPFolderData *somThis, WrpFolderItem *i )
 {
-    WPObject *held = i->locked ? i->obj : 0;
+    if( i->locked ) wrp_wps_unlock_live_locked( i->obj );
     if( i->prev ) i->prev->next = i->next;
     else _first = i->next;
     if( i->next ) i->next->prev = i->prev;
     else _last = i->prev;
     SOMFree( i );
-    return( held );
 }
 
 /* The directory's entries, one call per entry (its qualified name and
@@ -135,15 +185,14 @@ struct populating { BOOL folders_only; };
 
 static void populate_one( WPFolder *somSelf, const char *path, BOOL directory, void *arg )
 {
-    WPFolderData *somThis = WPFolderGetData( somSelf );
-    WPObject     *obj;
+    WPObject *obj;
     if( ( (struct populating *)arg )->folders_only && !directory ) return;
     /* The object comes locked; one already listed keeps its one lock. */
     if( !( obj = _wpclsQueryObjectFromPath( _WPFileSystem, (PSZ)path ) ) ) return;
     /* Not listed (already listed, or freed by another thread since its
      * look-up): its lock back without a method call on a freed object
      * (round three's review). */
-    if( !add_item( somThis, obj, TRUE ) ) wrp_wps_unlock_if_awake( obj );
+    add_item( somSelf, obj, TRUE );
 }
 
 SOM_Scope BOOL SOMLINK wpfo_wpPopulate( WPFolder *somSelf, ULONG ulReserved, PSZ pszPath, BOOL fFoldersOnly )
@@ -180,20 +229,21 @@ SOM_Scope WPObject *SOMLINK wpfo_wpQueryContent( WPFolder *somSelf, WPObject *Ob
 
 SOM_Scope BOOL SOMLINK wpfo_wpAddToContent( WPFolder *somSelf, WPObject *Object )
 {
-    BOOL added = add_item( WPFolderGetData( somSelf ), Object, FALSE );
+    BOOL added = add_item( somSelf, Object, FALSE );
     WRP_WPS_CHECK( "wpAddToContent" );
     return( added );
 }
 
 /* `obj`, locked by the caller, listed in `folder` holding that lock: it
  * is given back when the object leaves the list (drop_item). FALSE when
- * it was listed already (the caller then gives its lock back). The
- * public wpAddToContent lists without a lock, as the move paths pass
+ * it was listed already or is no longer live (its lock settled inside,
+ * add_item: the caller gives nothing back). The public wpAddToContent
+ * lists without a lock, as the move paths pass
  * objects they did not lock (ADR-0191 rule 8; code review 2026-12-12:
  * the internal callers' locks leaked). */
 BOOL wrp_wps_add_content_locked( WPFolder *folder, WPObject *obj )
 {
-    BOOL added = add_item( WPFolderGetData( folder ), obj, TRUE );
+    BOOL added = add_item( folder, obj, TRUE );
     WRP_WPS_CHECK( "wpAddToContent (locked)" );
     return( added );
 }
@@ -202,12 +252,10 @@ SOM_Scope BOOL SOMLINK wpfo_wpDeleteFromContent( WPFolder *somSelf, WPObject *Ob
 {
     WPFolderData  *somThis = WPFolderGetData( somSelf );
     WrpFolderItem *i;
-    WPObject      *held = 0;
     BOOL           found;
     DosEnterCritSec();
-    if( ( found = ( i = find_item( somThis, Object ) ) != 0 ) ) held = drop_item_locked( somThis, i );
+    if( ( found = ( i = find_item( somThis, Object ) ) != 0 ) ) drop_item_locked( somThis, i );
     DosExitCritSec();
-    if( held ) _wpUnlockObject( held );
     WRP_WPS_CHECK( "wpDeleteFromContent" );
     return( found );
 }
@@ -317,35 +365,23 @@ BOOL wrp_wps_check_invariants( char *why, ULONG cb )
 
 /* ---- An object's teardown leaves every list (round three's review) ---- */
 
-/* `obj` out of live folder `f`'s list, in the critical section: the locks
- * the listing held, counted in *held. */
-static BOOL unlist_from( WPObject *f, void *arg )
-{
-    void         **a = (void **)arg;
-    WPObject      *obj = (WPObject *)a[0];
-    ULONG         *held = (ULONG *)a[1];
-    WrpFolderItem *i;
-    if( !_somIsA( f, _WPFolder ) ) return( TRUE );
-    if( ( i = find_item( WPFolderGetData( (WPFolder *)f ), obj ) ) != 0 ) {
-        if( drop_item_locked( WPFolderGetData( (WPFolder *)f ), i ) ) ( *held )++;
-    }
-    return( TRUE );
-}
-
-/* A dying object out of every live folder that lists it, whether it names
- * that folder or not (one listed by the public wpAddToContent names none),
- * with no call on a folder that may be gone: a freed folder is no longer
- * live. The locks its listings held are given back after. */
+/* A dying object out of every folder that lists it, whether it names that
+ * folder or not (one listed by the public wpAddToContent names none), the
+ * folders found in their own registry (a folder being torn down keeps its
+ * list until its wpUnInitData and stays there until then), with no method
+ * call: the locks the listings held are given back in the critical section,
+ * and the object's folder is cleared, so wpUnInitData does not walk again. */
 void wrp_wps_unlist_everywhere( WPObject *obj )
 {
-    ULONG held = 0;
-    void *arg[2];
-    arg[0] = obj;
-    arg[1] = &held;
+    WrpFolderReg  *r;
+    WrpFolderItem *i;
     DosEnterCritSec();
-    wrp_wps_each_live_locked( unlist_from, arg );
+    for( r = listing_folders; r; r = r->next ) {
+        WPFolderData *somThis = WPFolderGetData( r->folder );
+        if( ( i = find_item( somThis, obj ) ) != 0 ) drop_item_locked( somThis, i );
+    }
+    wrp_wps_set_folder_locked( obj, 0 );
     DosExitCritSec();
-    while( held-- ) _wpUnlockObject( obj );
 }
 
 /* A folder going: no live object names it as its folder any more (an
@@ -427,15 +463,11 @@ SOM_Scope void SOMLINK wpfo_wpUnInitData( WPFolder *somSelf )
     for( i = (WrpFolderItem *)_first; i; i = i->next ) wrp_wps_unset_folder_locked( i->obj, somSelf );
     wrp_wps_each_live_locked( forget_folder, somSelf );
     DosExitCritSec();
-    for( ;; ) {
-        WPObject *held = 0;
-        BOOL      more;
-        DosEnterCritSec();
-        if( ( more = _first != 0 ) ) held = drop_item_locked( somThis, (WrpFolderItem *)_first );
-        DosExitCritSec();
-        if( !more ) break;
-        if( held ) _wpUnlockObject( held );
-    }
+    DosEnterCritSec();
+    while( _first ) drop_item_locked( somThis, (WrpFolderItem *)_first );
+    DosExitCritSec();
+    /* Its list empty, it leaves the registry of listing folders. */
+    unregister_folder( somSelf );
     _flags = 0;
     _wpFreeIconPosData( somSelf );
     if( _sortInfo ) SOMFree( _sortInfo );
