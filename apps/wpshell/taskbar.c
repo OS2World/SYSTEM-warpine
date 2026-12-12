@@ -49,6 +49,11 @@
 #define MID_MINIMIZE  0x6301
 #define MID_CLOSE     0x6302
 #define MAX_OBJECTS   64
+/* The Warpine button's own typeface (the user's choice, 2026-12-12):
+ * IBM Plex Serif Bold Italic, one of Warpine's embedded faces. */
+#define BRAND_FACE    "IBM Plex Serif Bold Italic"
+#define BRAND_PX      16
+#define LCID_BRAND    1L
 
 static HWND     bar_frame, bar_client;
 static SWENTRY  entries[MAX_ENTRIES];
@@ -94,6 +99,27 @@ static LONG button_cx( LONG width )
 }
 
 /* A raised (or pressed) button face with its text. */
+static void draw_button( HPS hps, RECTL *r, const char *text, BOOL pressed );
+
+/* The Warpine button: its text in the brand face, the PS's font then
+ * restored. */
+static void draw_brand_button( HPS hps, RECTL *r )
+{
+    FATTRS fat;
+    memset( &fat, 0, sizeof( fat ) );
+    fat.usRecordLength  = sizeof( fat );
+    fat.lMaxBaselineExt = BRAND_PX;
+    strcpy( fat.szFacename, BRAND_FACE );
+    if( GpiCreateLogFont( hps, NULL, LCID_BRAND, &fat ) != GPI_ERROR ) {
+        GpiSetCharSet( hps, LCID_BRAND );
+        draw_button( hps, r, "Warpine", FALSE );
+        GpiSetCharSet( hps, LCID_DEFAULT );
+        GpiDeleteSetId( hps, LCID_BRAND );
+    } else {
+        draw_button( hps, r, "Warpine", FALSE );
+    }
+}
+
 static void draw_button( HPS hps, RECTL *r, const char *text, BOOL pressed )
 {
     RECTL inner = *r;
@@ -119,7 +145,7 @@ static void paint( HWND hwnd )
     b.yTop = r.yTop - 2;
     b.xLeft = GAP;
     b.xRight = b.xLeft + MENU_CX;
-    draw_button( hps, &b, "Warpine", FALSE );
+    draw_brand_button( hps, &b );
     b.xLeft = b.xRight + GAP;
     b.xRight = b.xLeft + LIST_CX;
     draw_button( hps, &b, "Window List", FALSE );

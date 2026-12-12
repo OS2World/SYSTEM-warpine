@@ -56,3 +56,7 @@ Nothing keeps a window on top of others or reserves a strip of the screen. Only 
 - The Task Bar at the top, one row high, its menu's contents, and Ctrl+Esc going to it.
 - The work area's sharing by the desktop server.
 - Ctrl+Esc's `WM_WRPWINDOWLIST` (0x0FB6) and the bar made active to take the menu's keys; the desktop's view sized to leave the bar's strip, set before the desktop opens (`wrp_wps_set_desktop_inset`), so its icons are laid out below it.
+
+## Addendum (2026-12-12): the Warpine button's typeface
+
+The Task Bar's Warpine button draws its label in IBM Plex Serif Bold Italic, one of the embedded Plex faces, through a logical font (`GpiCreateLogFont`, face `IBM Plex Serif Bold Italic`, 16 pels), which marks it as the session's own menu beside the other buttons in the system font (the user's choice). Where the font cannot be made, the label falls back to the system font.

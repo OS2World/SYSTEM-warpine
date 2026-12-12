@@ -16,9 +16,9 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 
 ![Warpine's built-in CMD.EXE in its 80×25 text window: the ver command (Warpine OS/2 Compatibility Layer [Builtin CMD.EXE] version 0.0.31), then dir on the empty drive C: printing "Directory of C:" and, in red, "File not found.", ending at the [C:\\] prompt](doc/screenshots/cmd.png)
 
-![The whole Workplace Shell desktop on the teal desktop colour: the Task Bar across the top with its Warpine and Window List buttons and the clock at the right; below it the desktop's icons, the LaunchPad (a small panel of program icons), NOTE00.TXT to NOTE11.TXT, the System folder and the Trash Bin's grey bin; a "Hello from Warpine PM Environment!" message box in the middle; and at the bottom centre the LaunchPad, a small bar with no title bar, a grip at its left end and two buttons, the Drives folder's computer and the Trash Bin](doc/screenshots/wps_task_bar_launchpad.png)
+![The whole Workplace Shell desktop on the teal desktop colour: the Task Bar across the top with its Warpine button, its label in IBM Plex Serif Bold Italic, the Window List button and the clock at the right; below it the desktop's icons, the LaunchPad (a small panel of program icons), NOTE00.TXT to NOTE11.TXT, the System folder and the Trash Bin's grey bin; a "Hello from Warpine PM Environment!" message box in the middle; and at the bottom centre the LaunchPad, a small bar with no title bar, a grip at its left end and two buttons, the Drives folder's computer and the Trash Bin](doc/screenshots/wps_task_bar_launchpad.png)
 
-*The text console and the Presentation Manager desktop: above, the built-in `CMD.EXE`; below, the Workplace Shell as the session's desktop (`WPSHELL /DESKTOP`, ADR-0190 / 0192), with the Task Bar across the top, the desktop's objects, the Trash Bin, and the LaunchPad, which has no title bar, at the bottom.*
+*The text console and the Presentation Manager desktop: above, the built-in `CMD.EXE`; below, the Workplace Shell as the session's desktop (`WPSHELL /DESKTOP`, ADR-0190 / 0192), with the Task Bar across the top (its Warpine button in IBM Plex Serif Bold Italic), the desktop's objects, the Trash Bin, and the LaunchPad, which has no title bar, at the bottom.*
 
 <!-- screenshots:begin -->
 ## Screenshots
@@ -49,7 +49,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 - **HiDPI** — programs' own icons, patterned lines and areas, raster-operation blits and transformed text are still their pels enlarged at a scale; the full-screen console in IBM Plex Mono has not been seen on a real display yet.
 - **Games and video** — DIVE and OpenGL are not implemented; the spooler reports no printers.
 
-_Screenshots captured from commit `7468ba1f` on 2026-12-09, every image retaken (the text window at the top too); the HiDPI pair in host pixels; the Workplace Shell's desktop with its Task Bar, LaunchPad and Trash Bin from uncommitted changes on top of `a4bc1b2f` on 2026-12-12._
+_Screenshots captured from commit `7468ba1f` on 2026-12-09, every image retaken (the text window at the top too); the HiDPI pair in host pixels; the Workplace Shell's desktop with its Task Bar, LaunchPad and Trash Bin from uncommitted changes on top of `6e5e8f2a` on 2026-12-12._
 <!-- screenshots:end -->
 
 ## Key features

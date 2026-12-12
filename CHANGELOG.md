@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **Tango and Oxygen as named icon packs** (ADR-0194): the Tango Icon Theme (CC0-1.0) and KDE's Oxygen Icons (LGPL-3.0-or-later), each theme's own 16- and 32-pel PNGs, embedded beside Breeze's library and asked for by a prefix: `WrpLoadIcon("tango:folder", 32)`, `oxygen:user-trash`, also in a package manifest's library icon. Breeze stays Warpine's look. 223 and 1,593 names; the pinned archives are checked by SHA-256 and cut reproducibly into subsets kept as source (`assets/src/icon_packs.sh`, `icon_packs.py`). `pm_icon_library_test` shows a Tango and an Oxygen row.
 
+### Changed
+
+- **The Task Bar's Warpine button** draws its label in IBM Plex Serif Bold Italic (ADR-0192 addendum); the README's desktop picture is retaken.
+
 ### Fixed
 
 - **Outputs written after the call took something** (ADR-0193 rule 6): `DosRead`, `DosWrite`, `DosSetFilePtr`, the named-pipe reads, peeks and transactions, `DosExecPgm`, `DosWaitChild`, `DosQueryAppType`, `DosCreateThread`, `DosGetInfoBlocks` and `DosFindFirst` / `DosFindNext` check their count, result and buffer pointers before they read data, start a child or reap one, so a pointer the program cannot write fails the call instead of losing what it took. `guest_write` is `#[must_use]`, so a new unchecked write does not compile silently. An exception or context record on a page the program made read-only was a host panic; Warpine now writes its own records regardless, and an unwritable exception chain head ends the unwind. The rule's table test judges 27 calls (18 before), with a file, semaphores, a muxwait list and a queue made first.
