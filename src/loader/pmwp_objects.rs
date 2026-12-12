@@ -630,7 +630,7 @@ impl Loader {
         }
         let Some(have) = self.guest_read::<u32>(p_size) else { return 0 };
         if have < needed || p_buf.checked_add(needed).is_none() {
-            self.guest_write::<u32>(p_size, needed);
+            let _ = self.guest_write::<u32>(p_size, needed);
             return 0;
         }
         let mut out = vec![0u8; needed as usize];

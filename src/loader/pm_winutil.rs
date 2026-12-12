@@ -141,8 +141,8 @@ impl super::Loader {
                         (px_to_dlg_units(x, metrics.avg_char_width, DLG_UNITS_PER_CHAR_W),
                          px_to_dlg_units(y, metrics.line_height, DLG_UNITS_PER_CHAR_H))
                     };
-                    self.guest_write::<i32>(at, x);
-                    self.guest_write::<i32>(at.wrapping_add(4), y);
+                    let _ = self.guest_write::<i32>(at, x);
+                    let _ = self.guest_write::<i32>(at.wrapping_add(4), y);
                 }
                 ApiResult::Normal(1)
             }
@@ -268,7 +268,7 @@ impl super::Loader {
                 if !wm.clipboard.contains_key(&fmt) { return Some(ApiResult::Normal(0)); }
                 let info = wm.clipboard_info.get(&fmt).copied().unwrap_or(0);
                 drop(wm);
-                if out != 0 { self.guest_write::<u32>(out, info); }
+                if out != 0 { let _ = self.guest_write::<u32>(out, info); }
                 ApiResult::Normal(1)
             }
             980 => {

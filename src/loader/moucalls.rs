@@ -1124,15 +1124,15 @@ mod tests {
         let loader = Loader::new_mock();
         const MODULE: u32 = 0x3000;
         const ENTRY: u32 = 0x3100;
-        loader.guest_write_bytes(MODULE, b"MOUSUB\0");
-        loader.guest_write_bytes(ENTRY, b"MouRouter\0");
+        loader.guest_write_bytes(MODULE, b"MOUSUB\0").unwrap();
+        loader.guest_write_bytes(ENTRY, b"MouRouter\0").unwrap();
         assert_eq!(call(&loader, 14, &[]), ERROR_MOUSE_DEREGISTER, "nothing registered");
         assert_eq!(call(&loader, 24, &[MODULE, ENTRY, 0x0000_0003]), NO_ERROR);
         assert_eq!(call(&loader, 24, &[MODULE, ENTRY, 0x0000_0003]), ERROR_MOUSE_REGISTER, "one at a time");
         assert_eq!(call(&loader, 14, &[]), NO_ERROR);
         assert_eq!(call(&loader, 24, &[MODULE, ENTRY, 1 << 0x15]), ERROR_MOUSE_INVALID_MASK, "no function 15H");
         assert_eq!(call(&loader, 24, &[MODULE, ENTRY, 0]), ERROR_MOUSE_INVALID_MASK);
-        loader.guest_write_bytes(MODULE, b"TOOLONGNAME\0");
+        loader.guest_write_bytes(MODULE, b"TOOLONGNAME\0").unwrap();
         assert_eq!(call(&loader, 24, &[MODULE, ENTRY, 1]), ERROR_MOUSE_INVALID_ASCIIZ, "9 bytes at most");
         assert_eq!(call(&loader, 27, &[MODULE]), ERROR_MOUSE_SMG_ONLY, "MouInitReal");
     }

@@ -118,7 +118,7 @@ impl super::Loader {
         let max_cells = (MAX_LVB_BYTES / 2) as usize;
         for (i, (ch, attr)) in changed_cells(&lvb.seen, &screen) {
             if i >= max_cells { break; }
-            self.guest_write::<u16>(lvb.base.wrapping_add((i as u32).wrapping_mul(2)), u16::from_le_bytes([ch, attr]));
+            let _ = self.guest_write::<u16>(lvb.base.wrapping_add((i as u32).wrapping_mul(2)), u16::from_le_bytes([ch, attr]));
         }
         if resized {
             self.set_ldt_tile(lvb.base, (lvb_bytes(screen.len()).max(1) - 1) as u16, false);

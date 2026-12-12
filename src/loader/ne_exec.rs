@@ -220,20 +220,20 @@ impl super::Loader {
                     match reloc.source_type {
                         RELOC_FAR_POINTER => {
                             // Write offset:selector (4 bytes)
-                            self.guest_write::<u16>(patch_addr, offset_value);
-                            self.guest_write::<u16>(patch_addr.wrapping_add(2), target_selector);
+                            let _ = self.guest_write::<u16>(patch_addr, offset_value);
+                            let _ = self.guest_write::<u16>(patch_addr.wrapping_add(2), target_selector);
                         }
                         RELOC_SELECTOR => {
                             // Write just the selector (2 bytes)
-                            self.guest_write::<u16>(patch_addr, target_selector);
+                            let _ = self.guest_write::<u16>(patch_addr, target_selector);
                         }
                         RELOC_OFFSET => {
                             // Write just the offset (2 bytes)
-                            self.guest_write::<u16>(patch_addr, offset_value);
+                            let _ = self.guest_write::<u16>(patch_addr, offset_value);
                         }
                         RELOC_LOBYTE => {
                             // Write low byte of offset
-                            self.guest_write::<u8>(patch_addr, offset_value as u8);
+                            let _ = self.guest_write::<u8>(patch_addr, offset_value as u8);
                         }
                         _ => {
                             warn!("Unknown NE relocation source type: {}", reloc.source_type);
@@ -564,7 +564,7 @@ impl super::Loader {
                     match self.write_handle(hf as u32, &data) {
                         Ok(actual) => {
                             if pcb_written != 0 {
-                                self.guest_write::<u16>(pcb_written, actual as u16);
+                                let _ = self.guest_write::<u16>(pcb_written, actual as u16);
                             }
                             0
                         }
@@ -615,8 +615,8 @@ impl super::Loader {
                     match self.handle_type(u32::from(hf)) {
                         None => ERROR_INVALID_HANDLE,
                         Some((t, a)) => {
-                            if p_type != 0 { self.guest_write::<u16>(p_type, t as u16); }
-                            if p_flags != 0 { self.guest_write::<u16>(p_flags, a as u16); }
+                            if p_type != 0 { let _ = self.guest_write::<u16>(p_type, t as u16); }
+                            if p_flags != 0 { let _ = self.guest_write::<u16>(p_flags, a as u16); }
                             0
                         }
                     }
@@ -626,8 +626,8 @@ impl super::Loader {
                 130 => {
                     let (p_len, p_list, length) = (read_far_ptr(0), read_far_ptr(4), read_arg16(8));
                     let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed) as u16;
-                    if p_list != 0 && length >= 2 { self.guest_write::<u16>(p_list, cp); }
-                    if p_len != 0 { self.guest_write::<u16>(p_len, 2); }
+                    if p_list != 0 && length >= 2 { let _ = self.guest_write::<u16>(p_list, cp); }
+                    if p_len != 0 { let _ = self.guest_write::<u16>(p_len, 2); }
                     0
                 }
                 // DosGetHugeShift(pShift:far) — ordinal 41: the selectors of

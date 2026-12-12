@@ -768,7 +768,7 @@ mod tests {
         }
         fn insert(&self, list: u32, text: &str) {
             let addr = 0x0008_0000;
-            self.loader.guest_write_bytes(addr, format!("{text}\0").as_bytes());
+            self.loader.guest_write_bytes(addr, format!("{text}\0").as_bytes()).unwrap();
             self.send(list, LM_INSERTITEM, LIT_END, addr);
         }
         /// Run the waiting owner calls of the client's thread with `reply`

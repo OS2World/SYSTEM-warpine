@@ -184,13 +184,13 @@ impl super::Loader {
         let console = self.shared.console_mgr.lock_or_recover();
         if p_mode != 0 {
             // VIOMODEINFO struct (minimal): length=12, type=1, color=4, col, row, hres, vres
-            self.guest_write::<u16>(p_mode, 12);         // cb (struct size)
-            self.guest_write::<u8>(p_mode.wrapping_add(2), 1);       // fbType: text mode
-            self.guest_write::<u8>(p_mode.wrapping_add(3), 4);       // color: 16 colors
-            self.guest_write::<u16>(p_mode.wrapping_add(4), console.cols);
-            self.guest_write::<u16>(p_mode.wrapping_add(6), console.rows);
-            self.guest_write::<u16>(p_mode.wrapping_add(8), console.cols * 8);  // hres
-            self.guest_write::<u16>(p_mode.wrapping_add(10), console.rows * 16); // vres
+            let _ = self.guest_write::<u16>(p_mode, 12);         // cb (struct size)
+            let _ = self.guest_write::<u8>(p_mode.wrapping_add(2), 1);       // fbType: text mode
+            let _ = self.guest_write::<u8>(p_mode.wrapping_add(3), 4);       // color: 16 colors
+            let _ = self.guest_write::<u16>(p_mode.wrapping_add(4), console.cols);
+            let _ = self.guest_write::<u16>(p_mode.wrapping_add(6), console.rows);
+            let _ = self.guest_write::<u16>(p_mode.wrapping_add(8), console.cols * 8);  // hres
+            let _ = self.guest_write::<u16>(p_mode.wrapping_add(10), console.rows * 16); // vres
         }
         NO_ERROR
     }
@@ -233,8 +233,8 @@ impl super::Loader {
     fn vio_get_cur_pos(&self, p_row: u32, p_col: u32, _hvio: u32) -> u32 {
         debug!("  VioGetCurPos");
         let console = self.shared.console_mgr.lock_or_recover();
-        if p_row != 0 { self.guest_write::<u16>(p_row, console.cursor_row); }
-        if p_col != 0 { self.guest_write::<u16>(p_col, console.cursor_col); }
+        if p_row != 0 { let _ = self.guest_write::<u16>(p_row, console.cursor_row); }
+        if p_col != 0 { let _ = self.guest_write::<u16>(p_col, console.cursor_col); }
         NO_ERROR
     }
 
@@ -386,10 +386,10 @@ impl super::Loader {
         if p_cur_data != 0 {
             let console = self.shared.console_mgr.lock_or_recover();
             let attr: u16 = if console.cursor_visible { 0 } else { 0xFFFF };
-            self.guest_write::<u16>(p_cur_data,     console.cursor_start as u16);
-            self.guest_write::<u16>(p_cur_data.wrapping_add(2), console.cursor_end   as u16);
-            self.guest_write::<u16>(p_cur_data.wrapping_add(4), 0); // cx: default width
-            self.guest_write::<u16>(p_cur_data.wrapping_add(6), attr);
+            let _ = self.guest_write::<u16>(p_cur_data,     console.cursor_start as u16);
+            let _ = self.guest_write::<u16>(p_cur_data.wrapping_add(2), console.cursor_end   as u16);
+            let _ = self.guest_write::<u16>(p_cur_data.wrapping_add(4), 0); // cx: default width
+            let _ = self.guest_write::<u16>(p_cur_data.wrapping_add(6), attr);
         }
         NO_ERROR
     }
@@ -414,7 +414,7 @@ impl super::Loader {
         debug!("  VioGetAnsi");
         if p_flag == 0 { return ERROR_VIO_INVALID_PARMS; }
         let on = self.shared.console_mgr.lock_or_recover().ansi_mode;
-        self.guest_write::<u16>(p_flag, if on { ANSI_ON } else { ANSI_OFF });
+        let _ = self.guest_write::<u16>(p_flag, if on { ANSI_ON } else { ANSI_OFF });
         NO_ERROR
     }
 
@@ -494,7 +494,7 @@ impl super::Loader {
         debug!("  VioReadCharStr(cb={max}, row={row}, col={col})");
         let data = self.shared.console_mgr.lock_or_recover().read_chars(row, col, max as usize);
         if self.guest_write_bytes(pch, &data).is_none() { return ERROR_VIO_INVALID_PARMS; }
-        self.guest_write::<u16>(pcb, data.len() as u16);
+        let _ = self.guest_write::<u16>(pcb, data.len() as u16);
         NO_ERROR
     }
 
@@ -666,10 +666,10 @@ impl super::Loader {
         debug!("  VioGetConfig");
         if p_config != 0 {
             // VIOCONFIGINFO struct (minimal)
-            self.guest_write::<u16>(p_config, 10);    // cb
-            self.guest_write::<u16>(p_config.wrapping_add(2), 3); // adapter type: VGA
-            self.guest_write::<u16>(p_config.wrapping_add(4), 3); // display type: VGA color
-            self.guest_write::<u32>(p_config.wrapping_add(6), 0x10000); // adapter memory: 64KB
+            let _ = self.guest_write::<u16>(p_config, 10);    // cb
+            let _ = self.guest_write::<u16>(p_config.wrapping_add(2), 3); // adapter type: VGA
+            let _ = self.guest_write::<u16>(p_config.wrapping_add(4), 3); // display type: VGA color
+            let _ = self.guest_write::<u32>(p_config.wrapping_add(6), 0x10000); // adapter memory: 64KB
         }
         NO_ERROR
     }
@@ -1068,7 +1068,7 @@ mod tests {
         let text: u32 = 0x3000;
         vcpu.regs.rsp = esp as u64;
         let s = b"ab\x1b[2Jc";
-        loader.guest_write_bytes(text, s);
+        loader.guest_write_bytes(text, s).unwrap();
         // VioWrtTTY(psz, cb, hvio) → ESP+4=hvio, +8=cb, +12=psz
         write_stack(&loader, esp, &[0, s.len() as u32, text]);
         loader.handle_viocalls(&mut vcpu, 0, 19);

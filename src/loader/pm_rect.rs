@@ -303,10 +303,10 @@ mod tests {
         assert_eq!(loader.win_rect_call(WIN_SUBTRACT_RECT, args(&[R3, R1, R2])), 0);
         assert_eq!(loader.read_rectl(R3), Some(EMPTY_RECTL));
 
-        loader.guest_write::<i32>(PT, 10);
-        loader.guest_write::<i32>(PT + 4, 39);
+        loader.guest_write::<i32>(PT, 10).unwrap();
+        loader.guest_write::<i32>(PT + 4, 39).unwrap();
         assert_eq!(loader.win_rect_call(WIN_PT_IN_RECT, args(&[R1, PT])), 1);
-        loader.guest_write::<i32>(PT, 30);
+        loader.guest_write::<i32>(PT, 30).unwrap();
         assert_eq!(loader.win_rect_call(WIN_PT_IN_RECT, args(&[R1, PT])), 0);
 
         assert_eq!(loader.win_rect_call(WIN_IS_RECT_EMPTY, args(&[R1])), 0);

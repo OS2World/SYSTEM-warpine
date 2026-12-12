@@ -1024,7 +1024,7 @@ impl Loader {
     fn notebook_query_page_info(&self, hwnd: u32, s: &NotebookState, id: u32, pbpi: u32) -> bool {
         let Some(p) = s.page(id) else { return false };
         let Some(fl) = (pbpi != 0).then(|| self.guest_read::<u32>(pbpi.wrapping_add(BPI_FL))).flatten() else { return false };
-        let wr = |o: u32, v: u32| { self.guest_write::<u32>(pbpi.wrapping_add(o), v); };
+        let wr = |o: u32, v: u32| { let _ = self.guest_write::<u32>(pbpi.wrapping_add(o), v); };
         let text_into = |cb: u32, psz: u32, text: &str| {
             let (Some(len), Some(buf)) = (self.guest_read::<u32>(pbpi.wrapping_add(cb)), self.guest_read::<u32>(pbpi.wrapping_add(psz)))
             else { return };

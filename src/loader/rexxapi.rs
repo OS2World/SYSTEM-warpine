@@ -422,11 +422,11 @@ impl Loader {
                     return Wait::Chain(CallChain::new(session.tid, vec![step], false, ChainThen::Rexx { session: session.id }));
                 }
                 Ok(ToVcpu::Done { rc, retc, result }) => {
-                    if session.retc_ptr != 0 { self.guest_write::<i16>(session.retc_ptr, retc); }
+                    if session.retc_ptr != 0 { let _ = self.guest_write::<i16>(session.retc_ptr, retc); }
                     if session.result_ptr != 0 {
                         match result {
                             Some(v) => { self.rx_string_out(session.result_ptr, &v); }
-                            None => { self.guest_write::<u32>(session.result_ptr, 0); }
+                            None => { let _ = self.guest_write::<u32>(session.result_ptr, 0); }
                         }
                     }
                     self.rexx_end_session(session, true);
@@ -523,7 +523,7 @@ impl Loader {
             if let Some(n) = &answer.name && self.guest_read::<u8>(field(28)) == Some(RXSHV_NEXTV) {
                 ret |= self.shv_out(field(4), field(20), n);
             }
-            self.guest_write::<u8>(field(29), ret);
+            let _ = self.guest_write::<u8>(field(29), ret);
             all |= ret as u32;
         }
         all
@@ -536,16 +536,16 @@ impl Loader {
         let ptr = self.guest_read::<u32>(at.wrapping_add(4)).unwrap_or(0);
         if ptr == 0 {
             let Some(p) = self.alloc_zeroed((value.len() as u32).max(1)) else { return super::rexx::embed::RXSHV_MEMFL };
-            self.guest_write_bytes(p, value);
-            self.guest_write::<u32>(at, value.len() as u32);
-            self.guest_write::<u32>(at.wrapping_add(4), p);
-            self.guest_write::<u32>(len_at, value.len() as u32);
+            let _ = self.guest_write_bytes(p, value);
+            let _ = self.guest_write::<u32>(at, value.len() as u32);
+            let _ = self.guest_write::<u32>(at.wrapping_add(4), p);
+            let _ = self.guest_write::<u32>(len_at, value.len() as u32);
             return 0;
         }
         let room = self.guest_read::<u32>(len_at).unwrap_or(0) as usize;
         let n = value.len().min(room);
-        self.guest_write_bytes(ptr, &value[..n]);
-        self.guest_write::<u32>(at, n as u32);
+        let _ = self.guest_write_bytes(ptr, &value[..n]);
+        let _ = self.guest_write::<u32>(at, n as u32);
         if n < value.len() { RXSHV_TRUNC } else { 0 }
     }
 
@@ -607,10 +607,10 @@ impl Loader {
     pub fn rexx_query(&self, kind: Kind, name: u32, flag: u32, user: u32) -> u32 {
         let name = self.rx_cstr(name).to_ascii_uppercase();
         let found = kind.table(&mut self.rexx_api()).get(&name).cloned();
-        if flag != 0 { self.guest_write::<u16>(flag, u16::from(found.is_some())); }
+        if flag != 0 { let _ = self.guest_write::<u16>(flag, u16::from(found.is_some())); }
         match found {
             Some(h) => {
-                if user != 0 { self.guest_write_bytes(user, &h.user); }
+                if user != 0 { let _ = self.guest_write_bytes(user, &h.user); }
                 kind.codes().0
             }
             None => kind.not_registered(),
@@ -669,8 +669,8 @@ impl Loader {
         drop(api);
         let mut out = name.clone();
         out.push(0);
-        self.guest_write_bytes(buffer, &out);
-        if dupflag != 0 { self.guest_write::<u32>(dupflag, u32::from(dup)); }
+        let _ = self.guest_write_bytes(buffer, &out);
+        if dupflag != 0 { let _ = self.guest_write::<u32>(dupflag, u32::from(dup)); }
         if dup { RXQUEUE_DUP } else { RXQUEUE_OK }
     }
 
@@ -691,7 +691,7 @@ impl Loader {
             None => return RXQUEUE_NOTREG,
         };
         drop(api);
-        if count != 0 { self.guest_write::<u32>(count, n as u32); }
+        if count != 0 { let _ = self.guest_write::<u32>(count, n as u32); }
         RXQUEUE_OK
     }
 
@@ -793,8 +793,8 @@ mod tests {
     #[test]
     fn handlers_register_once_and_are_queried() {
         let (l, buf) = with_memory(4096);
-        l.guest_write_bytes(buf, b"TestEnv\0");
-        l.guest_write_bytes(buf.wrapping_add(64), b"USERAREA");
+        l.guest_write_bytes(buf, b"TestEnv\0").unwrap();
+        l.guest_write_bytes(buf.wrapping_add(64), b"USERAREA").unwrap();
         assert_eq!(l.rexx_register_exe(Kind::Subcom, buf, 0x1234, buf + 64), RXSUBCOM_OK);
         assert_eq!(l.rexx_register_exe(Kind::Subcom, buf, 0x5678, 0), RXSUBCOM_NOTREG, "the name is taken");
         assert_eq!(l.rexx_register_exe(Kind::Function, buf, 0, 0), RXFUNC_NOTREG, "no entry point");
@@ -806,8 +806,8 @@ mod tests {
         assert_eq!(l.rexx_deregister(Kind::Subcom, buf), RXSUBCOM_OK);
         assert_eq!(l.rexx_query(Kind::Subcom, buf, buf + 100, 0), RXSUBCOM_NOTREG);
         assert_eq!(l.guest_read::<u16>(buf.wrapping_add(100)), Some(0));
-        l.guest_write_bytes(buf.wrapping_add(300), b"NOSUCH.DLL\0");
-        l.guest_write_bytes(buf.wrapping_add(400), b"Entry\0");
+        l.guest_write_bytes(buf.wrapping_add(300), b"NOSUCH.DLL\0").unwrap();
+        l.guest_write_bytes(buf.wrapping_add(400), b"Entry\0").unwrap();
         assert_eq!(l.rexx_register_dll(Kind::Exit, buf, buf + 300, buf + 400, 0), RXEXIT_OK);
         let h = l.rexx_api().exits.get(b"TESTENV".as_slice()).cloned().unwrap();
         assert_eq!(l.rexx_handler_address(&h), None, "a DLL not loaded has no handler");
@@ -816,16 +816,16 @@ mod tests {
     #[test]
     fn queues_hold_lines() {
         let (l, buf) = with_memory(4096);
-        l.guest_write_bytes(buf, b"myq\0");
+        l.guest_write_bytes(buf, b"myq\0").unwrap();
         assert_eq!(l.rexx_create_queue(buf + 100, 64, buf, buf + 200), RXQUEUE_OK);
         assert_eq!(l.guest_read_bytes(buf.wrapping_add(100), 4).unwrap(), b"MYQ\0");
         assert_eq!(l.rexx_create_queue(buf + 100, 64, buf, buf + 200), RXQUEUE_DUP);
         assert_eq!(l.guest_read::<u32>(buf.wrapping_add(200)), Some(1), "another name was chosen");
         assert_eq!(l.rexx_create_queue(buf + 100, 2, 0, 0), RXQUEUE_SIZE, "the buffer is too small");
         // RXSTRINGs: a line to add, an empty one to pull into.
-        l.guest_write_bytes(buf.wrapping_add(700), b"abc");
-        l.guest_write::<u32>(buf.wrapping_add(600), 3);
-        l.guest_write::<u32>(buf.wrapping_add(604), buf + 700);
+        l.guest_write_bytes(buf.wrapping_add(700), b"abc").unwrap();
+        l.guest_write::<u32>(buf.wrapping_add(600), 3).unwrap();
+        l.guest_write::<u32>(buf.wrapping_add(604), buf + 700).unwrap();
         assert_eq!(l.rexx_add_queue(buf, buf + 600, RXQUEUE_FIFO), RXQUEUE_OK);
         assert_eq!(l.rexx_add_queue(buf, buf + 600, 7), RXQUEUE_PRIORITY);
         assert_eq!(l.rexx_query_queue(buf, buf + 300), RXQUEUE_OK);
@@ -836,7 +836,7 @@ mod tests {
         assert_eq!(l.rexx_pull_queue(buf, buf + 800, 0, 5), RXQUEUE_BADWAITFLAG);
         assert_eq!(l.rexx_delete_queue(buf), RXQUEUE_OK);
         assert_eq!(l.rexx_query_queue(buf, buf + 300), RXQUEUE_NOTREG);
-        l.guest_write_bytes(buf.wrapping_add(900), b"SESSION\0");
+        l.guest_write_bytes(buf.wrapping_add(900), b"SESSION\0").unwrap();
         assert_eq!(l.rexx_delete_queue(buf + 900), RXQUEUE_BADQNAME);
         assert_eq!(l.rexx_query_queue(buf + 900, buf + 300), RXQUEUE_OK, "the session queue is always there");
     }
@@ -851,8 +851,8 @@ mod tests {
         let (l, buf) = with_memory(data + 4096 + MAX_ARGS * 8);
         let argv = buf + data;
         for k in 0..MAX_ARGS {
-            l.guest_write::<u32>(argv + k * 8, data);
-            l.guest_write::<u32>(argv + k * 8 + 4, buf);
+            l.guest_write::<u32>(argv + k * 8, data).unwrap();
+            l.guest_write::<u32>(argv + k * 8 + 4, buf).unwrap();
         }
         let started = std::time::Instant::now();
         assert!(l.rx_args(argv, MAX_ARGS).is_none());
@@ -865,7 +865,7 @@ mod tests {
         assert!(args.iter().all(|a| a.as_ref().is_some_and(|a| a.len() == MAX_STRING)));
         assert!(l.rx_args(argv, fit + 1).is_none());
         // Null strings take nothing, whatever length they claim.
-        l.guest_write::<u32>(argv + 4, 0);
+        l.guest_write::<u32>(argv + 4, 0).unwrap();
         assert_eq!(l.rx_args(argv, 1), Some(vec![None]));
     }
 

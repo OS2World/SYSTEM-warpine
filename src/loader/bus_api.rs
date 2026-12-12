@@ -192,7 +192,7 @@ impl super::Loader {
         let rc = self.open_bus_link();
         if rc == NO_ERROR {
             self.bus_notify();
-            self.guest_write::<u32>(phbus, WRPBUS_HANDLE);
+            let _ = self.guest_write::<u32>(phbus, WRPBUS_HANDLE);
         }
         rc
     }

@@ -374,7 +374,7 @@ impl super::Loader {
                 bytes.push(0);
                 let cch = self.guest_read::<u32>(p_profile.wrapping_add(off)).ok_or(PMERR_INVALID_PARM)?;
                 if cch == 0 {
-                    self.guest_write::<u32>(p_profile.wrapping_add(off), bytes.len() as u32);
+                    let _ = self.guest_write::<u32>(p_profile.wrapping_add(off), bytes.len() as u32);
                     continue;
                 }
                 let psz = self.guest_read::<u32>(p_profile.wrapping_add(off).wrapping_add(4)).ok_or(PMERR_INVALID_PARM)?;

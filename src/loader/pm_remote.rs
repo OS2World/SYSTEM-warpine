@@ -355,8 +355,8 @@ impl Loader {
         let bytes = super::codepage::cp_encode(text, self.thread_codepage(tid));
         let n = bytes.len().min(cch_max.saturating_sub(1));
         if cch_max == 0 || buf == 0 { return 0; }
-        self.guest_write_bytes(buf, &bytes[..n]);
-        self.guest_write::<u8>(buf.wrapping_add(n as u32), 0);
+        let _ = self.guest_write_bytes(buf, &bytes[..n]);
+        let _ = self.guest_write::<u8>(buf.wrapping_add(n as u32), 0);
         n as u32
     }
 
@@ -406,7 +406,7 @@ impl Loader {
                 let Some(i) = self.describe_remote(tid, hwnd) else { return done(false) };
                 if prcl != 0 {
                     for (n, w) in [0, 0, i.cx, i.cy].iter().enumerate() {
-                        self.guest_write::<i32>(prcl.wrapping_add((n as u32).wrapping_mul(4)), *w);
+                        let _ = self.guest_write::<i32>(prcl.wrapping_add((n as u32).wrapping_mul(4)), *w);
                     }
                 }
                 done(true)

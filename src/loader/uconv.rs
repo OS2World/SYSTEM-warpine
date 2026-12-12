@@ -738,10 +738,10 @@ mod tests {
     fn write_ucs2(loader: &Loader, ptr: u32, s: &str) {
         let wchars: Vec<u16> = s.encode_utf16().collect();
         for (i, &wc) in wchars.iter().enumerate() {
-            loader.guest_write::<u16>(ptr + i as u32 * 2, wc);
+            loader.guest_write::<u16>(ptr + i as u32 * 2, wc).unwrap();
         }
         // Null terminator
-        loader.guest_write::<u16>(ptr + wchars.len() as u32 * 2, 0);
+        loader.guest_write::<u16>(ptr + wchars.len() as u32 * 2, 0).unwrap();
     }
 
     fn alloc(loader: &Loader, bytes: u32) -> u32 {
@@ -855,16 +855,16 @@ mod tests {
 
         // Input: "caf\x82" — 0x82 is 'é' in CP850.
         let in_data = alloc(&loader, 8);
-        loader.guest_write_bytes(in_data, b"caf\x82");
+        loader.guest_write_bytes(in_data, b"caf\x82").unwrap();
 
         // Output buffer (4 UniChars = 8 bytes).
         let out_data = alloc(&loader, 16);
 
         // Set up double-pointer indirection buffers.
-        let pp_in  = alloc(&loader, 4); loader.guest_write::<u32>(pp_in,  in_data);
-        let in_left = alloc(&loader, 4); loader.guest_write::<u32>(in_left, 4);
-        let pp_out = alloc(&loader, 4); loader.guest_write::<u32>(pp_out, out_data);
-        let out_left = alloc(&loader, 4); loader.guest_write::<u32>(out_left, 8);
+        let pp_in  = alloc(&loader, 4); loader.guest_write::<u32>(pp_in,  in_data).unwrap();
+        let in_left = alloc(&loader, 4); loader.guest_write::<u32>(in_left, 4).unwrap();
+        let pp_out = alloc(&loader, 4); loader.guest_write::<u32>(pp_out, out_data).unwrap();
+        let out_left = alloc(&loader, 4); loader.guest_write::<u32>(out_left, 8).unwrap();
 
         let rc = loader.uni_uconv_to_ucs(uobj, pp_in, in_left, pp_out, out_left, 0);
         assert_eq!(rc, ULS_SUCCESS);
@@ -892,13 +892,13 @@ mod tests {
         let uobj = loader.guest_read::<u32>(h_buf).unwrap();
 
         let in_data = alloc(&loader, 8);
-        loader.guest_write_bytes(in_data, b"Hi");
+        loader.guest_write_bytes(in_data, b"Hi").unwrap();
         let out_data = alloc(&loader, 16);
 
-        let pp_in   = alloc(&loader, 4); loader.guest_write::<u32>(pp_in,   in_data);
-        let in_left = alloc(&loader, 4); loader.guest_write::<u32>(in_left,  2);
-        let pp_out  = alloc(&loader, 4); loader.guest_write::<u32>(pp_out,  out_data);
-        let out_left = alloc(&loader, 4); loader.guest_write::<u32>(out_left, 4);
+        let pp_in   = alloc(&loader, 4); loader.guest_write::<u32>(pp_in,   in_data).unwrap();
+        let in_left = alloc(&loader, 4); loader.guest_write::<u32>(in_left,  2).unwrap();
+        let pp_out  = alloc(&loader, 4); loader.guest_write::<u32>(pp_out,  out_data).unwrap();
+        let out_left = alloc(&loader, 4); loader.guest_write::<u32>(out_left, 4).unwrap();
 
         assert_eq!(loader.uni_uconv_to_ucs(uobj, pp_in, in_left, pp_out, out_left, 0), ULS_SUCCESS);
         assert_eq!(loader.guest_read::<u16>(out_data),     Some(b'H' as u16));
@@ -920,15 +920,15 @@ mod tests {
         // Input UCS-2: "café" (4 UniChars).
         let in_data = alloc(&loader, 16);
         for (i, &wc) in [0x0063u16, 0x0061, 0x0066, 0x00E9].iter().enumerate() {
-            loader.guest_write::<u16>(in_data + i as u32 * 2, wc);
+            loader.guest_write::<u16>(in_data + i as u32 * 2, wc).unwrap();
         }
 
         let out_data = alloc(&loader, 8);
 
-        let pp_in   = alloc(&loader, 4); loader.guest_write::<u32>(pp_in,   in_data);
-        let in_left = alloc(&loader, 4); loader.guest_write::<u32>(in_left,  4);
-        let pp_out  = alloc(&loader, 4); loader.guest_write::<u32>(pp_out,  out_data);
-        let out_left = alloc(&loader, 4); loader.guest_write::<u32>(out_left, 8);
+        let pp_in   = alloc(&loader, 4); loader.guest_write::<u32>(pp_in,   in_data).unwrap();
+        let in_left = alloc(&loader, 4); loader.guest_write::<u32>(in_left,  4).unwrap();
+        let pp_out  = alloc(&loader, 4); loader.guest_write::<u32>(pp_out,  out_data).unwrap();
+        let out_left = alloc(&loader, 4); loader.guest_write::<u32>(out_left, 8).unwrap();
 
         assert_eq!(loader.uni_uconv_from_ucs(uobj, pp_in, in_left, pp_out, out_left, 0), ULS_SUCCESS);
 
@@ -952,7 +952,7 @@ mod tests {
             loader.guest_read::<u32>(h).unwrap()
         };
         let (utf8, w1252) = (obj("UTF-8"), obj("IBM-1252"));
-        let cell = |v: u32| { let p = alloc(&loader, 4); loader.guest_write::<u32>(p, v); p };
+        let cell = |v: u32| { let p = alloc(&loader, 4); loader.guest_write::<u32>(p, v).unwrap(); p };
         // "caf\xE9" is not UTF-8.
         let input = alloc(&loader, 8);
         loader.guest_write_bytes(input, b"caf\xE9").unwrap();
@@ -960,7 +960,7 @@ mod tests {
         assert_eq!(loader.uni_uconv_to_ucs(utf8, cell(input), cell(4), cell(out), cell(16), 0), ULS_ILLEGALSEQUENCE);
         // U+2500 (a box-drawing line) is not in Windows-1252: '?', counted.
         let ucs = alloc(&loader, 8);
-        for (i, wc) in [0x61u16, 0x2500, 0x62].iter().enumerate() { loader.guest_write::<u16>(ucs + i as u32 * 2, *wc); }
+        for (i, wc) in [0x61u16, 0x2500, 0x62].iter().enumerate() { loader.guest_write::<u16>(ucs + i as u32 * 2, *wc).unwrap(); }
         let subs = cell(99);
         assert_eq!(loader.uni_uconv_from_ucs(w1252, cell(ucs), cell(3), cell(out), cell(16), subs), ULS_SUCCESS);
         assert_eq!(loader.guest_read_bytes(out, 3).unwrap(), b"a?b");
@@ -1038,7 +1038,7 @@ mod tests {
         let h = alloc(&loader, 4);
         assert_eq!(loader.uni_create_uconv_object(n, h), ULS_SUCCESS);
         let uobj = loader.guest_read::<u32>(h).unwrap();
-        let cell = |v: u32| { let p = alloc(&loader, 4); loader.guest_write::<u32>(p, v); p };
+        let cell = |v: u32| { let p = alloc(&loader, 4); loader.guest_write::<u32>(p, v).unwrap(); p };
         // The input ends where the allocator's area does; Warpine's own
         // paging blocks follow, so reading all of `in_left` is refused.
         let input = crate::loader::constants::DYNAMIC_ALLOC_END - 16;
@@ -1060,7 +1060,7 @@ mod tests {
         let h = alloc(&loader, 4);
         assert_eq!(loader.uni_create_uconv_object(n, h), ULS_SUCCESS);
         let uobj = loader.guest_read::<u32>(h).unwrap();
-        let cell = |v: u32| { let p = alloc(&loader, 4); loader.guest_write::<u32>(p, v); p };
+        let cell = |v: u32| { let p = alloc(&loader, 4); loader.guest_write::<u32>(p, v).unwrap(); p };
         let input = alloc(&loader, 8);
         loader.guest_write_bytes(input, b"abc\xFFd").unwrap();
         let out = alloc(&loader, 16);
@@ -1076,7 +1076,7 @@ mod tests {
         assert_eq!(loader.guest_read::<u16>(out + 4), Some(u16::from(b'c')));
         // From UCS: two of three characters fit.
         let ucs = alloc(&loader, 8);
-        for (i, wc) in [0x78u16, 0x79, 0x7A].iter().enumerate() { loader.guest_write::<u16>(ucs + i as u32 * 2, *wc); }
+        for (i, wc) in [0x78u16, 0x79, 0x7A].iter().enumerate() { loader.guest_write::<u16>(ucs + i as u32 * 2, *wc).unwrap(); }
         let (pp_in, in_left, pp_out, out_left) = (cell(ucs), cell(3), cell(out), cell(2));
         assert_eq!(loader.uni_uconv_from_ucs(uobj, pp_in, in_left, pp_out, out_left, 0), ULS_BUFFERFULL);
         assert_eq!((loader.guest_read::<u32>(pp_in), loader.guest_read::<u32>(in_left)), (Some(ucs + 4), Some(1)));
@@ -1088,10 +1088,10 @@ mod tests {
     fn test_uni_uconv_from_ucs_bad_handle() {
         let loader = Loader::new_mock();
         let dummy = alloc(&loader, 16);
-        loader.guest_write::<u32>(dummy, dummy + 4); // pp_in points into dummy area
-        let in_left = alloc(&loader, 4); loader.guest_write::<u32>(in_left, 0);
-        let pp_out  = alloc(&loader, 4); loader.guest_write::<u32>(pp_out, dummy + 8);
-        let out_left = alloc(&loader, 4); loader.guest_write::<u32>(out_left, 8);
+        loader.guest_write::<u32>(dummy, dummy + 4).unwrap(); // pp_in points into dummy area
+        let in_left = alloc(&loader, 4); loader.guest_write::<u32>(in_left, 0).unwrap();
+        let pp_out  = alloc(&loader, 4); loader.guest_write::<u32>(pp_out, dummy + 8).unwrap();
+        let out_left = alloc(&loader, 4); loader.guest_write::<u32>(out_left, 8).unwrap();
 
         assert_eq!(
             loader.uni_uconv_from_ucs(0xDEAD, dummy, in_left, pp_out, out_left, 0),
@@ -1136,11 +1136,11 @@ mod tests {
         loader.uni_create_uconv_object(name_buf, h_buf);
         let uobj = loader.guest_read::<u32>(h_buf).unwrap();
         let in_data = alloc(&loader, 8);
-        loader.guest_write_bytes(in_data, b"Hi");
-        let pp_in   = alloc(&loader, 4); loader.guest_write::<u32>(pp_in,   in_data);
-        let in_left = alloc(&loader, 4); loader.guest_write::<u32>(in_left,  2);
-        let pp_out  = alloc(&loader, 4); loader.guest_write::<u32>(pp_out,  0xFFFF_FFFE);
-        let out_left = alloc(&loader, 4); loader.guest_write::<u32>(out_left, 4);
+        loader.guest_write_bytes(in_data, b"Hi").unwrap();
+        let pp_in   = alloc(&loader, 4); loader.guest_write::<u32>(pp_in,   in_data).unwrap();
+        let in_left = alloc(&loader, 4); loader.guest_write::<u32>(in_left,  2).unwrap();
+        let pp_out  = alloc(&loader, 4); loader.guest_write::<u32>(pp_out,  0xFFFF_FFFE).unwrap();
+        let out_left = alloc(&loader, 4); loader.guest_write::<u32>(out_left, 4).unwrap();
         assert_eq!(loader.uni_uconv_to_ucs(uobj, pp_in, in_left, pp_out, out_left, 0), ULS_INVALID);
         assert_eq!(loader.guest_read::<u32>(in_left), Some(2), "nothing consumed");
         assert_eq!(loader.guest_read::<u32>(pp_in), Some(in_data));

@@ -521,8 +521,8 @@ impl super::Loader {
                 let pos = self.shared.window_mgr.lock_or_recover()
                     .ps_map.get(&hps).map(|ps| ps.current_pos).unwrap_or((0, 0));
                 if pptl != 0 {
-                    self.guest_write::<i32>(pptl,     pos.0);
-                    self.guest_write::<i32>(pptl.wrapping_add(4), pos.1);
+                    let _ = self.guest_write::<i32>(pptl,     pos.0);
+                    let _ = self.guest_write::<i32>(pptl.wrapping_add(4), pos.1);
                 }
                 ApiResult::Normal(1) // TRUE
             }
@@ -751,7 +751,7 @@ impl super::Loader {
                 let afm        = read_stack(24); // first entry in caller's array
                 debug!("  GpiQueryFonts(hps={}, afm=0x{:08X}, cb={})", hps, afm, cb);
                 // Report one system font.
-                if pl_req != 0 { self.guest_write::<i32>(pl_req, 0); } // 0 remaining
+                if pl_req != 0 { let _ = self.guest_write::<i32>(pl_req, 0); } // 0 remaining
                 if afm != 0 && cb > 0 { self.write_font_metrics(afm, cb, FontSpec::system()); }
                 ApiResult::Normal(1) // 1 font matches
             }
@@ -1275,10 +1275,10 @@ impl super::Loader {
 
         // Helper: only write if the field's end fits within `cb`.
         let write_i32 = |off: u32, val: i32| {
-            if off + 4 <= cb { self.guest_write::<i32>(addr.wrapping_add(off), val); }
+            if off + 4 <= cb { let _ = self.guest_write::<i32>(addr.wrapping_add(off), val); }
         };
         let write_i16 = |off: u32, val: i16| {
-            if off + 2 <= cb { self.guest_write::<i16>(addr.wrapping_add(off), val); }
+            if off + 2 <= cb { let _ = self.guest_write::<i16>(addr.wrapping_add(off), val); }
         };
         let write_str = |off: u32, s: &[u8], max: usize| {
             if off < cb {

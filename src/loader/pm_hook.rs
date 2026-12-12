@@ -684,7 +684,7 @@ impl Loader {
         self.translate_queued_accelerator(&mut msg);
         if (msg.hwnd, msg.msg, msg.mp1, msg.mp2) != before {
             for (o, v) in [(QMSG_HWND, msg.hwnd), (QMSG_MSG, msg.msg), (QMSG_MP1, msg.mp1), (QMSG_MP2, msg.mp2)] {
-                self.guest_write::<u32>(pqmsg.wrapping_add(o), v);
+                let _ = self.guest_write::<u32>(pqmsg.wrapping_add(o), v);
             }
         }
         msg.msg

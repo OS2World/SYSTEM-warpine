@@ -899,7 +899,7 @@ impl super::Loader {
     fn write_sockaddr(&self, host: &[u8], name_ptr: u32, namelen_ptr: u32) {
         let guest = self.guest_sockaddr(host);
         let room = self.guest_read::<u32>(namelen_ptr).unwrap_or(0) as usize;
-        self.guest_write_bytes(name_ptr, &guest[..guest.len().min(room)]);
+        let _ = self.guest_write_bytes(name_ptr, &guest[..guest.len().min(room)]);
         let _ = self.guest_write::<u32>(namelen_ptr, guest.len() as u32);
     }
 
@@ -1402,7 +1402,7 @@ impl super::Loader {
         if from_ptr != 0 && fromlen_ptr != 0 {
             let addr = from;
             let room = (self.guest_read::<u32>(fromlen_ptr).unwrap_or(0) as usize).min(addr.len());
-            self.guest_write_bytes(from_ptr, &addr[..room]);
+            let _ = self.guest_write_bytes(from_ptr, &addr[..room]);
             let _ = self.guest_write::<u32>(fromlen_ptr, addr.len() as u32);
         }
         self.shared.socket_mgr.lock_or_recover().clear_errno();
@@ -2133,9 +2133,9 @@ impl super::Loader {
 
         // Write strings.
         let name_bytes: Vec<u8> = host_name.bytes().chain(std::iter::once(0)).collect();
-        self.guest_write_bytes(sname_base, &name_bytes);
+        let _ = self.guest_write_bytes(sname_base, &name_bytes);
         let proto_bytes: Vec<u8> = host_proto.bytes().chain(std::iter::once(0)).collect();
-        self.guest_write_bytes(sproto_base, &proto_bytes);
+        let _ = self.guest_write_bytes(sproto_base, &proto_bytes);
 
         // Write alias list: [null].
         let _ = self.guest_write::<u32>(alias_base, 0);
@@ -2191,7 +2191,7 @@ impl super::Loader {
         let (alias_base, name_base) = (base + 0x10, base + 0x14);
         let room = (SCRATCH_REGION - 0x14 - 1) as usize;
         let name_bytes: Vec<u8> = name.bytes().take(room).chain(std::iter::once(0)).collect();
-        self.guest_write_bytes(name_base, &name_bytes);
+        let _ = self.guest_write_bytes(name_base, &name_bytes);
         let _ = self.guest_write::<u32>(alias_base, 0);
         let _ = self.guest_write::<u32>(base, name_base);
         let _ = self.guest_write::<u32>(base.wrapping_add(0x04), alias_base);
@@ -2482,7 +2482,7 @@ mod tests {
     fn test_gethostbyname_localhost() {
         let loader = Loader::new_mock();
         let name_addr = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
-        loader.guest_write_bytes(name_addr, b"localhost\0");
+        loader.guest_write_bytes(name_addr, b"localhost\0").unwrap();
 
         let ptr = loader.so_gethostbyname(name_addr);
         assert_ne!(ptr, 0, "gethostbyname(localhost) must return non-null");
@@ -2513,7 +2513,7 @@ mod tests {
     fn test_gethostbyname_unknown_host_returns_null() {
         let loader = Loader::new_mock();
         let name_addr = loader.shared.mem_mgr.lock_or_recover().alloc(32).unwrap();
-        loader.guest_write_bytes(name_addr, b"this.host.does.not.exist.invalid\0");
+        loader.guest_write_bytes(name_addr, b"this.host.does.not.exist.invalid\0").unwrap();
 
         let ptr = loader.so_gethostbyname(name_addr);
         assert_eq!(ptr, 0, "unknown host must return null");
@@ -2523,7 +2523,7 @@ mod tests {
     fn test_getservbyname_http() {
         let loader = Loader::new_mock();
         let name_addr = loader.shared.mem_mgr.lock_or_recover().alloc(8).unwrap();
-        loader.guest_write_bytes(name_addr, b"http\0");
+        loader.guest_write_bytes(name_addr, b"http\0").unwrap();
 
         let ptr = loader.so_getservbyname(name_addr, 0);
         assert_ne!(ptr, 0, "getservbyname(http) must return non-null");
@@ -2538,7 +2538,7 @@ mod tests {
     fn test_getservbyname_unknown_returns_null() {
         let loader = Loader::new_mock();
         let name_addr = loader.shared.mem_mgr.lock_or_recover().alloc(32).unwrap();
-        loader.guest_write_bytes(name_addr, b"definitely_not_a_real_service_xyz\0");
+        loader.guest_write_bytes(name_addr, b"definitely_not_a_real_service_xyz\0").unwrap();
 
         let ptr = loader.so_getservbyname(name_addr, 0);
         assert_eq!(ptr, 0, "unknown service must return null");
@@ -2554,9 +2554,9 @@ mod tests {
 
         // Prepare a sockaddr_in for 127.0.0.1:0.
         let sa_addr = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
-        loader.guest_write_bytes(sa_addr, &[2, 0, 0, 0, 127, 0, 0, 1, 0,0,0,0,0,0,0,0]);
-        loader.guest_write::<u16>(sa_addr, 2u16); // AF_INET
-        loader.guest_write::<u16>(sa_addr.wrapping_add(2), 0u16); // port 0
+        loader.guest_write_bytes(sa_addr, &[2, 0, 0, 0, 127, 0, 0, 1, 0,0,0,0,0,0,0,0]).unwrap();
+        loader.guest_write::<u16>(sa_addr, 2u16).unwrap(); // AF_INET
+        loader.guest_write::<u16>(sa_addr.wrapping_add(2), 0u16).unwrap(); // port 0
 
         let rc = loader.so_bind(h, sa_addr, 16);
         assert_eq!(rc, 0, "bind to 127.0.0.1:0 should succeed");
@@ -2564,7 +2564,7 @@ mod tests {
         // getsockname should return the assigned port.
         let name_addr = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
         let len_addr  = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
-        loader.guest_write::<u32>(len_addr, 16);
+        loader.guest_write::<u32>(len_addr, 16).unwrap();
         let rc2 = loader.so_getsockname(h, name_addr, len_addr);
         assert_eq!(rc2, 0, "getsockname should succeed");
 
@@ -2732,7 +2732,7 @@ mod tests {
 
         // Write "hello" via so_send.
         let send_addr = loader.shared.mem_mgr.lock_or_recover().alloc(8).unwrap();
-        loader.guest_write_bytes(send_addr, b"hello");
+        loader.guest_write_bytes(send_addr, b"hello").unwrap();
         let sent = loader.so_send(cli_h, send_addr, 5, 0);
         assert_eq!(sent, 5, "so_send should return 5");
 

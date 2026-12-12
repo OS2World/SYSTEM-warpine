@@ -160,6 +160,8 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     pub fn dos_exec_pgm(&self, p_objname: u32, cb_objname: u32, exec_flag: u32,
                          p_arg: u32, p_env: u32, p_res: u32, p_name: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if (p_res != 0 && !self.guest_output_ok(p_res, 8)) || (p_objname != 0 && cb_objname > 0 && !self.guest_output_ok(p_objname, cb_objname as usize)) { return ERROR_INVALID_PARAMETER; }
         let prog_name = self.read_guest_string(p_name);
         debug!("  DosExecPgm(prog='{}', execFlag={})", prog_name, exec_flag);
 
@@ -183,8 +185,8 @@ impl super::Loader {
                     if p_objname != 0 && cb_objname > 0 {
                         let bytes = prog_name.as_bytes();
                         let n = bytes.len().min(cb_objname as usize - 1);
-                        self.guest_write_bytes(p_objname, &bytes[..n]);
-                        self.guest_write::<u8>(p_objname.wrapping_add(n as u32), 0);
+                        self.write_out_bytes(p_objname, &bytes[..n]);
+                        self.write_out::<u8>(p_objname.wrapping_add(n as u32), 0);
                     }
                     return ERROR_FILE_NOT_FOUND;
                 }
@@ -259,8 +261,8 @@ impl super::Loader {
                                 if p_res != 0 {
                                     // How it ended, as DosWaitChild reports
                                     // it (code review 2026-12-04: always 0).
-                                    self.guest_write::<u32>(p_res, self.child_termination_code(child_pid, exit_code));
-                                    self.guest_write::<u32>(p_res.wrapping_add(4), exit_code);
+                                    self.write_out::<u32>(p_res, self.child_termination_code(child_pid, exit_code));
+                                    self.write_out::<u32>(p_res.wrapping_add(4), exit_code);
                                 }
                                 NO_ERROR
                             }
@@ -275,8 +277,8 @@ impl super::Loader {
                         if p_objname != 0 && cb_objname > 0 {
                             let bytes = prog_name.as_bytes();
                             let n = bytes.len().min(cb_objname as usize - 1);
-                            self.guest_write_bytes(p_objname, &bytes[..n]);
-                            self.guest_write::<u8>(p_objname.wrapping_add(n as u32), 0);
+                            self.write_out_bytes(p_objname, &bytes[..n]);
+                            self.write_out::<u8>(p_objname.wrapping_add(n as u32), 0);
                         }
                         ERROR_FILE_NOT_FOUND
                     }
@@ -325,8 +327,8 @@ impl super::Loader {
                         // "The PID is stored in the codeTerminate field"
                         // (CP Reference, EXEC_ASYNC / EXEC_ASYNCRESULT).
                         if p_res != 0 {
-                            self.guest_write::<u32>(p_res, pid);
-                            self.guest_write::<u32>(p_res.wrapping_add(4), 0);
+                            self.write_out::<u32>(p_res, pid);
+                            self.write_out::<u32>(p_res.wrapping_add(4), 0);
                         }
                         NO_ERROR
                     }
@@ -422,6 +424,8 @@ impl super::Loader {
     /// `DosExecPgm` children, recorded at its end); for any
     /// child (`pid` 0) it waits as `DCWA_PROCESS` (unverified).
     pub fn dos_wait_child(&self, action: u32, option: u32, p_res: u32, p_pid: u32, pid: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if (p_res != 0 && !self.guest_output_ok(p_res, 8)) || (p_pid != 0 && !self.guest_output_ok(p_pid, 4)) { return ERROR_INVALID_PARAMETER; }
         debug!("  DosWaitChild(action={}, option={}, pid={})", action, option, pid);
         // ERROR_INVALID_DATA: the only input error the 1.x reference lists
         // for DosCwait; the 2.x CP Reference keeps it and adds 87 without
@@ -475,10 +479,10 @@ impl super::Loader {
                 drop(self.shared.process_mgr.lock_or_recover().take_relay_thread(pid));
                 let code = self.shared.child_exit_code(host, status).unwrap_or(1);
                 if p_res != 0 {
-                    self.guest_write::<u32>(p_res, self.child_termination_code(pid, code));
-                    self.guest_write::<u32>(p_res.wrapping_add(4), code);
+                    self.write_out::<u32>(p_res, self.child_termination_code(pid, code));
+                    self.write_out::<u32>(p_res.wrapping_add(4), code);
                 }
-                self.guest_write::<u32>(p_pid, pid);
+                self.write_out::<u32>(p_pid, pid);
                 return NO_ERROR;
             }
             if option == DCWW_NOWAIT { return ERROR_CHILD_NOT_COMPLETE; }
@@ -495,6 +499,8 @@ impl super::Loader {
     /// DosFindFirst), then inspects the MZ/LX/NE signature to determine the
     /// OS/2 application-type flags.
     pub fn dos_query_app_type(&self, psz_name: u32, p_flags: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if p_flags != 0 && !self.guest_output_ok(p_flags, 4) { return ERROR_INVALID_PARAMETER; }
         let name = self.read_guest_string(psz_name);
         debug!("  DosQueryAppType('{}')", name);
 
@@ -538,7 +544,7 @@ impl super::Loader {
         };
 
         if p_flags != 0 {
-            self.guest_write::<u32>(p_flags, app_type);
+            self.write_out::<u32>(p_flags, app_type);
         }
         NO_ERROR
     }

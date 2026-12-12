@@ -1510,7 +1510,7 @@ mod tests {
 
         let phmod = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
         let mod_name_buf = loader.shared.mem_mgr.lock_or_recover().alloc(32).unwrap();
-        loader.guest_write_bytes(mod_name_buf, b"NOINIT\0");
+        loader.guest_write_bytes(mod_name_buf, b"NOINIT\0").unwrap();
 
         let result = loader.dos_load_module(0, 0, mod_name_buf, phmod);
         assert!(matches!(result, ApiResult::Normal(c) if c == NO_ERROR),

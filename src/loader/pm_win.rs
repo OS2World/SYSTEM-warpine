@@ -376,7 +376,7 @@ impl super::Loader {
                 }
 
                 if phwnd_client_ptr != 0 {
-                    self.guest_write::<u32>(phwnd_client_ptr, h_client);
+                    let _ = self.guest_write::<u32>(phwnd_client_ptr, h_client);
                 }
 
                 // Dispatch WM_CREATE synchronously to the client window procedure
@@ -791,10 +791,10 @@ impl super::Loader {
                     let (cx, cy) = wm.get_window(hwnd)
                         .map(|w| (w.cx, w.cy))
                         .unwrap_or((640, 480));
-                    self.guest_write::<i32>(prcl_ptr, 0);       // xLeft
-                    self.guest_write::<i32>(prcl_ptr.wrapping_add(4), 0);   // yBottom
-                    self.guest_write::<i32>(prcl_ptr.wrapping_add(8), cx);  // xRight
-                    self.guest_write::<i32>(prcl_ptr.wrapping_add(12), cy); // yTop
+                    let _ = self.guest_write::<i32>(prcl_ptr, 0);       // xLeft
+                    let _ = self.guest_write::<i32>(prcl_ptr.wrapping_add(4), 0);   // yBottom
+                    let _ = self.guest_write::<i32>(prcl_ptr.wrapping_add(8), cx);  // xRight
+                    let _ = self.guest_write::<i32>(prcl_ptr.wrapping_add(12), cy); // yTop
                 }
                 ApiResult::Normal(1) // TRUE
             }
@@ -983,7 +983,7 @@ impl super::Loader {
                 let cps = super::stubs::pm_codepages();
                 if list != 0 {
                     for (i, &cp) in cps.iter().take(max).enumerate() {
-                        self.guest_write::<u32>(list.wrapping_add((i as u32).wrapping_mul(4)), cp);
+                        let _ = self.guest_write::<u32>(list.wrapping_add((i as u32).wrapping_mul(4)), cp);
                     }
                 }
                 ApiResult::Normal(cps.len() as u32)
@@ -1254,13 +1254,13 @@ impl super::Loader {
                 // empty string.
                 if item.is_none() {
                     self.pm_error(vcpu_id, PMERR_INVALID_HWND);
-                    if cch_max > 0 { self.guest_write::<u8>(buffer_ptr, 0); }
+                    if cch_max > 0 { let _ = self.guest_write::<u8>(buffer_ptr, 0); }
                     return ApiResult::Normal(0);
                 }
                 let bytes = super::codepage::cp_encode(&text, cp);
                 let copy_len = bytes.len().min(cch_max.saturating_sub(1));
-                self.guest_write_bytes(buffer_ptr, &bytes[..copy_len]);
-                self.guest_write::<u8>(buffer_ptr.wrapping_add(copy_len as u32), 0);
+                let _ = self.guest_write_bytes(buffer_ptr, &bytes[..copy_len]);
+                let _ = self.guest_write::<u8>(buffer_ptr.wrapping_add(copy_len as u32), 0);
                 ApiResult::Normal(copy_len as u32)
             }
             828 => {
@@ -1302,8 +1302,8 @@ impl super::Loader {
                 drop(wm);
                 let bytes = super::codepage::cp_encode(&text, cp);
                 let copy_len = bytes.len().min(cch_max.saturating_sub(1));
-                self.guest_write_bytes(buffer_ptr, &bytes[..copy_len]);
-                self.guest_write::<u8>(buffer_ptr.wrapping_add(copy_len as u32), 0);
+                let _ = self.guest_write_bytes(buffer_ptr, &bytes[..copy_len]);
+                let _ = self.guest_write::<u8>(buffer_ptr.wrapping_add(copy_len as u32), 0);
                 ApiResult::Normal(copy_len as u32)
             }
             834 => {
@@ -1569,10 +1569,10 @@ impl super::Loader {
                     .and_then(|t| t.iter().find(|e| super::pm_dialog::accel_matches(e, mp1, mp2)).cloned());
                 let Some(entry) = entry else { return ApiResult::Normal(0) };
                 let (msg, mp1, mp2) = super::pm_dialog::accel_message(&entry);
-                self.guest_write::<u32>(pqmsg, hwnd);
-                self.guest_write::<u32>(pqmsg.wrapping_add(4), msg);
-                self.guest_write::<u32>(pqmsg.wrapping_add(8), mp1);
-                self.guest_write::<u32>(pqmsg.wrapping_add(12), mp2);
+                let _ = self.guest_write::<u32>(pqmsg, hwnd);
+                let _ = self.guest_write::<u32>(pqmsg.wrapping_add(4), msg);
+                let _ = self.guest_write::<u32>(pqmsg.wrapping_add(8), mp1);
+                let _ = self.guest_write::<u32>(pqmsg.wrapping_add(12), mp2);
                 ApiResult::Normal(1)
             }
             892 => {
@@ -1829,15 +1829,15 @@ impl super::Loader {
                 // fl: position and size, minimized / maximized, active.
                 let fl = wm.query_swp_flags(hwnd);
                 drop(wm);
-                self.guest_write::<u32>(pswp_ptr,      fl);                  // fl
-                self.guest_write::<i32>(pswp_ptr.wrapping_add(4), cy);                  // cy
-                self.guest_write::<i32>(pswp_ptr.wrapping_add(8), cx);                  // cx
-                self.guest_write::<i32>(pswp_ptr.wrapping_add(12), y);                   // y
-                self.guest_write::<i32>(pswp_ptr.wrapping_add(16), x);                   // x
-                self.guest_write::<u32>(pswp_ptr.wrapping_add(20), 0);                   // hwndInsertBehind
-                self.guest_write::<u32>(pswp_ptr.wrapping_add(24), hwnd);                // hwnd
-                self.guest_write::<u32>(pswp_ptr.wrapping_add(28), 0);                   // ulReserved1
-                self.guest_write::<u32>(pswp_ptr.wrapping_add(32), 0);                   // ulReserved2
+                let _ = self.guest_write::<u32>(pswp_ptr,      fl);                  // fl
+                let _ = self.guest_write::<i32>(pswp_ptr.wrapping_add(4), cy);                  // cy
+                let _ = self.guest_write::<i32>(pswp_ptr.wrapping_add(8), cx);                  // cx
+                let _ = self.guest_write::<i32>(pswp_ptr.wrapping_add(12), y);                   // y
+                let _ = self.guest_write::<i32>(pswp_ptr.wrapping_add(16), x);                   // x
+                let _ = self.guest_write::<u32>(pswp_ptr.wrapping_add(20), 0);                   // hwndInsertBehind
+                let _ = self.guest_write::<u32>(pswp_ptr.wrapping_add(24), hwnd);                // hwnd
+                let _ = self.guest_write::<u32>(pswp_ptr.wrapping_add(28), 0);                   // ulReserved1
+                let _ = self.guest_write::<u32>(pswp_ptr.wrapping_add(32), 0);                   // ulReserved2
                 ApiResult::Normal(1) // TRUE
             }
             913 => {
@@ -2291,15 +2291,15 @@ impl super::Loader {
         Some(match self.take_message(vcpu_id, hwnd_filter, first, last, fl, wait, translate)? {
             Taken::Message(msg) => {
                 if pqmsg != 0 {
-                    self.guest_write::<u32>(pqmsg, msg.hwnd);
-                    self.guest_write::<u32>(pqmsg.wrapping_add(4), msg.msg);
-                    self.guest_write::<u32>(pqmsg.wrapping_add(8), msg.mp1);
-                    self.guest_write::<u32>(pqmsg.wrapping_add(12), msg.mp2);
-                    self.guest_write::<u32>(pqmsg.wrapping_add(16), msg.time);
+                    let _ = self.guest_write::<u32>(pqmsg, msg.hwnd);
+                    let _ = self.guest_write::<u32>(pqmsg.wrapping_add(4), msg.msg);
+                    let _ = self.guest_write::<u32>(pqmsg.wrapping_add(8), msg.mp1);
+                    let _ = self.guest_write::<u32>(pqmsg.wrapping_add(12), msg.mp2);
+                    let _ = self.guest_write::<u32>(pqmsg.wrapping_add(16), msg.time);
                     // ptl is a POINTL (two LONGs), then ulReserved.
-                    self.guest_write::<i32>(pqmsg.wrapping_add(20), msg.x);
-                    self.guest_write::<i32>(pqmsg.wrapping_add(24), msg.y);
-                    self.guest_write::<u32>(pqmsg.wrapping_add(28), 0);
+                    let _ = self.guest_write::<i32>(pqmsg.wrapping_add(20), msg.x);
+                    let _ = self.guest_write::<i32>(pqmsg.wrapping_add(24), msg.y);
+                    let _ = self.guest_write::<u32>(pqmsg.wrapping_add(28), 0);
                     // Whole for the WE program that posted them (ADR-0188
                     // addendum 2): the call boundary writes its 64-bit QMSG.
                     if let Some(wide) = msg.wide { super::we_exec::note_qmsg_mparams(wide); }

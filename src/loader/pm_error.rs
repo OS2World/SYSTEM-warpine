@@ -507,7 +507,7 @@ mod tests {
     fn window_words_outside_the_class_data_are_out_of_range() {
         let loader = Loader::new_mock();
         let name = 0x3000;
-        loader.guest_write_bytes(name, b"Words\0");
+        loader.guest_write_bytes(name, b"Words\0").unwrap();
         // cbWindowData = 8: ULONGs at 0 and 4, USHORTs at 0..=6.
         assert_eq!(call(&loader, 0, ORD_WIN_REGISTER_CLASS, &[MOCK_HAB, name, 0x1234, 0, 8]), 1);
         let hwnd = loader.shared.window_mgr.lock_or_recover().create_window("Words".into(), 0, 1);
@@ -544,7 +544,7 @@ mod tests {
     fn frame_and_builtin_window_words_end_at_a_bound() {
         let loader = Loader::new_mock();
         let name = 0x3000;
-        loader.guest_write_bytes(name, b"Client\0");
+        loader.guest_write_bytes(name, b"Client\0").unwrap();
         call(&loader, 0, ORD_WIN_REGISTER_CLASS, &[MOCK_HAB, name, 0x1234, 0, 0]);
         let (frame, control) = {
             let mut wm = loader.shared.window_mgr.lock_or_recover();

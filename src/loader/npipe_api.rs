@@ -171,6 +171,8 @@ impl super::Loader {
     /// `DosRead` on a named-pipe end: `ERROR_MORE_DATA` with the first part
     /// of a message that did not fit.
     pub(crate) fn np_read(&self, end: &NpEnd, fh_state: u32, buf_ptr: u32, len: u32, actual_ptr: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if actual_ptr != 0 && !self.guest_output_ok(actual_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         if !end.may_read(fh_state & 0x7) {
             return ERROR_ACCESS_DENIED;
         }
@@ -190,11 +192,11 @@ impl super::Loader {
                 if self.guest_write_bytes(buf_ptr, &data).is_none() {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, data.len() as u32); }
+                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, data.len() as u32); }
                 if more { ERROR_MORE_DATA } else { NO_ERROR }
             }
             Err(e) => {
-                if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, 0); }
+                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 0); }
                 e
             }
         }
@@ -271,6 +273,8 @@ impl super::Loader {
     /// no process of the session serves the name (unverified),
     /// `ERROR_PIPE_BUSY` when no instance listens.
     pub(crate) fn np_open_client(&self, name: &str, phf: u32, pul_action: u32, open_mode: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if !self.guest_output_ok(phf, 4) || (pul_action != 0 && !self.guest_output_ok(pul_action, 4)) { return ERROR_INVALID_PARAMETER; }
         let path = match self.shared.npipes.lock_or_recover().socket_path(name) {
             Ok(p) => p,
             Err(e) => return e,
@@ -288,7 +292,7 @@ impl super::Loader {
             self.close_pipe_handle(h);
             return ERROR_INVALID_PARAMETER;
         }
-        if pul_action != 0 { self.guest_write::<u32>(pul_action, FILE_EXISTED); }
+        if pul_action != 0 { self.write_out::<u32>(pul_action, FILE_EXISTED); }
         NO_ERROR
     }
 
@@ -362,6 +366,8 @@ impl super::Loader {
     /// DosPeekNPipe (ordinal 244): look at the data and state without
     /// taking anything; never blocks.
     pub fn dos_peek_npipe(&self, h: u32, buf: u32, cb: u32, pcb_actual: u32, p_avail: u32, p_state: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if (pcb_actual != 0 && !self.guest_output_ok(pcb_actual, 4)) || (p_avail != 0 && !self.guest_output_ok(p_avail, 4)) || (p_state != 0 && !self.guest_output_ok(p_state, 4)) { return ERROR_INVALID_PARAMETER; }
         let Some((end, _)) = self.np_end(h) else { return ERROR_BAD_PIPE };
         let state = end.state();
         let (data, bytes, current) = match end.conn() {
@@ -378,13 +384,13 @@ impl super::Loader {
         if !data.is_empty() && self.guest_write_bytes(buf, &data).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
-        if pcb_actual != 0 { self.guest_write::<u32>(pcb_actual, data.len() as u32); }
+        if pcb_actual != 0 { self.write_out::<u32>(pcb_actual, data.len() as u32); }
         if p_avail != 0 {
             // AVAILDATA: cbpipe, cbmessage (USHORTs).
-            self.guest_write::<u16>(p_avail, bytes.min(0xFFFF) as u16);
-            self.guest_write::<u16>(p_avail.wrapping_add(2), current.min(0xFFFF) as u16);
+            self.write_out::<u16>(p_avail, bytes.min(0xFFFF) as u16);
+            self.write_out::<u16>(p_avail.wrapping_add(2), current.min(0xFFFF) as u16);
         }
-        if p_state != 0 { self.guest_write::<u32>(p_state, state); }
+        if p_state != 0 { self.write_out::<u32>(p_state, state); }
         NO_ERROR
     }
 
@@ -394,6 +400,8 @@ impl super::Loader {
     /// the record format and `ERROR_MORE_DATA` for a cut record are
     /// Warpine's (unverified). Blocks as the end's mode says.
     pub fn dos_raw_read_npipe(&self, h: u32, buf: u32, cb: u32, pcb_actual: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if pcb_actual != 0 && !self.guest_output_ok(pcb_actual, 4) { return ERROR_INVALID_PARAMETER; }
         let Some((end, fh_state)) = self.np_end(h) else { return ERROR_BAD_PIPE };
         if !end.spec().message_type() {
             return self.np_read(&end, fh_state, buf, cb, pcb_actual);
@@ -413,11 +421,11 @@ impl super::Loader {
                 if self.guest_write_bytes(buf, &data).is_none() {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if pcb_actual != 0 { self.guest_write::<u32>(pcb_actual, data.len() as u32); }
+                if pcb_actual != 0 { self.write_out::<u32>(pcb_actual, data.len() as u32); }
                 if more { ERROR_MORE_DATA } else { NO_ERROR }
             }
             Err(e) => {
-                if pcb_actual != 0 { self.guest_write::<u32>(pcb_actual, 0); }
+                if pcb_actual != 0 { self.write_out::<u32>(pcb_actual, 0); }
                 e
             }
         }
@@ -431,6 +439,8 @@ impl super::Loader {
     /// `DosRawReadNPipe`). `*pcbActual` counts the records' bytes, headers
     /// included.
     pub fn dos_raw_write_npipe(&self, h: u32, buf: u32, cb: u32, pcb_actual: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if pcb_actual != 0 && !self.guest_output_ok(pcb_actual, 4) { return ERROR_INVALID_PARAMETER; }
         let Some((end, fh_state)) = self.np_end(h) else { return ERROR_BAD_PIPE };
         let Some(data) = self.guest_read_bytes(buf, cb as usize) else { return ERROR_INVALID_PARAMETER };
         let records = if end.spec().message_type() {
@@ -450,7 +460,7 @@ impl super::Loader {
                 Err(e) => { rc = e; break; }
             }
         }
-        if pcb_actual != 0 { self.guest_write::<u32>(pcb_actual, written); }
+        if pcb_actual != 0 { self.write_out::<u32>(pcb_actual, written); }
         rc
     }
 
@@ -459,6 +469,8 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     fn np_transact(&self, end: &NpEnd, fh_state: u32, out: u32, cb_out: u32,
                    inb: u32, cb_in: u32, pcb_read: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if pcb_read != 0 && !self.guest_output_ok(pcb_read, 4) { return ERROR_INVALID_PARAMETER; }
         let spec = end.spec();
         if spec.access() != NP_ACCESS_DUPLEX || !spec.message_type() || !end.mode().read_message {
             return ERROR_BAD_FORMAT;
@@ -490,7 +502,7 @@ impl super::Loader {
                 if self.guest_write_bytes(inb, &data).is_none() {
                     return ERROR_INVALID_PARAMETER;
                 }
-                if pcb_read != 0 { self.guest_write::<u32>(pcb_read, data.len() as u32); }
+                if pcb_read != 0 { self.write_out::<u32>(pcb_read, data.len() as u32); }
                 if more { ERROR_MORE_DATA } else { NO_ERROR }
             }
             Err(e) => e,
@@ -826,7 +838,7 @@ mod tests {
         let hs = create(&l, "\\PIPE\\RAW", NP_ACCESS_DUPLEX, NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1).unwrap();
         let hc = connect(&l, hs, "\\PIPE\\RAW", OPEN_ACCESS_READWRITE);
         let records = b"\x02\x00hi\x00\x00\x03\x00abc";
-        l.guest_write_bytes(BUF, records);
+        l.guest_write_bytes(BUF, records).unwrap();
         assert_eq!(l.dos_raw_write_npipe(hc, BUF, records.len() as u32, PCB), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(PCB), Some(records.len() as u32));
         assert_eq!(read(&l, hs, 64), (NO_ERROR, b"hi".to_vec()), "one message per record");
@@ -834,7 +846,7 @@ mod tests {
         assert_eq!(l.guest_read::<u32>(PCB), Some(7));
         assert_eq!(l.guest_read_bytes(BUF2, 7).unwrap(), b"\x00\x00\x03\x00abc");
         // A record running past the buffer writes nothing.
-        l.guest_write_bytes(BUF, b"\x01\x00x\x09\x00ab");
+        l.guest_write_bytes(BUF, b"\x01\x00x\x09\x00ab").unwrap();
         assert_eq!(l.dos_raw_write_npipe(hc, BUF, 7, PCB), ERROR_INVALID_PARAMETER);
         assert_eq!(l.dos_peek_npipe(hs, BUF2, 16, PCB, PAVAIL, PSTATE), NO_ERROR);
         assert_eq!(l.guest_read::<u16>(PAVAIL), Some(0));

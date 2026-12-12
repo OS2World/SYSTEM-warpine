@@ -520,8 +520,8 @@ impl super::Loader {
             if psz_ret != 0 && cb_ret > 0 {
                 let bytes = s.as_bytes();
                 let n = bytes.len().min(cb_ret as usize - 1);
-                self.guest_write_bytes(psz_ret, &bytes[..n]);
-                self.guest_write::<u8>(psz_ret.wrapping_add(n as u32), 0);
+                let _ = self.guest_write_bytes(psz_ret, &bytes[..n]);
+                let _ = self.guest_write::<u8>(psz_ret.wrapping_add(n as u32), 0);
             }
         };
 
@@ -805,7 +805,7 @@ impl super::Loader {
         let rc = self.mci_open_internal(&device_type, &element_name, &alias);
         if rc == MCIERR_SUCCESS {
             let id = self.shared.mmpm_mgr.lock_or_recover().last_opened;
-            self.guest_write::<u16>(param2.wrapping_add(OPEN_PARMS_DEVICE_ID), id);
+            let _ = self.guest_write::<u16>(param2.wrapping_add(OPEN_PARMS_DEVICE_ID), id);
         }
         rc
     }
@@ -1124,7 +1124,7 @@ impl super::Loader {
                 MCI_STATUS_VOLUME => u32::from(dev.volume[0]) | u32::from(dev.volume[1]) << 16,
                 _ => 0,
             };
-            self.guest_write::<u32>(param2.wrapping_add(4), val);
+            let _ = self.guest_write::<u32>(param2.wrapping_add(4), val);
             MCIERR_SUCCESS
         } else {
             MCIERR_INVALID_DEVICE_ID

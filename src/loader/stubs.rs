@@ -206,7 +206,7 @@ impl super::Loader {
             return r;
         }
         if let Some(addr) = self.shared.shmem_mgr.lock_or_recover().find_by_name(&name) {
-            self.guest_write::<u32>(ppb, addr);
+            let _ = self.guest_write::<u32>(ppb, addr);
             NO_ERROR
         } else {
             ERROR_FILE_NOT_FOUND
@@ -333,24 +333,24 @@ impl super::Loader {
         if p_ctry_info != 0 && write_size > 0 {
             // Zero-fill only the bytes we're allowed to write
             for i in 0..write_size {
-                self.guest_write::<u8>(p_ctry_info.wrapping_add(i), 0);
+                let _ = self.guest_write::<u8>(p_ctry_info.wrapping_add(i), 0);
             }
             // Write fields from host locale, only if they fit within cb
-            if write_size >= 4 { self.guest_write::<u32>(p_ctry_info, locale.country); }
-            if write_size >= 8 { self.guest_write::<u32>(p_ctry_info.wrapping_add(4), self.nls_codepage(p_ctry_code)); }
-            if write_size >= 12 { self.guest_write::<u32>(p_ctry_info.wrapping_add(8), locale.date_fmt); }
-            if write_size >= 17 { self.guest_write_bytes(p_ctry_info.wrapping_add(12), &locale.currency); }
-            if write_size >= 19 { self.guest_write_bytes(p_ctry_info.wrapping_add(17), &[locale.thousands_sep, 0]); }
-            if write_size >= 21 { self.guest_write_bytes(p_ctry_info.wrapping_add(19), &[locale.decimal_sep, 0]); }
-            if write_size >= 23 { self.guest_write_bytes(p_ctry_info.wrapping_add(21), &[locale.date_sep, 0]); }
-            if write_size >= 25 { self.guest_write_bytes(p_ctry_info.wrapping_add(23), &[locale.time_sep, 0]); }
-            if write_size >= 26 { self.guest_write::<u8>(p_ctry_info.wrapping_add(25), locale.currency_fmt); }
-            if write_size >= 27 { self.guest_write::<u8>(p_ctry_info.wrapping_add(26), locale.decimal_places); }
-            if write_size >= 28 { self.guest_write::<u8>(p_ctry_info.wrapping_add(27), locale.time_fmt); }
-            if write_size >= 34 { self.guest_write_bytes(p_ctry_info.wrapping_add(32), &[locale.data_sep, 0]); }
+            if write_size >= 4 { let _ = self.guest_write::<u32>(p_ctry_info, locale.country); }
+            if write_size >= 8 { let _ = self.guest_write::<u32>(p_ctry_info.wrapping_add(4), self.nls_codepage(p_ctry_code)); }
+            if write_size >= 12 { let _ = self.guest_write::<u32>(p_ctry_info.wrapping_add(8), locale.date_fmt); }
+            if write_size >= 17 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(12), &locale.currency); }
+            if write_size >= 19 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(17), &[locale.thousands_sep, 0]); }
+            if write_size >= 21 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(19), &[locale.decimal_sep, 0]); }
+            if write_size >= 23 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(21), &[locale.date_sep, 0]); }
+            if write_size >= 25 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(23), &[locale.time_sep, 0]); }
+            if write_size >= 26 { let _ = self.guest_write::<u8>(p_ctry_info.wrapping_add(25), locale.currency_fmt); }
+            if write_size >= 27 { let _ = self.guest_write::<u8>(p_ctry_info.wrapping_add(26), locale.decimal_places); }
+            if write_size >= 28 { let _ = self.guest_write::<u8>(p_ctry_info.wrapping_add(27), locale.time_fmt); }
+            if write_size >= 34 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(32), &[locale.data_sep, 0]); }
         }
         if pcb_actual != 0 {
-            self.guest_write::<u32>(pcb_actual, if p_ctry_info != 0 { write_size } else { 0 });
+            let _ = self.guest_write::<u32>(pcb_actual, if p_ctry_info != 0 { write_size } else { 0 });
         }
         NO_ERROR
     }
@@ -499,7 +499,7 @@ impl super::Loader {
                     debug!("  DosLoadModule: injecting _DLL_InitTerm(hmod={:#x}, 0) at 0x{:08X}", h, addr);
                     ApiResult::CallGuest { addr, hmod: h, phmod, object_bases: vec![] }
                 } else {
-                    if phmod != 0 { self.guest_write::<u32>(phmod, h); }
+                    if phmod != 0 { let _ = self.guest_write::<u32>(phmod, h); }
                     ApiResult::Normal(NO_ERROR)
                 }
             }
@@ -508,10 +508,10 @@ impl super::Loader {
                 if psz_fail_name != 0 && cb_fail_name > 0 {
                     let bytes = name.as_bytes();
                     let copy_len = bytes.len().min(cb_fail_name as usize - 1);
-                    self.guest_write_bytes(psz_fail_name, &bytes[..copy_len]);
-                    self.guest_write::<u8>(psz_fail_name.wrapping_add(copy_len as u32), 0);
+                    let _ = self.guest_write_bytes(psz_fail_name, &bytes[..copy_len]);
+                    let _ = self.guest_write::<u8>(psz_fail_name.wrapping_add(copy_len as u32), 0);
                 }
-                if phmod != 0 { self.guest_write::<u32>(phmod, 0); }
+                if phmod != 0 { let _ = self.guest_write::<u32>(phmod, 0); }
                 ApiResult::Normal(ERROR_MOD_NOT_FOUND)
             }
         }
@@ -570,10 +570,10 @@ impl super::Loader {
         }
         let dll_mgr = self.shared.dll_mgr.lock_or_recover();
         if let Some(dll) = dll_mgr.find_by_name(&name) {
-            if phmod != 0 { self.guest_write::<u32>(phmod, dll.handle); }
+            if phmod != 0 { let _ = self.guest_write::<u32>(phmod, dll.handle); }
             NO_ERROR
         } else {
-            if phmod != 0 { self.guest_write::<u32>(phmod, 0); }
+            if phmod != 0 { let _ = self.guest_write::<u32>(phmod, 0); }
             ERROR_MOD_NOT_FOUND
         }
     }
@@ -952,11 +952,11 @@ impl super::Loader {
                     },
                     Err(e) => return e.0,
                 };
-                self.guest_write::<u32>(p_buf,      info.id_filesystem);
-                self.guest_write::<u32>(p_buf.wrapping_add(4), info.sectors_per_unit);
-                self.guest_write::<u32>(p_buf.wrapping_add(8), info.total_units);
-                self.guest_write::<u32>(p_buf.wrapping_add(12), info.available_units);
-                self.guest_write::<u16>(p_buf.wrapping_add(16), info.bytes_per_sector);
+                let _ = self.guest_write::<u32>(p_buf,      info.id_filesystem);
+                let _ = self.guest_write::<u32>(p_buf.wrapping_add(4), info.sectors_per_unit);
+                let _ = self.guest_write::<u32>(p_buf.wrapping_add(8), info.total_units);
+                let _ = self.guest_write::<u32>(p_buf.wrapping_add(12), info.available_units);
+                let _ = self.guest_write::<u16>(p_buf.wrapping_add(16), info.bytes_per_sector);
                 NO_ERROR
             }
             2 => {
@@ -969,13 +969,13 @@ impl super::Loader {
                     },
                     Err(e) => return e.0,
                 };
-                self.guest_write::<u32>(p_buf, info.serial_number);
+                let _ = self.guest_write::<u32>(p_buf, info.serial_number);
                 let label = info.label.as_bytes();
                 let label_len = label.len().min(11) as u8;
-                self.guest_write::<u8>(p_buf.wrapping_add(4), label_len);
-                self.guest_write_bytes(p_buf.wrapping_add(5), &label[..label_len as usize]);
+                let _ = self.guest_write::<u8>(p_buf.wrapping_add(4), label_len);
+                let _ = self.guest_write_bytes(p_buf.wrapping_add(5), &label[..label_len as usize]);
                 // NUL-terminate
-                self.guest_write::<u8>(p_buf.wrapping_add(5).wrapping_add(label_len as u32), 0);
+                let _ = self.guest_write::<u8>(p_buf.wrapping_add(5).wrapping_add(label_len as u32), 0);
                 NO_ERROR
             }
             _ => ERROR_INVALID_FUNCTION,
@@ -1046,25 +1046,25 @@ impl super::Loader {
         if pcb_buf != 0 {
             let buf_avail = self.guest_read::<u32>(pcb_buf).unwrap_or(0) as usize;
             if buf_avail < total_size {
-                self.guest_write::<u32>(pcb_buf, total_size as u32);
+                let _ = self.guest_write::<u32>(pcb_buf, total_size as u32);
                 return ERROR_BUFFER_OVERFLOW;
             }
-            self.guest_write::<u32>(pcb_buf, total_size as u32);
+            let _ = self.guest_write::<u32>(pcb_buf, total_size as u32);
         }
 
         if p_buf != 0 {
             // FSQBUFFER2 layout: lengths first, then variable-length strings
-            self.guest_write::<u16>(p_buf, 3);  // +0: iType = 3 (local drive)
-            self.guest_write::<u16>(p_buf.wrapping_add(2), dev_name_bytes.len() as u16); // +2: cbName
-            self.guest_write::<u16>(p_buf.wrapping_add(4), fsd_name_bytes.len() as u16); // +4: cbFSDName
-            self.guest_write::<u16>(p_buf.wrapping_add(6), 0); // +6: cbFSAData = 0
+            let _ = self.guest_write::<u16>(p_buf, 3);  // +0: iType = 3 (local drive)
+            let _ = self.guest_write::<u16>(p_buf.wrapping_add(2), dev_name_bytes.len() as u16); // +2: cbName
+            let _ = self.guest_write::<u16>(p_buf.wrapping_add(4), fsd_name_bytes.len() as u16); // +4: cbFSDName
+            let _ = self.guest_write::<u16>(p_buf.wrapping_add(6), 0); // +6: cbFSAData = 0
             // +8: szName (null-terminated)
-            self.guest_write_bytes(p_buf.wrapping_add(8), dev_name_bytes);
-            self.guest_write::<u8>(p_buf.wrapping_add(8).wrapping_add(dev_name_bytes.len() as u32), 0);
+            let _ = self.guest_write_bytes(p_buf.wrapping_add(8), dev_name_bytes);
+            let _ = self.guest_write::<u8>(p_buf.wrapping_add(8).wrapping_add(dev_name_bytes.len() as u32), 0);
             // +8+cbName+1: szFSDName (null-terminated)
             let fsd_off = p_buf + 8 + dev_name_bytes.len() as u32 + 1;
-            self.guest_write_bytes(fsd_off, fsd_name_bytes);
-            self.guest_write::<u8>(fsd_off.wrapping_add(fsd_name_bytes.len() as u32), 0);
+            let _ = self.guest_write_bytes(fsd_off, fsd_name_bytes);
+            let _ = self.guest_write::<u8>(fsd_off.wrapping_add(fsd_name_bytes.len() as u32), 0);
         }
 
         NO_ERROR
@@ -1113,7 +1113,7 @@ impl super::Loader {
                 6 => 1, // number of disk drives
                 _ => 0,
             };
-            self.guest_write::<u8>(p_info, val);
+            let _ = self.guest_write::<u8>(p_info, val);
         }
         NO_ERROR
     }
@@ -1201,7 +1201,7 @@ impl super::Loader {
                 _ => 0, // unknown index
             };
             let offset = (idx - i_start) * 4;
-            self.guest_write::<u32>(p_buf.wrapping_add(offset), val);
+            let _ = self.guest_write::<u32>(p_buf.wrapping_add(offset), val);
         }
         NO_ERROR
     }
@@ -2028,9 +2028,9 @@ mod tests {
     fn test_dos_edit_name_checks_the_target_size() {
         let loader = Loader::new_mock();
         let (src, edit, target) = (0x3000u32, 0x3100u32, 0x3200u32);
-        loader.guest_write_bytes(src, b"readme.txt\0");
-        loader.guest_write_bytes(edit, b"*.bak\0");
-        loader.guest_write_bytes(target, &[0xAA; 16]);
+        loader.guest_write_bytes(src, b"readme.txt\0").unwrap();
+        loader.guest_write_bytes(edit, b"*.bak\0").unwrap();
+        loader.guest_write_bytes(target, &[0xAA; 16]).unwrap();
         assert_eq!(loader.dos_edit_name(0, src, edit, target, 0), ERROR_BUFFER_OVERFLOW);
         assert_eq!(loader.dos_edit_name(0, src, edit, target, 10), ERROR_BUFFER_OVERFLOW, "10 bytes and a NUL");
         assert_eq!(loader.guest_read::<u8>(target), Some(0xAA), "nothing written");
@@ -2085,7 +2085,7 @@ mod tests {
 
         // Set and query BEGINLIBPATH
         let path = b"C:\\MYLIB\0";
-        loader.guest_write_bytes(buf, path);
+        loader.guest_write_bytes(buf, path).unwrap();
         assert_eq!(loader.dos_set_ext_libpath(buf, BEGIN_LIBPATH), NO_ERROR);
 
         let out_buf = loader.shared.mem_mgr.lock_or_recover().alloc(512).unwrap();
@@ -2094,7 +2094,7 @@ mod tests {
 
         // Set and query ENDLIBPATH
         let path2 = b"D:\\EXTRA\0";
-        loader.guest_write_bytes(buf, path2);
+        loader.guest_write_bytes(buf, path2).unwrap();
         assert_eq!(loader.dos_set_ext_libpath(buf, END_LIBPATH), NO_ERROR);
 
         let out_buf2 = loader.shared.mem_mgr.lock_or_recover().alloc(512).unwrap();
@@ -2112,7 +2112,7 @@ mod tests {
         // A name outside ASCII comes back in the guest's codepage (437:
         // é is 0x82), as it was set, not as UTF-8.
         loader.shared.active_codepage.store(437, std::sync::atomic::Ordering::Relaxed);
-        loader.guest_write_bytes(buf, b"C:\\CAF\x82\0");
+        loader.guest_write_bytes(buf, b"C:\\CAF\x82\0").unwrap();
         assert_eq!(loader.dos_set_ext_libpath(buf, BEGIN_LIBPATH), NO_ERROR);
         assert_eq!(loader.dos_query_ext_libpath(out_begin, BEGIN_LIBPATH), NO_ERROR);
         assert_eq!(loader.guest_read_bytes(out_begin, 8).as_deref(), Some(&b"C:\\CAF\x82\0"[..]));
@@ -2155,14 +2155,14 @@ mod tests {
         // Build a tiny environment block: "FOO=bar\0PATH=C:\\\0\0"
         let env = b"FOO=bar\0PATH=C:\\\0\0";
         let env_addr = loader.shared.mem_mgr.lock_or_recover().alloc(64).unwrap();
-        loader.guest_write_bytes(env_addr, env);
+        loader.guest_write_bytes(env_addr, env).unwrap();
 
         // Write env_addr into PIB.pib_pchenv
-        loader.guest_write::<u32>(PIB_BASE + 0x10, env_addr);
+        loader.guest_write::<u32>(PIB_BASE + 0x10, env_addr).unwrap();
 
         // Write the variable name into guest memory
         let name_buf = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
-        loader.guest_write_bytes(name_buf, b"FOO\0");
+        loader.guest_write_bytes(name_buf, b"FOO\0").unwrap();
 
         // Pointer for *ppszValue
         let ptr_buf = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
@@ -2173,11 +2173,11 @@ mod tests {
         assert_eq!(loader.read_guest_string(value_ptr), "bar");
 
         // Case-insensitive lookup: "foo" should also find "FOO=bar"
-        loader.guest_write_bytes(name_buf, b"foo\0");
+        loader.guest_write_bytes(name_buf, b"foo\0").unwrap();
         assert_eq!(loader.dos_scan_env(name_buf, ptr_buf), NO_ERROR);
 
         // Non-existent variable
-        loader.guest_write_bytes(name_buf, b"MISSING\0");
+        loader.guest_write_bytes(name_buf, b"MISSING\0").unwrap();
         assert_eq!(loader.dos_scan_env(name_buf, ptr_buf), ERROR_ENVVAR_NOT_FOUND);
     }
 
@@ -2268,7 +2268,7 @@ mod tests {
 
         // Write "UCONV\0" to guest memory so read_guest_string works.
         let name_addr = loader.shared.mem_mgr.lock_or_recover().alloc(8).unwrap();
-        loader.guest_write_bytes(name_addr, b"UCONV\0");
+        loader.guest_write_bytes(name_addr, b"UCONV\0").unwrap();
         let hmod_addr = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
 
         let result = loader.dos_load_module(0, 0, name_addr, hmod_addr);
@@ -2290,7 +2290,7 @@ mod tests {
         let loader = Loader::new_mock();
 
         let name_addr = loader.shared.mem_mgr.lock_or_recover().alloc(8).unwrap();
-        loader.guest_write_bytes(name_addr, b"MDM\0");
+        loader.guest_write_bytes(name_addr, b"MDM\0").unwrap();
         let hmod1 = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
         let hmod2 = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
 
@@ -2311,7 +2311,7 @@ mod tests {
 
         // Load UCONV builtin
         let name_addr = loader.shared.mem_mgr.lock_or_recover().alloc(8).unwrap();
-        loader.guest_write_bytes(name_addr, b"UCONV\0");
+        loader.guest_write_bytes(name_addr, b"UCONV\0").unwrap();
         let hmod_addr = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
         let pfn_addr = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
 
@@ -2326,7 +2326,7 @@ mod tests {
         assert_eq!(got, expected, "thunk address mismatch for UCONV ordinal 1");
 
         // Load MDM builtin; ordinal 2 = mciSendString → MAGIC_API_BASE + MDM_BASE + 2
-        loader.guest_write_bytes(name_addr, b"MDM\0");
+        loader.guest_write_bytes(name_addr, b"MDM\0").unwrap();
         let hmod2 = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
         let _ = loader.dos_load_module(0, 0, name_addr, hmod2);
         let h2 = loader.guest_read::<u32>(hmod2).unwrap();
@@ -2349,10 +2349,10 @@ mod tests {
         let hmod_addr = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
         let pfn_addr = loader.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
         let by_name = |module: &[u8], proc_name: &[u8]| {
-            loader.guest_write_bytes(name_addr, module);
+            loader.guest_write_bytes(name_addr, module).unwrap();
             let _ = loader.dos_load_module(0, 0, name_addr, hmod_addr);
             let h = loader.guest_read::<u32>(hmod_addr).unwrap();
-            loader.guest_write_bytes(name_addr, proc_name);
+            loader.guest_write_bytes(name_addr, proc_name).unwrap();
             let rc = loader.dos_query_proc_addr(h, 0, name_addr, pfn_addr);
             (rc, loader.guest_read::<u32>(pfn_addr).unwrap())
         };
@@ -2477,7 +2477,7 @@ mod tests {
         use std::sync::atomic::Ordering;
         loader.shared.active_codepage.store(cp, Ordering::Relaxed);
         let buf = loader.shared.mem_mgr.lock_or_recover().alloc(data.len() as u32 + 4).unwrap();
-        loader.guest_write_bytes(buf, data);
+        loader.guest_write_bytes(buf, data).unwrap();
         loader.dos_map_case(data.len() as u32, 0, buf);
         (0..data.len()).map(|i| loader.guest_read::<u8>(buf + i as u32).unwrap()).collect()
     }
@@ -2543,9 +2543,9 @@ mod tests {
         let (pcc, text, info, pcb) = (buf, buf + 16, buf + 32, buf + 96);
         // COUNTRYCODE { country 0, codepage 866 }: CP866's а (0xA0) → А (0x80);
         // in CP437 0xA0 is á, which would become 0xA0 unchanged.
-        loader.guest_write::<u32>(pcc, 0);
-        loader.guest_write::<u32>(pcc.wrapping_add(4), 866);
-        loader.guest_write_bytes(text, &[0xA0]);
+        loader.guest_write::<u32>(pcc, 0).unwrap();
+        loader.guest_write::<u32>(pcc.wrapping_add(4), 866).unwrap();
+        loader.guest_write_bytes(text, &[0xA0]).unwrap();
         loader.dos_map_case(1, pcc, text);
         assert_eq!(loader.guest_read::<u8>(text), Some(0x80));
         assert_eq!(loader.dos_query_ctry_info(44, pcc, info, pcb), NO_ERROR);
@@ -2553,7 +2553,7 @@ mod tests {
         assert_eq!(loader.guest_read::<u32>(pcb), Some(44));
         assert_eq!(loader.dos_query_ctry_info(44, 0, info, pcb), NO_ERROR);
         assert_eq!(loader.guest_read::<u32>(info.wrapping_add(4)), Some(437), "the process codepage");
-        loader.guest_write::<u32>(info.wrapping_add(8), 0xDEAD_BEEF);
+        loader.guest_write::<u32>(info.wrapping_add(8), 0xDEAD_BEEF).unwrap();
         assert_eq!(loader.dos_query_ctry_info(8, 0, info, pcb), NO_ERROR);
         assert_eq!(loader.guest_read::<u32>(pcb), Some(8), "only the bytes written");
         assert_eq!(loader.guest_read::<u32>(info.wrapping_add(8)), Some(0xDEAD_BEEF), "nothing past cb");

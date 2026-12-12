@@ -98,6 +98,13 @@ impl super::Loader {
     ///
     /// `params` is a slice of up to 9 additional exception parameters
     /// (e.g. the faulting virtual address for XCPT_ACCESS_VIOLATION).
+    /// A word of an exception or context record Warpine allocated itself
+    /// (`alloc_for_warpine`), written whatever the program did to its pages
+    /// since (round four: a read-only page there was a host panic).
+    fn put_record(&self, at: u32, value: u32) {
+        let _ = self.system_write::<u32>(at, value);
+    }
+
     pub(crate) fn write_exception_report(
         &self,
         addr: u32,
@@ -107,17 +114,17 @@ impl super::Loader {
         params: &[u32],
     ) {
         let n = params.len().min(9) as u32;
-        self.guest_write::<u32>(addr.wrapping_add(ERR_NUM),    xcpt_code).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(ERR_FLAGS),  flags).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(ERR_NESTED), 0).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(ERR_ADDR),   exc_addr).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(ERR_CPARMS), n).unwrap();
+        self.put_record(addr.wrapping_add(ERR_NUM),    xcpt_code);
+        self.put_record(addr.wrapping_add(ERR_FLAGS),  flags);
+        self.put_record(addr.wrapping_add(ERR_NESTED), 0);
+        self.put_record(addr.wrapping_add(ERR_ADDR),   exc_addr);
+        self.put_record(addr.wrapping_add(ERR_CPARMS), n);
         for (i, &p) in params.iter().take(9).enumerate() {
-            self.guest_write::<u32>(addr.wrapping_add(ERR_PARAMS) + i as u32 * 4, p).unwrap();
+            self.put_record(addr.wrapping_add(ERR_PARAMS) + i as u32 * 4, p);
         }
         // Zero remaining parameter slots
         for i in params.len()..9 {
-            self.guest_write::<u32>(addr.wrapping_add(ERR_PARAMS) + i as u32 * 4, 0).unwrap();
+            self.put_record(addr.wrapping_add(ERR_PARAMS) + i as u32 * 4, 0);
         }
     }
 
@@ -125,25 +132,25 @@ impl super::Loader {
     pub(crate) fn write_context_record(&self, addr: u32, ctx: &FaultContext) {
         // Zero the floating-point environment and register stack.
         for off in (CTX_FPU_ENV..CTX_GS).step_by(4) {
-            self.guest_write::<u32>(addr.wrapping_add(off), 0).unwrap();
+            self.put_record(addr.wrapping_add(off), 0);
         }
-        self.guest_write::<u32>(addr.wrapping_add(CTX_FLAGS),  CONTEXT_FULL).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_GS),     ctx.gs as u32).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_FS),     ctx.fs as u32).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_ES),     ctx.es as u32).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_DS),     ctx.ds as u32).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_EDI),    ctx.edi).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_ESI),    ctx.esi).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_EAX),    ctx.eax).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_EBX),    ctx.ebx).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_ECX),    ctx.ecx).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_EDX),    ctx.edx).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_EBP),    ctx.ebp).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_EIP),    ctx.eip).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_CS),     ctx.cs as u32).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_EFLAGS), ctx.eflags).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_ESP),    ctx.esp).unwrap();
-        self.guest_write::<u32>(addr.wrapping_add(CTX_SS),     ctx.ss as u32).unwrap();
+        self.put_record(addr.wrapping_add(CTX_FLAGS),  CONTEXT_FULL);
+        self.put_record(addr.wrapping_add(CTX_GS),     ctx.gs as u32);
+        self.put_record(addr.wrapping_add(CTX_FS),     ctx.fs as u32);
+        self.put_record(addr.wrapping_add(CTX_ES),     ctx.es as u32);
+        self.put_record(addr.wrapping_add(CTX_DS),     ctx.ds as u32);
+        self.put_record(addr.wrapping_add(CTX_EDI),    ctx.edi);
+        self.put_record(addr.wrapping_add(CTX_ESI),    ctx.esi);
+        self.put_record(addr.wrapping_add(CTX_EAX),    ctx.eax);
+        self.put_record(addr.wrapping_add(CTX_EBX),    ctx.ebx);
+        self.put_record(addr.wrapping_add(CTX_ECX),    ctx.ecx);
+        self.put_record(addr.wrapping_add(CTX_EDX),    ctx.edx);
+        self.put_record(addr.wrapping_add(CTX_EBP),    ctx.ebp);
+        self.put_record(addr.wrapping_add(CTX_EIP),    ctx.eip);
+        self.put_record(addr.wrapping_add(CTX_CS),     ctx.cs as u32);
+        self.put_record(addr.wrapping_add(CTX_EFLAGS), ctx.eflags);
+        self.put_record(addr.wrapping_add(CTX_ESP),    ctx.esp);
+        self.put_record(addr.wrapping_add(CTX_SS),     ctx.ss as u32);
     }
 
     /// Restore guest registers from a `CONTEXTRECORD` in guest memory.
@@ -445,7 +452,9 @@ impl super::Loader {
             // itself off already).
             if self.guest_read::<u32>(head) == Some(unwind.current) {
                 let prev = self.guest_read::<u32>(unwind.current.wrapping_add(XERREC_PREV)).unwrap_or(XCPT_CHAIN_END);
-                self.guest_write::<u32>(head, prev);
+                // A chain head the program made unwritable ends the
+                // unwind: it cannot go on past this record.
+                self.guest_write::<u32>(head, prev)?;
             }
             unwind.current = XCPT_CHAIN_END;
         }
@@ -466,7 +475,7 @@ impl super::Loader {
                     return Some((handler, rec));
                 }
                 // No handler to call: the record just leaves.
-                _ => { self.guest_write::<u32>(head, prev); }
+                _ => { self.guest_write::<u32>(head, prev)?; }
             }
         }
     }

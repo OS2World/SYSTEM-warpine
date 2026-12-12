@@ -167,7 +167,7 @@ impl super::Loader {
         }
         match self.with_pools(base, |t, _, _| t.alloc(base, size)) {
             Ok(block) => {
-                self.guest_write::<u32>(pp_block, block);
+                let _ = self.guest_write::<u32>(pp_block, block);
                 NO_ERROR
             }
             Err(e) => e,

@@ -1419,13 +1419,13 @@ impl super::Loader {
                                         if result != 0 {
                                             debug!("  [VCPU {}] _DLL_InitTerm(hmod={:#x}) succeeded", vcpu_id, hmod);
                                             if phmod != 0 {
-                                                self.guest_write::<u32>(phmod, hmod);
+                                                let _ = self.guest_write::<u32>(phmod, hmod);
                                             }
                                             regs.rax = NO_ERROR as u64;
                                         } else {
                                             warn!("  [VCPU {}] _DLL_InitTerm(hmod={:#x}) returned 0 — init failed", vcpu_id, hmod);
                                             if phmod != 0 {
-                                                self.guest_write::<u32>(phmod, 0);
+                                                let _ = self.guest_write::<u32>(phmod, 0);
                                             }
                                             regs.rax = ERROR_INIT_ROUTINE_FAILED as u64;
                                         }
@@ -1841,7 +1841,7 @@ impl super::Loader {
                                 };
                                 self.write_context_record(unwind.ctx, &caller);
                                 if unwind.own_report {
-                                    self.guest_write::<u32>(unwind.report.wrapping_add(ERR_ADDR), return_addr);
+                                    let _ = self.guest_write::<u32>(unwind.report.wrapping_add(ERR_ADDR), return_addr);
                                 }
                                 let target_ip = unwind.target_ip;
                                 unwind.resume = FaultContext { eip: if target_ip != 0 { target_ip } else { return_addr }, ..caller };
@@ -3984,9 +3984,9 @@ pub(super) mod tests {
         let loader = super::super::Loader::new_mock();
         // Handler = the exit trap, so that the "call" ends the thread.
         let rec = 0x6000u32;
-        loader.guest_write::<u32>(rec, XCPT_CHAIN_END);
-        loader.guest_write::<u32>(rec.wrapping_add(4), EXIT_TRAP_ADDR);
-        loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, rec);
+        let _ = loader.guest_write::<u32>(rec, XCPT_CHAIN_END);
+        let _ = loader.guest_write::<u32>(rec.wrapping_add(4), EXIT_TRAP_ADDR);
+        let _ = loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, rec);
         loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
         assert_eq!(loader.dos_send_signal_exception(PROCESS_ID, XCPT_SIGNAL_INTR), NO_ERROR);
         let mut vcpu = vcpu_at(0x1_0000, 0);

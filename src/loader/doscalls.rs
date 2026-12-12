@@ -235,9 +235,9 @@ impl super::Loader {
             }
         };
         let target = self.shared.drive_mgr.lock_or_recover().file_path(handle).ok();
-        self.guest_write::<u32>(phf_ptr, handle);
+        self.write_out::<u32>(phf_ptr, handle);
         if pul_action_ptr != 0 {
-            self.guest_write::<u32>(pul_action_ptr, action as u32);
+            self.write_out::<u32>(pul_action_ptr, action as u32);
         }
         let rc = match eas {
             Some(eas) if action as u32 != FILE_EXISTED => self.apply_eas(target, eas, peaop2),
@@ -273,8 +273,8 @@ impl super::Loader {
             }
             _ => return ERROR_ACCESS_DENIED,
         };
-        self.guest_write::<u32>(phf_ptr, handle);
-        if pul_action_ptr != 0 { self.guest_write::<u32>(pul_action_ptr, FILE_EXISTED); }
+        self.write_out::<u32>(phf_ptr, handle);
+        if pul_action_ptr != 0 { self.write_out::<u32>(pul_action_ptr, FILE_EXISTED); }
         NO_ERROR
     }
 
@@ -315,6 +315,8 @@ impl super::Loader {
     }
 
     pub fn dos_read(&self, hf: u32, buf_ptr: u32, len: u32, actual_ptr: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if actual_ptr != 0 && !self.guest_output_ok(actual_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         debug!("  DosRead(hf={}, buf=0x{:08X}, len={}, actual=0x{:08X})", hf, buf_ptr, len, actual_ptr);
         let target = self.handle_target(hf);
         if let Some(HandleTarget::Console(_)) = target {
@@ -352,7 +354,7 @@ impl super::Loader {
                     if self.guest_write_bytes(buf_ptr, &data[..n]).is_none() {
                         return ERROR_INVALID_PARAMETER;
                     }
-                    if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, n as u32); }
+                    if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, n as u32); }
                     NO_ERROR
                 },
                 Err(_) => ERROR_ACCESS_DENIED,
@@ -383,7 +385,7 @@ impl super::Loader {
                     if self.guest_write_bytes(buf_ptr, &data[..n]).is_none() {
                         return ERROR_INVALID_PARAMETER;
                     }
-                    if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, n as u32); }
+                    if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, n as u32); }
                     0
                 }
                 Err(e) => e.0,
@@ -398,8 +400,10 @@ impl super::Loader {
     /// In terminal mode, enables raw mode and reads from the real stdin fd.
     /// Translates CR → CR+LF (OS/2 console convention) with a pending-LF mechanism.
     fn dos_read_stdin(&self, buf_ptr: u32, len: u32, actual_ptr: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if (actual_ptr != 0 && !self.guest_output_ok(actual_ptr, 4)) || (len > 0 && !self.guest_output_ok(buf_ptr, 1)) { return ERROR_INVALID_PARAMETER; }
         if len == 0 {
-            if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, 0); }
+            if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 0); }
             return 0;
         }
 
@@ -416,14 +420,14 @@ impl super::Loader {
                 if self.guest_slice_mut(buf_ptr, n).is_none() { return ERROR_INVALID_PARAMETER; }
                 let bytes: Vec<u8> = console.ansi_reply.drain(..n).collect();
                 drop(console);
-                self.guest_write_bytes(buf_ptr, &bytes);
-                if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, n as u32); }
+                self.write_out_bytes(buf_ptr, &bytes);
+                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, n as u32); }
                 return 0;
             }
             if console.stdin_pending_lf {
                 console.stdin_pending_lf = false;
-                self.guest_write::<u8>(buf_ptr, 0x0A);
-                if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, 1); }
+                self.write_out::<u8>(buf_ptr, 0x0A);
+                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 1); }
                 return 0;
             }
         }
@@ -452,7 +456,7 @@ impl super::Loader {
                     console.stdin_cooked_chars = 0; // reset for next line
                     console.write_tty(b"\r\n", 437);
                     drop(console);
-                    self.guest_write::<u8>(buf_ptr, 0x0D);
+                    self.write_out::<u8>(buf_ptr, 0x0D);
                 } else if ch == 0x08 {
                     // Backspace: only echo destructive sequence if something has
                     // been typed on this input line; otherwise discard and wait
@@ -462,7 +466,7 @@ impl super::Loader {
                         console.stdin_cooked_chars -= 1;
                         console.write_tty(b"\x08 \x08", 437);
                         drop(console);
-                        self.guest_write::<u8>(buf_ptr, ch);
+                        self.write_out::<u8>(buf_ptr, ch);
                     } else {
                         // Nothing to erase — silently discard; loop for next char.
                         continue;
@@ -476,9 +480,9 @@ impl super::Loader {
                         console.write_tty(&[ch], cp);
                     }
                     drop(console);
-                    self.guest_write::<u8>(buf_ptr, ch);
+                    self.write_out::<u8>(buf_ptr, ch);
                 }
-                if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, 1); }
+                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 1); }
                 return 0;
             }
         }
@@ -517,8 +521,8 @@ impl super::Loader {
                 } else if byte >= 0x20 {
                     let _ = unsafe { libc::write(libc::STDOUT_FILENO, buf.as_ptr() as *const libc::c_void, 1) };
                 }
-                self.guest_write::<u8>(buf_ptr, byte);
-                if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, 1); }
+                self.write_out::<u8>(buf_ptr, byte);
+                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 1); }
                 return 0;
             }
             if n == 0 {
@@ -526,7 +530,7 @@ impl super::Loader {
                 // anything else (pipe, file, /dev/null) is at end of input,
                 // which DosRead reports as 0 bytes read.
                 if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                    if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, 0); }
+                    if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 0); }
                     return 0;
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -538,7 +542,7 @@ impl super::Loader {
                     std::thread::sleep(Duration::from_millis(10));
                     continue;
                 }
-                if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, 0); }
+                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 0); }
                 return ERROR_ACCESS_DENIED;
             }
         }
@@ -561,8 +565,8 @@ impl super::Loader {
             let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
             if n >= 0 {
                 let n = n as usize;
-                self.guest_write_bytes(buf_ptr, &buf[..n]);
-                if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, n as u32); }
+                self.write_out_bytes(buf_ptr, &buf[..n]);
+                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, n as u32); }
                 return NO_ERROR;
             }
             let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
@@ -571,16 +575,18 @@ impl super::Loader {
                 std::thread::sleep(Duration::from_millis(10));
                 continue;
             }
-            if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, 0); }
+            if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 0); }
             return ERROR_ACCESS_DENIED;
         }
     }
 
     pub fn dos_write(&self, fd: u32, buf_ptr: u32, len: u32, actual_ptr: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if actual_ptr != 0 && !self.guest_output_ok(actual_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         let Some(data) = self.guest_read_buffer(buf_ptr, len as usize) else { return ERROR_INVALID_PARAMETER };
         match self.write_handle(fd, &data) {
             Ok(n) => {
-                if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, n); }
+                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, n); }
                 NO_ERROR
             }
             Err(rc) => rc,
@@ -699,9 +705,11 @@ impl super::Loader {
 
     /// DosSetFilePtr (ordinal 256): the new position to `*actual_ptr`.
     pub fn dos_set_file_ptr(&self, hf: u32, offset: i32, method: u32, actual_ptr: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if actual_ptr != 0 && !self.guest_output_ok(actual_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         match self.seek(hf, offset as i64, method) {
             Ok(new_pos) => {
-                if actual_ptr != 0 { self.guest_write::<u32>(actual_ptr, new_pos as u32); }
+                if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, new_pos as u32); }
                 NO_ERROR
             }
             Err(e) => e,
@@ -987,7 +995,7 @@ impl super::Loader {
         let size = if large { self.write_filestatus3l_from_vfs(status, buf); FILESTATUS3L_SIZE }
                    else { self.write_filestatus3_from_vfs(status, buf); FILESTATUS3_SIZE };
         if level == FIL_QUERYEASIZE || level == FIL_QUERYEASIZEL {
-            self.guest_write::<u32>(buf.wrapping_add(size), self.ea_list_size(dm, target));
+            self.write_out::<u32>(buf.wrapping_add(size), self.ea_list_size(dm, target));
         }
         true
     }
@@ -1313,16 +1321,16 @@ impl super::Loader {
 
     /// Write a VFS FileStatus to guest memory as FILESTATUS3 (24 bytes).
     fn write_filestatus3_from_vfs(&self, status: &FileStatus, offset: u32) {
-        self.guest_write::<u16>(offset, status.creation_date);
-        self.guest_write::<u16>(offset.wrapping_add(2), status.creation_time);
-        self.guest_write::<u16>(offset.wrapping_add(4), status.last_access_date);
-        self.guest_write::<u16>(offset.wrapping_add(6), status.last_access_time);
-        self.guest_write::<u16>(offset.wrapping_add(8), status.last_write_date);
-        self.guest_write::<u16>(offset.wrapping_add(10), status.last_write_time);
+        self.write_out::<u16>(offset, status.creation_date);
+        self.write_out::<u16>(offset.wrapping_add(2), status.creation_time);
+        self.write_out::<u16>(offset.wrapping_add(4), status.last_access_date);
+        self.write_out::<u16>(offset.wrapping_add(6), status.last_access_time);
+        self.write_out::<u16>(offset.wrapping_add(8), status.last_write_date);
+        self.write_out::<u16>(offset.wrapping_add(10), status.last_write_time);
         let (size, alloc) = status.size32();
-        self.guest_write::<u32>(offset.wrapping_add(12), size);
-        self.guest_write::<u32>(offset.wrapping_add(16), alloc);
-        self.guest_write::<u32>(offset.wrapping_add(20), status.attributes.0);
+        self.write_out::<u32>(offset.wrapping_add(12), size);
+        self.write_out::<u32>(offset.wrapping_add(16), alloc);
+        self.write_out::<u32>(offset.wrapping_add(20), status.attributes.0);
     }
 
     /// Write a VFS FileStatus as FILESTATUS3L (32 bytes: the dates and
@@ -1330,11 +1338,11 @@ impl super::Loader {
     fn write_filestatus3l_from_vfs(&self, status: &FileStatus, offset: u32) {
         for (i, v) in [status.creation_date, status.creation_time, status.last_access_date,
                        status.last_access_time, status.last_write_date, status.last_write_time].into_iter().enumerate() {
-            self.guest_write::<u16>(offset.wrapping_add((i as u32).wrapping_mul(2)), v);
+            self.write_out::<u16>(offset.wrapping_add((i as u32).wrapping_mul(2)), v);
         }
-        self.guest_write::<u64>(offset.wrapping_add(12), status.file_size);
-        self.guest_write::<u64>(offset.wrapping_add(20), status.file_alloc);
-        self.guest_write::<u32>(offset.wrapping_add(28), status.attributes.0);
+        self.write_out::<u64>(offset.wrapping_add(12), status.file_size);
+        self.write_out::<u64>(offset.wrapping_add(20), status.file_alloc);
+        self.write_out::<u32>(offset.wrapping_add(28), status.attributes.0);
     }
 
     /// Write multiple VFS DirEntry items to guest memory as packed FILEFINDBUF3 structs.
@@ -1358,6 +1366,12 @@ impl super::Loader {
         // Every entry lies inside the buffer, so its fields' addresses
         // cannot wrap (code review 2026-12-04).
         if buf_ptr.checked_add(buf_len).is_none() { return (ERROR_INVALID_PARAMETER, 0); }
+        // The buffer and the count checked before an entry is written
+        // (ADR-0193 rule 6): the entries not written are unread again.
+        if (buf_len > 0 && !self.guest_output_ok(buf_ptr, buf_len as usize))
+            || (pc_found_ptr != 0 && !self.guest_output_ok(pc_found_ptr, 4)) {
+            return (ERROR_INVALID_PARAMETER, 0);
+        }
         if layout.ea_list {
             return self.write_find_ea_entries(dm, hdir, entries, buf_ptr, buf_len, pc_found_ptr, layout.large);
         }
@@ -1380,7 +1394,7 @@ impl super::Loader {
             let entry_ptr = buf_ptr + offset;
             let name_offset = 4 + status_size + ea_field_size; // cchName offset
 
-            self.guest_write::<u32>(entry_ptr, 0); // oNextEntryOffset
+            self.write_out::<u32>(entry_ptr, 0); // oNextEntryOffset
             if layout.large {
                 self.write_filestatus3l_from_vfs(&entry.status, entry_ptr + 4);
             } else {
@@ -1388,14 +1402,14 @@ impl super::Loader {
             }
             if layout.ea_size {
                 let target = dm.find_entry_path(hdir, &entry.name);
-                self.guest_write::<u32>(entry_ptr.wrapping_add(4).wrapping_add(status_size), self.ea_list_size(dm, target.as_ref()));
+                self.write_out::<u32>(entry_ptr.wrapping_add(4).wrapping_add(status_size), self.ea_list_size(dm, target.as_ref()));
             }
-            self.guest_write::<u8>(entry_ptr.wrapping_add(name_offset), name_len as u8);
-            self.guest_write_bytes(entry_ptr.wrapping_add(name_offset).wrapping_add(1), &name_bytes[..name_len]);
-            self.guest_write::<u8>(entry_ptr.wrapping_add(name_offset).wrapping_add(1).wrapping_add(name_len as u32), 0);
+            self.write_out::<u8>(entry_ptr.wrapping_add(name_offset), name_len as u8);
+            self.write_out_bytes(entry_ptr.wrapping_add(name_offset).wrapping_add(1), &name_bytes[..name_len]);
+            self.write_out::<u8>(entry_ptr.wrapping_add(name_offset).wrapping_add(1).wrapping_add(name_len as u32), 0);
 
             if let Some(prev_entry_ptr) = prev_offset_field {
-                self.guest_write::<u32>(prev_entry_ptr, entry_ptr - prev_entry_ptr);
+                self.write_out::<u32>(prev_entry_ptr, entry_ptr - prev_entry_ptr);
             }
 
             prev_offset_field = Some(entry_ptr);
@@ -1404,7 +1418,7 @@ impl super::Loader {
         }
 
         if pc_found_ptr != 0 {
-            self.guest_write::<u32>(pc_found_ptr, count);
+            self.write_out::<u32>(pc_found_ptr, count);
         }
         (if count == 0 { ERROR_BUFFER_OVERFLOW } else { NO_ERROR }, count as usize)
     }
@@ -1463,9 +1477,9 @@ impl super::Loader {
             let size = base + list.len() as u32 + 1 + name_len as u32 + 1;
             let entry_ptr = buf_ptr + offset;
             let write_name = |at: u32| {
-                self.guest_write::<u8>(at, name_len as u8);
-                self.guest_write_bytes(at.wrapping_add(1), &name_bytes[..name_len]);
-                self.guest_write::<u8>(at.wrapping_add(1).wrapping_add(name_len as u32), 0);
+                self.write_out::<u8>(at, name_len as u8);
+                self.write_out_bytes(at.wrapping_add(1), &name_bytes[..name_len]);
+                self.write_out::<u8>(at.wrapping_add(1).wrapping_add(name_len as u32), 0);
             };
             let write_status = |at: u32| if large {
                 self.write_filestatus3l_from_vfs(&entry.status, at)
@@ -1476,25 +1490,25 @@ impl super::Loader {
                 // The first entry's EAs do not fit: it alone, as at level 2.
                 let level2 = base + 4 + 1 + name_len as u32 + 1;
                 if count == 0 && offset + level2 <= buf_len {
-                    self.guest_write::<u32>(entry_ptr, 0);
+                    self.write_out::<u32>(entry_ptr, 0);
                     write_status(entry_ptr + 4);
-                    self.guest_write::<u32>(entry_ptr + base, self.ea_list_size(dm, target.as_ref()));
+                    self.write_out::<u32>(entry_ptr + base, self.ea_list_size(dm, target.as_ref()));
                     write_name(entry_ptr + base + 4);
-                    if pc_found_ptr != 0 { self.guest_write::<u32>(pc_found_ptr, 1); }
+                    if pc_found_ptr != 0 { self.write_out::<u32>(pc_found_ptr, 1); }
                     return (ERROR_EAS_DIDNT_FIT, 1);
                 }
                 break;
             }
-            self.guest_write::<u32>(entry_ptr, 0);
+            self.write_out::<u32>(entry_ptr, 0);
             write_status(entry_ptr + 4);
-            self.guest_write_bytes(entry_ptr + base, &list);
+            self.write_out_bytes(entry_ptr + base, &list);
             write_name(entry_ptr + base + list.len() as u32);
-            if let Some(p) = prev { self.guest_write::<u32>(p, entry_ptr - p); }
+            if let Some(p) = prev { self.write_out::<u32>(p, entry_ptr - p); }
             prev = Some(entry_ptr);
             offset += (size + 3) & !3;
             count += 1;
         }
-        if pc_found_ptr != 0 { self.guest_write::<u32>(pc_found_ptr, count); }
+        if pc_found_ptr != 0 { self.write_out::<u32>(pc_found_ptr, count); }
         if count > 0 { let _ = self.guest_write::<u32>(buf_ptr.wrapping_add(error_at), 0); }
         (if count == 0 { ERROR_BUFFER_OVERFLOW } else { NO_ERROR }, count as usize)
     }
@@ -1643,6 +1657,8 @@ impl super::Loader {
     /// 64 bits: a WE program's (in its thread's RDI, whole; ADR-0180
     /// addendum, robustness part 4), a 32-bit program's widened.
     pub(crate) fn create_thread(&self, vcpu_id: u32, ptid_ptr: u32, pfn: u32, param: u64, flags: u32, cb_stack: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if ptid_ptr != 0 && !self.guest_output_ok(ptid_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         use super::threads::ThreadMemory;
         let stack_size = if cb_stack == 0 { DEFAULT_THREAD_STACK } else { cb_stack };
         // A WE program's thread runs in long mode (ADR-0180 addendum).
@@ -1788,7 +1804,7 @@ impl super::Loader {
                 table.suspend(super::threads::tid_of_vcpu(vcpu_id), tid);
             }
         }
-        if ptid_ptr != 0 { self.guest_write::<u32>(ptid_ptr, tid); }
+        if ptid_ptr != 0 { self.write_out::<u32>(ptid_ptr, tid); }
         launch.run(new_vcpu);
         NO_ERROR
     }
@@ -1845,14 +1861,16 @@ impl super::Loader {
     }
 
     pub fn dos_get_info_blocks(&self, vcpu: &dyn VcpuBackend, ptib: u32, ppib: u32) -> u32 {
+        // Its outputs, checked before it takes or makes anything (ADR-0193 rule 6).
+        if (ptib != 0 && !self.guest_output_ok(ptib, 4)) || (ppib != 0 && !self.guest_output_ok(ppib, 4)) { return ERROR_INVALID_PARAMETER; }
         // The thread's TIB itself, not the FS window FS shows it through
         // (ADR-0110).
         let tib = match super::guest_mem::thread_tib() {
             0 => vcpu.get_sregs().unwrap().fs.base as u32,
             tib => tib,
         };
-        if ptib != 0 { self.guest_write::<u32>(ptib, tib); }
-        if ppib != 0 { self.guest_write::<u32>(ppib, PIB_BASE); }
+        if ptib != 0 { self.write_out::<u32>(ptib, tib); }
+        if ppib != 0 { self.write_out::<u32>(ppib, PIB_BASE); }
         0
     }
 
@@ -2262,7 +2280,7 @@ impl super::Loader {
             let tid = super::threads::tid_of_vcpu(vcpu_id);
             return match self.wait_shared_sem(sems, hmux, msec, || sems.try_mux(hmux, tid)) {
                 Ok((user, died)) => {
-                    if pul_user_ptr != 0 { self.guest_write::<u32>(pul_user_ptr, user); }
+                    if pul_user_ptr != 0 { self.write_out::<u32>(pul_user_ptr, user); }
                     if died { ERROR_SEM_OWNER_DIED } else { NO_ERROR }
                 }
                 Err(e) => e,
@@ -2294,7 +2312,7 @@ impl super::Loader {
                 Err(e) => return e,
                 Ok(Some((user, died))) => {
                     if pul_user_ptr != 0 {
-                        self.guest_write::<u32>(pul_user_ptr, user);
+                        self.write_out::<u32>(pul_user_ptr, user);
                     }
                     return if died { ERROR_SEM_OWNER_DIED } else { NO_ERROR };
                 }
@@ -2377,7 +2395,7 @@ impl super::Loader {
             self.shared.queue_mgr.lock_or_recover().close(h);
             return e;
         }
-        self.guest_write::<u32>(phq_ptr, h);
+        self.write_out::<u32>(phq_ptr, h);
         NO_ERROR
     }
 
@@ -2583,7 +2601,7 @@ impl super::Loader {
         match self.shared.threads.wait_for(caller, tid, option == DCWW_NOWAIT,
                                            || self.shutting_down() || self.interrupted()) {
             Some(WaitOutcome::Ended(ended)) => {
-                self.guest_write::<u32>(ptid_ptr, ended);
+                self.write_out::<u32>(ptid_ptr, ended);
                 NO_ERROR
             }
             Some(WaitOutcome::Running) => ERROR_THREAD_NOT_TERMINATED,
@@ -2659,7 +2677,7 @@ impl super::Loader {
             }
         };
         if requested.is_none() {
-            self.guest_write::<u32>(p_new_hf, new_h);
+            self.write_out::<u32>(p_new_hf, new_h);
         }
         NO_ERROR
     }
@@ -2913,7 +2931,7 @@ mod tests {
     fn unwritable_outputs_fail_the_call() {
         let loader = Loader::new_mock();
         let unwritable = 0xFFFF_FFF0;
-        loader.guest_write_bytes(0x3000, b"C:\\K5OUT.TXT\0");
+        loader.guest_write_bytes(0x3000, b"C:\\K5OUT.TXT\0").unwrap();
         let open_before = loader.shared.drive_mgr.lock_or_recover().open_handle_count();
         assert_eq!(loader.dos_open(0x3000, unwritable, 0x2004, 0x12, 0x42), ERROR_INVALID_PARAMETER);
         assert_eq!(loader.shared.drive_mgr.lock_or_recover().open_handle_count(), open_before, "nothing opened");
@@ -3045,7 +3063,7 @@ mod tests {
         // Calls not made here: they end, start or stop things outside the
         // mock (processes, the host's console, sleeping), or wait for ever.
         const NOT_CALLED: &[&str] = &["DosExit", "DosExecPgm", "DosStartSession", "DosKillProcess", "DosKillThread",
-            "DosSleep", "DosBeep", "DosShutdown", "DosWaitChild", "DosWaitThread", "DosRead", "DosWrite",
+            "DosSleep", "DosBeep", "DosShutdown", "DosWaitChild", "DosWaitThread",
             "DosReadQueue", "DosConnectNPipe", "DosCreateThread", "DosExitList", "DosEnterCritSec", "DosExitCritSec",
             "DosSuspendThread", "DosResumeThread", "DosRaiseException", "DosUnwindException", "DosTmrQueryFreq",
             "DosDebug", "DosSetFileSize", "DosSetPriority"];
@@ -3059,8 +3077,13 @@ mod tests {
         // count). The calls that make something come first: they are the
         // ones a failed output must not leave made.
         #[derive(Clone, Copy)]
-        enum Arg { Int(u32), Str(&'static str), OutInit(u32) }
+        enum Arg { Int(u32), Str(&'static str), OutInit(u32), Made(Make) }
+        // Something made on the mock first, its handle the argument (round
+        // four): the calls on a handle are judged too.
+        #[derive(Clone, Copy)]
+        enum Make { File, Event, PostedEvent, Mutex, PostedMux, Queue }
         use Arg::*;
+        use Make::*;
         const RECIPES: &[(&str, &[(usize, Arg)])] = &[
             ("DosAllocMem", &[(1, Int(4096)), (2, Int(0x13))]),            // PAG_COMMIT | PAG_READ | PAG_WRITE
             ("DosAllocSharedMem", &[(1, Str("\\SHAREMEM\\RULE6")), (2, Int(4096)), (3, Int(0x13))]),
@@ -3072,6 +3095,16 @@ mod tests {
             ("DosFindFirst", &[(0, Str("*")), (2, Int(0x37)), (4, Int(0x1000)), (5, OutInit(1)), (6, Int(1))]),
             ("DosQueryCurrentDir", &[(2, OutInit(256))]),
             ("DosAllocThreadLocalMemory", &[(0, Int(1))]),
+            ("DosRead", &[(0, Made(File)), (2, Int(16))]),
+            ("DosWrite", &[(0, Made(File)), (2, Int(16))]),
+            ("DosSetFilePtr", &[(0, Made(File)), (2, Int(2))]),             // FILE_END
+            ("DosQueryFHState", &[(0, Made(File))]),
+            ("DosDupHandle", &[(0, Made(File)), (1, OutInit(u32::MAX))]),     // a new handle
+            ("DosQueryEventSem", &[(0, Made(Event))]),
+            ("DosResetEventSem", &[(0, Made(PostedEvent))]),
+            ("DosQueryMutexSem", &[(0, Made(Mutex))]),
+            ("DosWaitMuxWaitSem", &[(0, Made(PostedMux))]),
+            ("DosQueryQueue", &[(0, Made(Queue))]),
         ];
 
         fn params(name: &str) -> Option<Vec<String>> {
@@ -3100,12 +3133,43 @@ mod tests {
         }
         // One call on a fresh mock: its answer and whether the tables moved,
         // or None when it blocked or panicked.
-        fn run(entry: &'static crate::loader::api_registry::ApiEntry, args: [u32; 10], zero: Vec<(u32, Vec<u8>)>)
-            -> Option<(u32, bool)> {
+        // Makes `what` on `l`: its handle, or None when the mock cannot.
+        fn make(l: &Loader, what: Make) -> Option<u32> {
+            const AT: u32 = 0x0038_0000;
+            let name = |text: &str| l.guest_write_bytes(AT, &[text.as_bytes(), &[0]].concat());
+            let made = |rc: u32| (rc == NO_ERROR).then(|| l.guest_read::<u32>(AT + 0x100)).flatten();
+            match what {
+                File => { name("RULE6M.TXT")?; made(l.dos_open(AT, AT + 0x100, AT + 0x104, 0x11, 0x42)) }
+                Event => made(l.dos_create_event_sem(0, AT + 0x100, 0, 0)),
+                PostedEvent => made(l.dos_create_event_sem(0, AT + 0x100, 0, 1)),
+                Mutex => made(l.dos_create_mutex_sem(0, 0, AT + 0x100, 0, 0)),
+                PostedMux => {
+                    let hev = made(l.dos_create_event_sem(0, AT + 0x100, 0, 1))?;
+                    l.guest_write::<u32>(AT + 0x200, hev)?;
+                    l.guest_write::<u32>(AT + 0x204, 7)?;
+                    made(l.dos_create_mux_wait_sem(0, AT + 0x100, 1, AT + 0x200, DCMW_WAIT_ANY))
+                }
+                Queue => { name("\\QUEUES\\RULE6M")?; made(l.dos_create_queue(AT + 0x100, 0, AT)) }
+            }
+        }
+        fn run(entry: &'static crate::loader::api_registry::ApiEntry, mut args: [u32; 10], zero: Vec<(u32, Vec<u8>)>,
+               made: Vec<(usize, Make)>) -> Option<(u32, bool)> {
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || {
                 let l: &'static Loader = Box::leak(Box::new(Loader::new_mock()));
+                // A drive C of its own, for the files the calls open.
+                let Ok(drive) = tempfile::tempdir() else { let _ = tx.send(None); return };
+                let Ok(backend) = super::super::vfs_hostdir::HostDirBackend::new(drive.path().to_path_buf()) else {
+                    let _ = tx.send(None); return;
+                };
+                l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(backend));
                 for (a, bytes) in zero { let _ = l.guest_write_bytes(a, &bytes); }
+                for (i, what) in made {
+                    match make(l, what) {
+                        Some(h) => args[i] = h,
+                        None => { let _ = tx.send(None); return; }
+                    }
+                }
                 let before = snapshot(l);
                 let mut vcpu = crate::loader::vm_backend::mock::MockVcpu::new();
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (entry.handler)(l, &mut vcpu, 0, args)));
@@ -3146,14 +3210,16 @@ mod tests {
                             zero.push((args[i], [text.as_bytes(), &[0]].concat()));
                         }
                         OutInit(v) => zero.push((args[i], v.to_le_bytes().to_vec())),
+                        Made(_) => {}
                     }
                 }
                 (args, zero)
             };
+            let made: Vec<(usize, Make)> = recipe.iter().filter_map(|&(i, a)| match a { Made(m) => Some((i, m)), _ => None }).collect();
             let mut found = None;
             for null_inputs in [false, true] {
                 let (args, zero) = setup(null_inputs);
-                match run(entry, args, zero.clone()) {
+                match run(entry, args, zero.clone(), made.clone()) {
                     Some((0, _)) => { found = Some((args, zero)); break; }
                     Some(_) => {}
                     None => { unjudged.push(entry.name); break; }
@@ -3169,7 +3235,7 @@ mod tests {
                 for bad_at in [BAD, super::super::constants::GDT_BASE] {
                     let mut bad = args;
                     bad[i] = bad_at;
-                    match run(entry, bad, zero.clone()) {
+                    match run(entry, bad, zero.clone(), made.clone()) {
                         Some((rc, moved)) if (rc == 0 || moved) && !EXEMPT.iter().any(|&(n, _)| n == entry.name) => {
                             broken.push(format!("{} (output {i}, {t}, at {bad_at:#x}): rc {rc}{}", entry.name,
                                                 if moved { ", tables changed" } else { "" }));
@@ -3181,7 +3247,7 @@ mod tests {
             }
         }
         eprintln!("rule 6 table: {judged} calls judged; not judged (blocked or panicked on the mock): {unjudged:?}");
-        assert!(judged >= 15, "too few calls succeed on the mock to judge: {judged}");
+        assert!(judged >= 26, "too few calls succeed on the mock to judge: {judged}");
         assert!(broken.is_empty(), "calls that write an unwritable output or change a table anyway:\n{}", broken.join("\n"));
     }
 
@@ -3227,7 +3293,7 @@ mod tests {
     fn test_dos_write_to_sdl_console_updates_buffer() {
         let loader = Loader::new_mock();
         loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
-        loader.guest_write_bytes(0x3000, b"AB");
+        loader.guest_write_bytes(0x3000, b"AB").unwrap();
         let actual_ptr = 0x2000u32;
         let rc = loader.dos_write(1, 0x3000, 2, actual_ptr);
         assert_eq!(rc, 0);
@@ -3798,13 +3864,13 @@ mod tests {
     fn test_dos_queue_create_write_query_read_close() {
         let loader = Loader::new_mock();
         let phq = 0x2000u32;
-        loader.guest_write_bytes(0x3000, b"\\QUEUES\\TEST\0");
+        loader.guest_write_bytes(0x3000, b"\\QUEUES\\TEST\0").unwrap();
         assert_eq!(loader.dos_create_queue(phq, 0, 0x3000), 0);
         let hq = loader.guest_read::<u32>(phq).unwrap();
         assert_ne!(hq, 0);
 
         // Write 3-byte payload
-        loader.guest_write_bytes(0x4000, b"xyz");
+        loader.guest_write_bytes(0x4000, b"xyz").unwrap();
         assert_eq!(loader.dos_write_queue(hq, 0, 3, 0x4000, 0), 0);
 
         // Query count → 1
@@ -3830,7 +3896,7 @@ mod tests {
     fn closing_a_queue_wakes_its_reader() {
         let loader = Loader::new_mock();
         let phq = 0x2000u32;
-        loader.guest_write_bytes(0x3000, b"\\QUEUES\\CLOSEWAKE\0");
+        loader.guest_write_bytes(0x3000, b"\\QUEUES\\CLOSEWAKE\0").unwrap();
         assert_eq!(loader.dos_create_queue(phq, 0, 0x3000), NO_ERROR);
         let hq = loader.guest_read::<u32>(phq).unwrap();
         std::thread::scope(|s| {
@@ -3849,7 +3915,7 @@ mod tests {
     fn a_queue_element_stays_when_the_reader_cannot_receive_it() {
         let loader = Loader::new_mock();
         let phq = 0x2000u32;
-        loader.guest_write_bytes(0x3000, b"\\QUEUES\\KEEPIT\0");
+        loader.guest_write_bytes(0x3000, b"\\QUEUES\\KEEPIT\0").unwrap();
         assert_eq!(loader.dos_create_queue(phq, 0, 0x3000), NO_ERROR);
         let hq = loader.guest_read::<u32>(phq).unwrap();
         assert_eq!(loader.dos_write_queue(hq, 0, 3, 0x4000, 0), NO_ERROR);
@@ -3867,7 +3933,7 @@ mod tests {
     #[test]
     fn a_queue_holds_a_bounded_number_of_elements() {
         let loader = Loader::new_mock();
-        loader.guest_write_bytes(0x3000, b"\\QUEUES\\FULL\0");
+        loader.guest_write_bytes(0x3000, b"\\QUEUES\\FULL\0").unwrap();
         assert_eq!(loader.dos_create_queue(0x2000, 0, 0x3000), 0);
         let hq = loader.guest_read::<u32>(0x2000).unwrap();
         for _ in 0..super::super::ipc::MAX_QUEUE_ITEMS {
@@ -4013,20 +4079,20 @@ mod tests {
 
     /// DosOpen of `name` for writing, created or replaced.
     fn create(loader: &Loader, name: &str) -> u32 {
-        loader.guest_write_bytes(NAME, name.as_bytes());
-        loader.guest_write::<u8>(NAME + name.len() as u32, 0);
+        loader.guest_write_bytes(NAME, name.as_bytes()).unwrap();
+        loader.guest_write::<u8>(NAME + name.len() as u32, 0).unwrap();
         // OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS, write-only, deny none.
         assert_eq!(loader.dos_open(NAME, PHF, PACTION, 0x12, 0x41), 0);
         loader.guest_read::<u32>(PHF).unwrap()
     }
 
     fn write(loader: &Loader, hf: u32, text: &[u8]) -> u32 {
-        loader.guest_write_bytes(TEXT, text);
+        loader.guest_write_bytes(TEXT, text).unwrap();
         loader.dos_write(hf, TEXT, text.len() as u32, PACTUAL)
     }
 
     fn dup(loader: &Loader, old: u32, new: u32) -> (u32, u32) {
-        loader.guest_write::<u32>(PNEW, new);
+        loader.guest_write::<u32>(PNEW, new).unwrap();
         let rc = loader.dos_dup_handle(old, PNEW);
         (rc, loader.guest_read::<u32>(PNEW).unwrap())
     }
@@ -4034,8 +4100,8 @@ mod tests {
     /// DosOpen of an existing `name` (`OPEN_ACTION_OPEN_IF_EXISTS`) with
     /// open mode `mode`: its result code and handle.
     fn open_existing(loader: &Loader, name: &str, mode: u32) -> (u32, u32) {
-        loader.guest_write_bytes(NAME, name.as_bytes());
-        loader.guest_write::<u8>(NAME + name.len() as u32, 0);
+        loader.guest_write_bytes(NAME, name.as_bytes()).unwrap();
+        loader.guest_write::<u8>(NAME + name.len() as u32, 0).unwrap();
         let rc = loader.dos_open(NAME, PHF, PACTION, 0x01, mode);
         (rc, loader.guest_read::<u32>(PHF).unwrap())
     }

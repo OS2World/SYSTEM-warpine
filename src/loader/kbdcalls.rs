@@ -132,12 +132,12 @@ impl super::Loader {
                 if wait == 1 {
                     // IO_NOWAIT: return immediately with status 0 (no char)
                     if p_key_info != 0 {
-                        self.guest_write::<u8>(p_key_info, 0);
-                        self.guest_write::<u8>(p_key_info.wrapping_add(1), 0);
-                        self.guest_write::<u8>(p_key_info.wrapping_add(2), 0);
-                        self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
-                        self.guest_write::<u16>(p_key_info.wrapping_add(4), 0);
-                        self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
+                        let _ = self.guest_write::<u8>(p_key_info, 0);
+                        let _ = self.guest_write::<u8>(p_key_info.wrapping_add(1), 0);
+                        let _ = self.guest_write::<u8>(p_key_info.wrapping_add(2), 0);
+                        let _ = self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
+                        let _ = self.guest_write::<u16>(p_key_info.wrapping_add(4), 0);
+                        let _ = self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
                     }
                     return NO_ERROR;
                 }
@@ -155,12 +155,12 @@ impl super::Loader {
                 // true it returns (chScan | 0x100) so arrow keys and F-keys are
                 // recognised.  Regular printable keys and backspace keep 0x40.
                 let fb_status: u8 = if ki.ch == 0 { 0x02 } else { 0x40 };
-                self.guest_write::<u8>(p_key_info,     ki.ch);
-                self.guest_write::<u8>(p_key_info.wrapping_add(1), ki.scan);
-                self.guest_write::<u8>(p_key_info.wrapping_add(2), fb_status);
-                self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
-                self.guest_write::<u16>(p_key_info.wrapping_add(4), ki.state);
-                self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
+                let _ = self.guest_write::<u8>(p_key_info,     ki.ch);
+                let _ = self.guest_write::<u8>(p_key_info.wrapping_add(1), ki.scan);
+                let _ = self.guest_write::<u8>(p_key_info.wrapping_add(2), fb_status);
+                let _ = self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
+                let _ = self.guest_write::<u16>(p_key_info.wrapping_add(4), ki.state);
+                let _ = self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
             }
             return NO_ERROR;
         }
@@ -219,12 +219,12 @@ impl super::Loader {
 
             if wait == IO_NOWAIT {
                 if p_key_info != 0 {
-                    self.guest_write::<u8>(p_key_info, 0);
-                    self.guest_write::<u8>(p_key_info.wrapping_add(1), 0);
-                    self.guest_write::<u8>(p_key_info.wrapping_add(2), 0);
-                    self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
-                    self.guest_write::<u16>(p_key_info.wrapping_add(4), 0);
-                    self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
+                    let _ = self.guest_write::<u8>(p_key_info, 0);
+                    let _ = self.guest_write::<u8>(p_key_info.wrapping_add(1), 0);
+                    let _ = self.guest_write::<u8>(p_key_info.wrapping_add(2), 0);
+                    let _ = self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
+                    let _ = self.guest_write::<u16>(p_key_info.wrapping_add(4), 0);
+                    let _ = self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
                 }
                 return NO_ERROR;
             }
@@ -240,7 +240,7 @@ impl super::Loader {
         if p_status != 0 {
             let k = self.shared.console_mgr.lock_or_recover().kbd.clone();
             for (off, v) in [(0, KBDINFO_SIZE), (2, k.mask), (4, k.turnaround), (6, k.interim), (8, k.shift)] {
-                self.guest_write::<u16>(p_status.wrapping_add(off), v);
+                let _ = self.guest_write::<u16>(p_status.wrapping_add(off), v);
             }
         }
         NO_ERROR
@@ -258,12 +258,12 @@ impl super::Loader {
     /// time; 10 bytes).
     fn write_key_info(&self, p: u32, ch: u8, scan: u8, status: u8, shift: u16) {
         if p == 0 { return; }
-        self.guest_write::<u8>(p, ch);
-        self.guest_write::<u8>(p.wrapping_add(1), scan);
-        self.guest_write::<u8>(p.wrapping_add(2), status);
-        self.guest_write::<u8>(p.wrapping_add(3), 0);
-        self.guest_write::<u16>(p.wrapping_add(4), shift);
-        self.guest_write::<u32>(p.wrapping_add(6), 0);
+        let _ = self.guest_write::<u8>(p, ch);
+        let _ = self.guest_write::<u8>(p.wrapping_add(1), scan);
+        let _ = self.guest_write::<u8>(p.wrapping_add(2), status);
+        let _ = self.guest_write::<u8>(p.wrapping_add(3), 0);
+        let _ = self.guest_write::<u16>(p.wrapping_add(4), shift);
+        let _ = self.guest_write::<u32>(p.wrapping_add(6), 0);
     }
 
     /// KbdPeek (ordinal 22): the next key without taking it; a record of
@@ -397,7 +397,7 @@ impl super::Loader {
         let cb = cb.min(KBDHWID_SIZE);
         let fields = [cb, id, second, 0];
         for (off, v) in (0u32..).step_by(2).zip(fields).take(usize::from(cb / 2)) {
-            self.guest_write::<u16>(p_hwid.wrapping_add(off), v);
+            let _ = self.guest_write::<u16>(p_hwid.wrapping_add(off), v);
         }
         NO_ERROR
     }
@@ -616,7 +616,7 @@ impl super::Loader {
         }
         if self.guest_write_bytes(p_buf, &line.line).is_none() { return ERROR_KBD_PARAMETER; }
         if p_length != 0 {
-            self.guest_write::<u16>(p_length.wrapping_add(2), line.line.len() as u16); // cchIn (actual count read)
+            let _ = self.guest_write::<u16>(p_length.wrapping_add(2), line.line.len() as u16); // cchIn (actual count read)
         }
         NO_ERROR
     }

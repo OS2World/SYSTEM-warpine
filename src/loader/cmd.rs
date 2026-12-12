@@ -680,8 +680,8 @@ impl super::Loader {
         let mut shell = CmdShell::new(Arc::clone(&self.shared), parse_env(&strings));
         let exit_code = shell.run(&args);
         if p_res != 0 {
-            self.guest_write::<u32>(p_res, 0);
-            self.guest_write::<u32>(p_res.wrapping_add(4), exit_code);
+            let _ = self.guest_write::<u32>(p_res, 0);
+            let _ = self.guest_write::<u32>(p_res.wrapping_add(4), exit_code);
         }
         super::constants::NO_ERROR
     }

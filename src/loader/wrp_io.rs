@@ -461,12 +461,12 @@ impl super::Loader {
         let mut st = match self.wait_sem(&queue.cond, guard, ms, |s| !s.done.is_empty() || closed()) {
             Ok(st) if st.done.is_empty() => {
                 drop(st);
-                if pc_got != 0 { self.guest_write::<u32>(pc_got, 0); }
+                if pc_got != 0 { let _ = self.guest_write::<u32>(pc_got, 0); }
                 return ERROR_INVALID_HANDLE;
             }
             Ok(st) => st,
             Err(e) => {
-                if pc_got != 0 { self.guest_write::<u32>(pc_got, 0); }
+                if pc_got != 0 { let _ = self.guest_write::<u32>(pc_got, 0); }
                 return e;
             }
         };
@@ -474,11 +474,11 @@ impl super::Loader {
         drop(st);
         for (i, c) in got.iter().enumerate() {
             let at = pcomp + i as u32 * WRPIOCOMPLETION_SIZE;
-            self.guest_write::<u32>(at, c.tag);
-            self.guest_write::<u32>(at + 4, c.result);
-            self.guest_write::<u32>(at + 8, c.count);
+            let _ = self.guest_write::<u32>(at, c.tag);
+            let _ = self.guest_write::<u32>(at + 4, c.result);
+            let _ = self.guest_write::<u32>(at + 8, c.count);
         }
-        if pc_got != 0 { self.guest_write::<u32>(pc_got, got.len() as u32); }
+        if pc_got != 0 { let _ = self.guest_write::<u32>(pc_got, got.len() as u32); }
         NO_ERROR
     }
 

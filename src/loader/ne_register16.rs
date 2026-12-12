@@ -516,7 +516,7 @@ mod tests {
     fn registration_checks_names_masks_and_doubles() {
         let l = super::super::Loader::new_mock();
         let args = |words: &[u16]| {
-            for (i, w) in words.iter().enumerate() { l.guest_write::<u16>(0x9000 + 2 * i as u32, *w); }
+            for (i, w) in words.iter().enumerate() { l.guest_write::<u16>(0x9000 + 2 * i as u32, *w).unwrap(); }
             NeArgs { loader: &l, base: 0x9000 }
         };
         // VioRegister(module, entry, 0, 0): a null name.

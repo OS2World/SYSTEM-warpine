@@ -1263,7 +1263,7 @@ mod tests {
         assert_eq!(loader.dos_send_signal_exception(PROCESS_ID, XCPT_SIGNAL_INTR), NO_ERROR);
         assert_eq!(vcpu.kick.kicks.load(Ordering::SeqCst), 1, "thread 1 was kicked");
         // No handler on the chain: the default action ends the process.
-        loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, XCPT_CHAIN_END);
+        loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, XCPT_CHAIN_END).unwrap();
         assert!(matches!(loader.signal_action(&vcpu, MAIN_VCPU_ID), SignalAction::EndProcess));
         // Other threads never take signals.
         loader.post_signal(XCPT_SIGNAL_BREAK);
@@ -1275,9 +1275,9 @@ mod tests {
         let loader = Loader::new_mock();
         let vcpu = main_vcpu(0x8000);
         let (rec, handler) = (0x6000u32, 0x0001_2340u32);
-        loader.guest_write::<u32>(rec, XCPT_CHAIN_END);
-        loader.guest_write::<u32>(rec.wrapping_add(4), handler);
-        loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, rec);
+        loader.guest_write::<u32>(rec, XCPT_CHAIN_END).unwrap();
+        loader.guest_write::<u32>(rec.wrapping_add(4), handler).unwrap();
+        loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, rec).unwrap();
         loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
         loader.post_signal(XCPT_SIGNAL_BREAK);
         let SignalAction::Dispatch(ApiResult::ExceptionDispatch { handler_addr, exc_report, ctx_record, saved, .. })
@@ -1386,7 +1386,7 @@ mod kill_tests {
         // KILLPROC needs no focus; with no handler it ends the process
         // (the vCPU loop runs the exit list with TC_KILLPROCESS).
         let vcpu = main_vcpu();
-        loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, XCPT_CHAIN_END);
+        loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, XCPT_CHAIN_END).unwrap();
         assert!(matches!(loader.signal_action(&vcpu, MAIN_VCPU_ID), SignalAction::EndProcess));
     }
 

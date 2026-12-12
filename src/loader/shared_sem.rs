@@ -1657,8 +1657,8 @@ mod tests {
         assert_eq!(l.dos_create_event_sem(0, ph + 4, 0, 0), NO_ERROR);
         for i in 0..2u32 {
             let h = l.guest_read::<u32>(ph + 4 * i).unwrap();
-            l.guest_write::<u32>(ph + 16 + 8 * i, h);
-            l.guest_write::<u32>(ph + 20 + 8 * i, 10 + i);
+            l.guest_write::<u32>(ph + 16 + 8 * i, h).unwrap();
+            l.guest_write::<u32>(ph + 20 + 8 * i, 10 + i).unwrap();
         }
         assert_eq!(l.dos_create_mux_wait_sem(0, ph + 8, 2, ph + 16, DCMW_WAIT_ANY), NO_ERROR);
         let any = l.guest_read::<u32>(ph.wrapping_add(8)).unwrap();
@@ -1688,8 +1688,8 @@ mod tests {
         assert!(l.shared.sem_mgr.lock_or_recover().is_shared_event(shared), "timers can post it");
         // A muxwait list of both: any, then all.
         for (i, h) in [shared, private].into_iter().enumerate() {
-            l.guest_write::<u32>(ph + 16 + 8 * i as u32, h);
-            l.guest_write::<u32>(ph + 20 + 8 * i as u32, 10 + i as u32);
+            l.guest_write::<u32>(ph + 16 + 8 * i as u32, h).unwrap();
+            l.guest_write::<u32>(ph + 20 + 8 * i as u32, 10 + i as u32).unwrap();
         }
         assert_eq!(l.dos_create_mux_wait_sem(0, ph + 8, 2, ph + 16, DCMW_WAIT_ANY), NO_ERROR);
         let any = l.guest_read::<u32>(ph.wrapping_add(8)).unwrap();
@@ -1705,7 +1705,7 @@ mod tests {
         assert_eq!(l.guest_read::<u32>(ph.wrapping_add(40)), Some(11), "the last record");
         // Named mutexes are shared; a name is unique across both tables.
         let name = ph + 64;
-        l.guest_write_bytes(name, b"\\SEM32\\M\0");
+        l.guest_write_bytes(name, b"\\SEM32\\M\0").unwrap();
         assert_eq!(l.dos_create_mutex_sem(1, name, ph + 48, 0, 1), NO_ERROR);
         let m = l.guest_read::<u32>(ph.wrapping_add(48)).unwrap();
         assert!(is_shared(m));
@@ -1819,15 +1819,15 @@ mod tests {
         let shared = l.guest_read::<u32>(ph).unwrap();
         assert_eq!(l.dos_create_event_sem(0, ph + 4, 0, 0), NO_ERROR);
         let private = l.guest_read::<u32>(ph.wrapping_add(4)).unwrap();
-        l.guest_write::<u32>(ph.wrapping_add(16), shared);
-        l.guest_write::<u32>(ph.wrapping_add(20), 10);
-        l.guest_write::<u32>(ph.wrapping_add(24), private);
-        l.guest_write::<u32>(ph.wrapping_add(28), 11);
+        l.guest_write::<u32>(ph.wrapping_add(16), shared).unwrap();
+        l.guest_write::<u32>(ph.wrapping_add(20), 10).unwrap();
+        l.guest_write::<u32>(ph.wrapping_add(24), private).unwrap();
+        l.guest_write::<u32>(ph.wrapping_add(28), 11).unwrap();
         let name = ph + 64;
-        l.guest_write_bytes(name, b"\\SEM32\\LIST\0");
+        l.guest_write_bytes(name, b"\\SEM32\\LIST\0").unwrap();
         assert_eq!(l.dos_create_mux_wait_sem(name, ph + 8, 2, ph + 16, DCMW_WAIT_ANY), ERROR_WRONG_TYPE,
                    "a shared list holds shared semaphores only");
-        l.guest_write::<u32>(ph.wrapping_add(24), 0x1234);
+        l.guest_write::<u32>(ph.wrapping_add(24), 0x1234).unwrap();
         assert_eq!(l.dos_create_mux_wait_sem(name, ph + 8, 2, ph + 16, DCMW_WAIT_ANY), ERROR_INVALID_HANDLE);
         assert_eq!(l.dos_create_mux_wait_sem(name, ph + 8, 1, ph + 16, DCMW_WAIT_ANY), NO_ERROR);
         let mux = l.guest_read::<u32>(ph.wrapping_add(8)).unwrap();
@@ -1837,14 +1837,14 @@ mod tests {
         assert_eq!(l.dos_post_event_sem(shared), NO_ERROR);
         assert_eq!(l.dos_wait_mux_wait_sem(1, mux, 0, ph + 40), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(ph.wrapping_add(40)), Some(10));
-        l.guest_write::<u32>(ph.wrapping_add(24), private);
+        l.guest_write::<u32>(ph.wrapping_add(24), private).unwrap();
         assert_eq!(l.dos_add_mux_wait_sem(mux, ph + 24), ERROR_WRONG_TYPE);
-        l.guest_write::<u32>(ph.wrapping_add(48), 4);
+        l.guest_write::<u32>(ph.wrapping_add(48), 4).unwrap();
         assert_eq!(l.dos_query_mux_wait_sem(mux, ph + 48, ph + 80, ph + 52), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(ph.wrapping_add(48)), Some(1));
         assert_eq!(l.guest_read::<u32>(ph.wrapping_add(80)), Some(shared));
         assert_eq!(l.guest_read::<u32>(ph.wrapping_add(52)), Some(DCMW_WAIT_ANY | DC_SEM_SHARED));
-        l.guest_write::<u32>(ph.wrapping_add(12), 0);
+        l.guest_write::<u32>(ph.wrapping_add(12), 0).unwrap();
         assert_eq!(l.dos_open_mux_wait_sem(name, ph + 12), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(ph.wrapping_add(12)), Some(mux));
         assert_eq!(l.dos_delete_mux_wait_sem(mux, shared), NO_ERROR);

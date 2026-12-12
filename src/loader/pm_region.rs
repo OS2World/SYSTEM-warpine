@@ -529,7 +529,7 @@ impl Loader {
         };
         if let Some(e) = err {
             drop(wm);
-            if pold != 0 { self.guest_write::<u32>(pold, HRGN_ERROR); }
+            if pold != 0 { let _ = self.guest_write::<u32>(pold, HRGN_ERROR); }
             return self.fail_with(tid, e);
         }
         let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.fail_with(tid, PMERR_INV_HPS) };
@@ -538,7 +538,7 @@ impl Loader {
         wm.refresh_clip(hps);
         let c = rgn_value(wm.effective_clip(hps).complexity());
         drop(wm);
-        if pold != 0 { self.guest_write::<u32>(pold, old); }
+        if pold != 0 { let _ = self.guest_write::<u32>(pold, old); }
         c
     }
 

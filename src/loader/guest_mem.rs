@@ -600,7 +600,10 @@ impl super::Loader {
     }
 
     /// Write a value to guest memory with bounds check; `None` on a page
-    /// the guest may not write (see `guest_pages_writable`).
+    /// the guest may not write (see `guest_pages_writable`). Its result
+    /// must be used (ADR-0193 rule 6, round four): a call fails on it, or
+    /// writes through [`Self::write_out`] into an output it checked first.
+    #[must_use = "a failed write must fail the call, or go through write_out after guest_output_ok"]
     pub fn guest_write<T: Copy>(&self, offset: u32, val: T) -> Option<()> {
         if !self.guest_pages_writable(offset, std::mem::size_of::<T>()) { return None; }
         self.shared.guest_mem.write::<T>(offset, val)
@@ -608,9 +611,28 @@ impl super::Loader {
 
     /// Copy bytes into guest memory with bounds check; `None` on a page
     /// the guest may not write.
+    #[must_use = "a failed write must fail the call, or go through write_out_bytes after guest_output_ok"]
     pub fn guest_write_bytes(&self, offset: u32, data: &[u8]) -> Option<()> {
         if !self.guest_pages_writable(offset, data.len()) { return None; }
         self.shared.guest_mem.write_bytes(offset, data)
+    }
+
+    /// Write an output the call checked with [`Self::guest_output_ok`]
+    /// before it changed anything (ADR-0193 rule 6). The write can fail
+    /// only if another thread of the program took the page away in
+    /// between; what the call did cannot be undone then, so the failure
+    /// is logged, not reported (unverified: OS/2 leaves this undefined).
+    pub fn write_out<T: Copy>(&self, offset: u32, val: T) {
+        if self.guest_write(offset, val).is_none() {
+            log::warn!("an output at {offset:#x} checked first was taken away before the call wrote it");
+        }
+    }
+
+    /// [`Self::write_out`] for bytes.
+    pub fn write_out_bytes(&self, offset: u32, data: &[u8]) {
+        if self.guest_write_bytes(offset, data).is_none() {
+            log::warn!("an output of {} bytes at {offset:#x} checked first was taken away before the call wrote it", data.len());
+        }
     }
 
     /// A buffer the guest gives an API call to read from (`DosWrite`,

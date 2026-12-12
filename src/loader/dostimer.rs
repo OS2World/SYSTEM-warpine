@@ -179,7 +179,7 @@ impl super::Loader {
         }
         debug!("  {}({} ms → {:?}, hsem={:#x}) → htimer {:#x}",
                if periodic { "DosStartTimer" } else { "DosAsyncTimer" }, msec, interval, hsem, h);
-        self.guest_write::<u32>(phtimer, h);
+        let _ = self.guest_write::<u32>(phtimer, h);
         NO_ERROR
     }
 
