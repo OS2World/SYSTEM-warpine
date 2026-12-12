@@ -1052,14 +1052,25 @@ pub fn format_tree_table(lines: &[TreeLine]) -> Vec<u8> {
         .collect::<String>().into_bytes()
 }
 
+/// The children `lines` record for ended process `parent` (`start`:
+/// `None` matches any start time, for a child seen only after it ended).
+/// Lines that cannot be this waiter's tree are left out (round four, the
+/// v0.0.34 review's suggestion): a parent started before the waiter
+/// (`not_before`, its own start time) is a process of before it, whose pid
+/// came back, and a child cannot have started before its parent.
+pub fn tree_children_in(lines: &[TreeLine], parent: u32, start: Option<u64>, not_before: u64) -> Vec<Identity> {
+    lines.iter()
+        .filter(|l| l.parent.pid == parent && start.is_none_or(|s| s == l.parent.start))
+        .filter(|l| l.parent.start >= not_before && l.child.start >= l.parent.start)
+        .map(|l| l.child).collect()
+}
+
 impl SessionTables<'_> {
-    /// The children recorded for ended process `parent` (`start`: `None`
-    /// matches any start time, for a child seen only after it ended).
-    pub fn tree_children(&self, parent: u32, start: Option<u64>) -> Vec<Identity> {
+    /// The children recorded for ended process `parent` of a waiter that
+    /// started at `not_before` ([`tree_children_in`]).
+    pub fn tree_children(&self, parent: u32, start: Option<u64>, not_before: u64) -> Vec<Identity> {
         let Ok(Some(bytes)) = self.read(TREE_TABLE, MAX_TREE_BYTES) else { return Vec::new() };
-        parse_tree_table(&bytes).into_iter()
-            .filter(|l| l.parent.pid == parent && start.is_none_or(|s| s == l.parent.start))
-            .map(|l| l.child).collect()
+        tree_children_in(&parse_tree_table(&bytes), parent, start, not_before)
     }
 }
 
@@ -1132,6 +1143,17 @@ mod tests {
 
     /// The tree table (ADR-0090 addendum 2026-12-10): what it writes it
     /// reads back; malformed lines are skipped.
+    #[test]
+    fn a_tree_line_of_before_the_waiter_or_out_of_order_is_left_out() {
+        let id = |pid, start| Identity { pid, start };
+        let lines = [TreeLine { parent: id(10, 500), child: id(11, 510) },   // the waiter's tree
+                     TreeLine { parent: id(10, 90), child: id(12, 95) },     // pid 10 before the waiter
+                     TreeLine { parent: id(10, 500), child: id(13, 400) }];  // a child older than its parent
+        assert_eq!(tree_children_in(&lines, 10, None, 300), vec![id(11, 510)]);
+        assert_eq!(tree_children_in(&lines, 10, Some(500), 300), vec![id(11, 510)]);
+        assert_eq!(tree_children_in(&lines, 10, None, 0), vec![id(11, 510), id(12, 95)], "no waiter bound");
+    }
+
     #[test]
     fn the_tree_table_reads_what_it_writes() {
         let l = TreeLine { parent: Identity { pid: 10, start: 20 }, child: Identity { pid: 30, start: 40 } };

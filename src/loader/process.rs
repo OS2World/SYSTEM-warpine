@@ -50,6 +50,8 @@ impl ProcessTree {
         if self.root_start.is_none() { self.root_start = root.1; }
         let slots = shared.thread_slots.lock_or_recover();
         let Some(t) = slots.session().and_then(|s| s.tables().ok()) else { return };
+        // This process's own start: no line of its tree is older.
+        let my_start = super::session_threads::proc_start_time(std::process::id()).unwrap_or(0);
         let mut ended: Vec<(u32, Option<u64>)> = Vec::new();
         for (m, read) in self.members.iter_mut() {
             if !*read && !Self::alive(*m) { *read = true; ended.push((m.pid, Some(m.start))); }
@@ -60,7 +62,7 @@ impl ProcessTree {
             ended.push((root.0, self.root_start));
         }
         for (pid, start) in ended {
-            for kid in t.tree_children(pid, start) {
+            for kid in t.tree_children(pid, start, my_start) {
                 if self.members.len() >= MAX_TREE { return; }
                 if !self.members.iter().any(|(m, _)| *m == kid) { self.members.push((kid, false)); }
             }
