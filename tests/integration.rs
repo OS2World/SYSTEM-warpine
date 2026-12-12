@@ -9910,10 +9910,16 @@ const SUBCLASS_STEPS: &str = "\
     1800 key tab\n\
     2100 key shift+tab\n";
 
+/// Then the frame's title bar is dragged: the subclassed frame is asked
+/// WM_HITTEST first and refuses it (ADR-0058 addendum 2026-12-11), so the
+/// frame stays at (100, 200).
 #[test]
 fn gui_pm_subclass_test_paints_subclasses_and_formats() {
-    let steps = format!("{SUBCLASS_STEPS}2400 key alt+o\n5000 quit\n");
-    assert_scripted_checks_pass("samples/pm_subclass_test/pm_subclass_test.exe", "pm_subclass_test", 28, &steps);
+    // The title bar's middle, measured from a dump (screen y 249..268); the
+    // drag comes before Alt+O, which ends the program, and misses the
+    // dialog, which keeps the focus as the press is refused.
+    let steps = format!("{SUBCLASS_STEPS}2200 drag 300 258 500 378\n2400 key alt+o\n5000 quit\n");
+    assert_scripted_checks_pass("samples/pm_subclass_test/pm_subclass_test.exe", "pm_subclass_test", 30, &steps);
 }
 
 /// pm_subclass_test's picture: the frame with the subclass's "Tools" bar

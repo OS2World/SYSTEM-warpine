@@ -125,7 +125,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] A cascade's items changed in its `WM_INITMENU` showing at once (they show from the next opening).
 - [ ] **Input**
   - [ ] The horizontal wheel.
-  - [ ] `WM_HITTEST` for frame-chrome clicks: designed in ADR-0058's addendum of 2026-12-11 (Proposed; only subclassed frames wait, the press queued as `InputEvent::Chrome`, the answer within 1 s), not built yet.
 - [ ] **A check and its action under one lock, what is left** (ADR-0191 rule 2; `checked_hwnd` hands back the guard it checked under): round three moved the 15 callers whose action took the window manager on the next line to `checked_hwnd`, `WinSetFocus` checks under the lock the focus changes under, and `create_ps` makes no PS for a window that is gone; round four made the drawing calls' PS lookup their check (`ps_target_checked`, `PMERR_INV_HPS` when another thread destroyed it meanwhile) and `cnr_alloc` fit and carve under one lock. Left: the other `pm_check_hwnd` callers (about 85, 29 in `pm_win.rs`) whose action goes through helpers that take the window manager again, each to be read on its own.
 - [ ] **PM errors**
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.

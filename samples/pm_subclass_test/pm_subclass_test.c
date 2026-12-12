@@ -54,7 +54,7 @@ static int   n_passed = 0;
 static LONG  paint_color = CLR_YELLOW;
 static int   n_client_paint = 0, n_kid_paint = 0;
 static PFNWP old_field, old_frame;
-static int   n_field_char = 0, n_count = 0, n_format = 0;
+static int   n_field_char = 0, n_count = 0, n_format = 0, n_hittest = 0;
 static int   n_match = 0, n_dial_focus = 0;
 static USHORT last_match = 0;
 static HWND  thread_frame = NULLHANDLE;
@@ -149,6 +149,12 @@ static MRESULT EXPENTRY FieldProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
 /* The frame's subclass: one more frame control, a tool bar above the client. */
 static MRESULT EXPENTRY FrameProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
+    /* Presses on the frame's chrome are refused (ADR-0058 addendum): the
+     * test's drag of the title bar leaves the frame where it is. */
+    if( msg == WM_HITTEST ) {
+        n_hittest++;
+        return (MRESULT)HT_DISCARD;
+    }
     if( msg == WM_QUERYFRAMECTLCOUNT ) {
         n_count++;
         return (MRESULT)( (ULONG)old_frame( hwnd, msg, mp1, mp2 ) + 1 );
@@ -342,6 +348,15 @@ int main( void )
     run_checks();
 
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
+
+    /* The title bar dragged by the test: asked of the subclassed frame,
+     * which refused it, so the frame did not move. */
+    {
+        SWP pos;
+        WinQueryWindowPos( frame, &pos );
+        check( "a press on the frame's chrome asked it WM_HITTEST", n_hittest >= 1, TRUE );
+        check( "... which refused the drag: the frame stayed", pos.x == 100 && pos.y == 200, TRUE );
+    }
 
     WinDestroyWindow( frame );
     append_str( append_long( append_str( append_long( append_str( line, "pm_subclass_test: done " ),

@@ -1153,6 +1153,28 @@ struct DragState {
     moved: bool,
 }
 
+/// How long a press on a subclassed frame's chrome waits for its frame's
+/// `WM_HITTEST` answer before it is carried out anyway (ADR-0058 addendum
+/// 2026-12-11): a busy program's frame can still be moved and closed.
+const CHROME_ANSWER_WAIT: Duration = Duration::from_secs(1);
+
+/// A press on a subclassed frame's chrome waiting for the frame's
+/// `WM_HITTEST` answer (`InputEvent::Chrome`, ADR-0058 addendum).
+struct PendingChrome {
+    id: u32,
+    hwnd: u32,
+    hit: ChromeHit,
+    edge: Option<ResizeEdge>,
+    state: u32,
+    button: sdl3::mouse::MouseButton,
+    clicks: u8,
+    x: i32,
+    y: i32,
+    at: Instant,
+    /// The button came up meanwhile: a move or size is not started late.
+    released: bool,
+}
+
 /// Which edge or corner is being resized (VDR-C5).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum ResizeEdge {
@@ -1368,6 +1390,10 @@ pub struct SdlRenderer {
     held_mods: (bool, bool, bool),
     /// Active resize operation (VDR-C5); `None` when no resize is in progress.
     resize_state: Option<ResizeState>,
+    /// A chrome press waiting for its frame's `WM_HITTEST` answer.
+    pending_chrome: Option<PendingChrome>,
+    /// The last chrome press's id.
+    chrome_id: u32,
     /// A frame given a new size, waiting for its repaint since then
     /// (`apply_resize`).
     resize_sync: Option<(u32, Instant)>,
@@ -2064,6 +2090,8 @@ impl SdlRenderer {
             drag_press: None,
             held_mods: (false, false, false),
             resize_state: None,
+            pending_chrome: None,
+            chrome_id: 0,
             resize_sync: None,
             paint_gate: PaintGate::default(),
             key_mods: 0,
@@ -2910,10 +2938,57 @@ impl SdlRenderer {
                 })
             } else { None };
             let is_vio = shared.window_mgr.lock_or_recover().is_vio_window(hwnd);
-            // A click on the client area (or a dialog) is queued and
-            // activates its frame when it is read (ADR-0051); frame
-            // chrome and the VIO window, which have no queue to wait
-            // on, act at once.
+            // A press on the chrome of a frame whose procedure the program
+            // subclassed asks it WM_HITTEST first, on its own thread
+            // (ADR-0058 addendum 2026-12-11): queued behind the input before
+            // it, carried out when the answer comes (`ChromeAnswer`).
+            let on_chrome = !matches!(chrome_hit, ChromeHit::None) || resize_edge.is_some();
+            if on_chrome && !is_vio && shared.window_mgr.lock_or_recover().asks_chrome_hit_test(hwnd) {
+                self.chrome_id = self.chrome_id.wrapping_add(1);
+                let id = self.chrome_id;
+                {
+                    let mut wm = shared.window_mgr.lock_or_recover();
+                    wm.pin_pending_input();
+                    wm.post_input(loader_input::InputEvent::Chrome { frame: hwnd, x, y: os2_y, id });
+                }
+                self.pending_chrome = Some(PendingChrome {
+                    id, hwnd, hit: chrome_hit, edge: resize_edge, state, button: mouse_btn, clicks, x, y,
+                    at: Instant::now(), released: false,
+                });
+                return true;
+            }
+            return self.chrome_act(shared, dh, hwnd, (chrome_hit, resize_edge, state, is_vio), mouse_btn, clicks, (x, y), false);
+        }
+        true
+    }
+
+    /// Carry out chrome press `p` its frame let through (`HT_NORMAL`, or no
+    /// answer in time): the frame is activated, as a press on chrome does.
+    fn carry_out_chrome(&mut self, shared: &Arc<SharedState>, p: PendingChrome) {
+        let is_vio = shared.window_mgr.lock_or_recover().is_vio_window(p.hwnd);
+        if shared.window_mgr.lock_or_recover().get_window(p.hwnd).is_none() { return; }
+        let dh = self.desktop_size().1;
+        self.chrome_act(shared, dh, p.hwnd, (p.hit, p.edge, p.state, is_vio), p.button, p.clicks, (p.x, p.y), p.released);
+    }
+
+    /// A chrome press its frame has not answered within
+    /// `CHROME_ANSWER_WAIT` is carried out as if it answered `HT_NORMAL`.
+    fn expire_pending_chrome(&mut self, shared: &Arc<SharedState>) {
+        if self.pending_chrome.as_ref().is_none_or(|p| p.at.elapsed() < CHROME_ANSWER_WAIT) { return; }
+        let Some(p) = self.pending_chrome.take() else { return };
+        shared.window_mgr.lock_or_recover().take_chrome_input(p.id);
+        self.carry_out_chrome(shared, p);
+    }
+
+    /// What a press on frame `hwnd` does at once (or, for a subclassed
+    /// frame, once it answered `WM_HITTEST`): its chrome part `chrome_hit`,
+    /// the sizing edge, the frame's state; `released`: the button already
+    /// came up, so no move or size starts. Whether the session goes on.
+    #[allow(clippy::too_many_arguments)]
+    fn chrome_act(&mut self, shared: &Arc<SharedState>, dh: u32, hwnd: u32,
+                  (chrome_hit, resize_edge, state, is_vio): (ChromeHit, Option<ResizeEdge>, u32, bool),
+                  mouse_btn: sdl3::mouse::MouseButton, clicks: u8, (x, y): (i32, i32), released: bool) -> bool {
+        let os2_y = (dh as i32 - 1) - y;
             let to_queue = matches!(chrome_hit, ChromeHit::None) && resize_edge.is_none() && !is_vio;
             if !to_queue {
                 activate_on_arrival(shared, hwnd);
@@ -2959,11 +3034,11 @@ impl SdlRenderer {
                 // (its release is not the menu's).
                 ChromeHit::SysMenu => {
                     self.open_frame_menu(shared, hwnd, false);
-                    self.swallow_release = self.popup.is_some();
+                    self.swallow_release = self.popup.is_some() && !released;
                 }
                 // A maximized frame is not dragged, nor a message
                 // box without MB_MOVEABLE.
-                ChromeHit::TitleBar if state & WS_MAXIMIZED != 0
+                ChromeHit::TitleBar if released || state & WS_MAXIMIZED != 0
                     || shared.window_mgr.lock_or_recover().get_window(hwnd).is_some_and(|w| w.immovable) => {}
                 ChromeHit::Minimize => {
                     // VDR-C4: post WM_SYSCOMMAND(SC_MINIMIZE) to the client.
@@ -2993,7 +3068,7 @@ impl SdlRenderer {
                     });
                 }
                 ChromeHit::None => {
-                    if let Some(edge) = resize_edge {
+                    if let Some(edge) = resize_edge.filter(|_| !released) {
                         let (orig_x, orig_y, orig_cx, orig_cy) = {
                             let wm = shared.window_mgr.lock_or_recover();
                             wm.get_window(hwnd)
@@ -3017,7 +3092,6 @@ impl SdlRenderer {
                     }
                 }
             }
-        }
         true
     }
 
@@ -3041,6 +3115,12 @@ impl SdlRenderer {
         let end_drag = number == 2 && self.drag_press.as_ref().is_some_and(|p| p.fired && p.target.is_some());
         if number == 2 { self.drag_press = None; }
         if number != 0 && shared.drag_channel.released(number, (x, (dh as i32 - 1) - y)) {
+            return true;
+        }
+        // The release of a chrome press still waiting for its frame's
+        // answer: the frame's (no move or size starts once it is up).
+        if let Some(p) = self.pending_chrome.as_mut() && !p.released && p.button == mouse_btn {
+            p.released = true;
             return true;
         }
         // A pop-up menu chooses the item the button comes up over.
@@ -3146,6 +3226,12 @@ impl PmRenderer for SdlRenderer {
                     r.link().send(&crate::desktop::proto::ClientMsg::Pointer(remote_pointer(shape)), None);
                 }
             },
+            GUIMessage::ChromeAnswer { id, act } => {
+                if self.pending_chrome.as_ref().is_some_and(|p| p.id == id)
+                    && let Some(p) = self.pending_chrome.take() && act {
+                    self.carry_out_chrome(shared, p);
+                }
+            }
             GUIMessage::SetPointerPos { x, y } => {
                 // A scripted session does not follow the host pointer, so
                 // it does not move it either (WinSetPointerPos has already
@@ -3167,6 +3253,7 @@ impl PmRenderer for SdlRenderer {
     }
 
     fn poll_events(&mut self, shared: &Arc<SharedState>) -> bool {
+        self.expire_pending_chrome(shared);
         self.stats.record_iteration();
         // The session's scales, for the loader (once).
         if let Some(scale) = self.unpublished_scale.take() {
@@ -3369,7 +3456,9 @@ impl PmRenderer for SdlRenderer {
         // The animated wait pointer's next frame (on a local desktop; the
         // desktop server animates its own).
         let pointer_next = match &mut self.host { Host::Local(l) => l.pointer.tick(Instant::now()), Host::Remote(_) => None };
-        let timed_next = script_next.into_iter().chain(self.caret_next).chain(self.drag_scroll_next).chain(pointer_next).min();
+        let chrome_next = self.pending_chrome.as_ref().map(|p| p.at + CHROME_ANSWER_WAIT);
+        let timed_next = script_next.into_iter().chain(self.caret_next).chain(self.drag_scroll_next).chain(pointer_next)
+            .chain(chrome_next).min();
         let mut timeout = wait_timeout(Instant::now(), self.next_frame, busy, timed_next);
         if resize_wait {
             timeout = timeout.min(RESIZE_SYNC_POLL);
@@ -3563,7 +3652,7 @@ pub(crate) fn is_wake_event(event: &Event) -> bool {
 // ── Internal helpers ───────────────────────────────────────────────────────
 
 /// Result of a chrome hit-test on a mouse click.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 enum ChromeHit {
     /// Click is on the close (×) button — send WM_CLOSE.
     Close,

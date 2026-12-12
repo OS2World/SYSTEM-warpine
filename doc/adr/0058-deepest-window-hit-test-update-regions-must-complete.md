@@ -104,9 +104,9 @@ Three gaps of the PM and kernel basics affected most programs:
   - A GDB stop request kicking the vCPUs.
   - `WM_HITTEST` for clicks on frame chrome, which the GUI thread handles at once.
 
-## Addendum (2026-12-11): `WM_HITTEST` for clicks on frame chrome (Proposed)
+## Addendum (2026-12-11): `WM_HITTEST` for clicks on frame chrome (accepted, implemented 2026-12-13)
 
-- **Status:** Proposed. Not built yet: it moves chrome clicks out of the GUI thread's immediate path (ADR-0191's hardening run left it open, as it is larger than a step).
+- **Status:** Accepted, implemented 2026-12-13 (round four). It moves chrome clicks of subclassed frames out of the GUI thread's immediate path.
 - **Sources:** the PM Reference's `WM_HITTEST` ("sent to the window under the pointer when the pointer moves or a button is pressed"); the frame's chrome is part of the frame window, so a subclassed frame procedure may answer for it. Own design otherwise (unverified).
 
 **Context.** The GUI thread handles a press on a frame's title bar, buttons or sizing border at once (activation, moving, sizing, the system menu); the frame's procedure is never asked. A program that subclasses its frame (`WinSubclassWindow`) to refuse or redirect such clicks, as some do for custom title bars, sees no `WM_HITTEST`.
@@ -119,3 +119,5 @@ Three gaps of the PM and kernel basics affected most programs:
 5. **A stalled program does not freeze its frame.** No answer within 1 s counts as `HT_NORMAL`, so a busy program's frame can still be moved and closed.
 
 **Consequences.** A subclassed frame's chrome click takes one round trip through its thread before it acts, and a drag started on its title bar begins from where the pointer was pressed, not where it is when the answer comes.
+
+**Implemented (2026-12-13).** `InputEvent::Chrome { frame, x, y, id }` (`pm_input.rs`) is queued by `on_mouse_down` for a standard frame whose procedure the program subclassed (`asks_chrome_hit_test`; a VIO window keeps its own path), after pinning the pending keys. The frame's thread asks it `WM_HITTEST` through the client clicks' `HitAsk` path, in frame coordinates; `hit_test_answered` pops it and sends the GUI thread `GUIMessage::ChromeAnswer { id, act }`, which carries out the press (`chrome_act`, the immediate path's code) on `HT_NORMAL` and drops it otherwise. The release of a press still waiting is the frame's: no move or size starts once the button is up, while buttons and the system menu still act. After `CHROME_ANSWER_WAIT` (1 s) the GUI thread withdraws the question (`take_chrome_input`) and carries the press out. Tests: `pm_input.rs`'s `a_subclassed_frames_chrome_press_asks_it_first`; `pm_subclass_test`'s frame refuses a title-bar drag.

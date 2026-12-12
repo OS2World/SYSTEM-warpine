@@ -83,6 +83,12 @@ pub enum InputEvent {
     /// `(x, y)` (bottom-left origin), hit-tested when it is read; `mp2` is
     /// its second parameter (the `KC_*` flags in the high word).
     Pointer { msg: u32, x: i32, y: i32, mp2: u32 },
+    /// A press on the chrome of `frame`, whose procedure the program
+    /// subclassed, at desktop point `(x, y)` (ADR-0058 addendum
+    /// 2026-12-11): the frame is asked `WM_HITTEST` when its thread reads
+    /// it, and the GUI thread hears the answer (`GUIMessage::ChromeAnswer`,
+    /// `id` its press). It is never delivered as a message.
+    Chrome { frame: u32, x: i32, y: i32, id: u32 },
 }
 
 /// `WM_CONTEXTMENU` (Warp 4): mp1 = the pointer position in the window, mp2
@@ -367,7 +373,7 @@ impl WindowManager {
     /// whose input all went are acknowledged.
     pub fn drop_pointer_input(&mut self) {
         let is_pointer = |q: &QueuedInput| match q.ev {
-            InputEvent::Pointer { .. } => true,
+            InputEvent::Pointer { .. } | InputEvent::Chrome { .. } => true,
             InputEvent::Window { msg, .. } => msg == WM_MOUSEMOVE || (WM_BUTTON1DOWN..=WM_BUTTON3DBLCLK).contains(&msg),
             _ => false,
         };
@@ -399,7 +405,7 @@ impl WindowManager {
         for queued in pending {
             let ev = match queued.ev {
                 // Pointer events are hit-tested when read anyway.
-                InputEvent::Window { .. } | InputEvent::Pointer { .. } => queued.ev.clone(),
+                InputEvent::Window { .. } | InputEvent::Pointer { .. } | InputEvent::Chrome { .. } => queued.ev.clone(),
                 _ => match self.resolve_input(&queued) {
                     // A character of several UTF-8 bytes: each its message.
                     Head::Deliver { hmq, msg } if let Some(ch) = self.utf8_multibyte(&queued.ev, hmq) => {
@@ -443,8 +449,8 @@ impl WindowManager {
                     }
                     self.take_up_input(hmq);
                     // Still a pointer event: its window is to be asked
-                    // WM_HITTEST first.
-                    if matches!(self.input.front().map(|q| &q.ev), Some(InputEvent::Pointer { .. })) {
+                    // WM_HITTEST first; a chrome press is only asked.
+                    if matches!(self.input.front().map(|q| &q.ev), Some(InputEvent::Pointer { .. } | InputEvent::Chrome { .. })) {
                         return None;
                     }
                 }
@@ -481,6 +487,7 @@ impl WindowManager {
             let flag = match &q.ev {
                 InputEvent::Key { .. } | InputEvent::Char(_) => QS_KEY,
                 InputEvent::Window { msg, .. } | InputEvent::Pointer { msg, .. } => status_flag(*msg),
+                InputEvent::Chrome { .. } => status_flag(WM_BUTTON1DOWN),
             };
             let reader = match self.resolve_input(q) {
                 Head::Deliver { hmq, .. } | Head::TakeUp { hmq } => Some(hmq),
@@ -508,6 +515,12 @@ impl WindowManager {
     /// client, as for every message the GUI thread sends.
     fn resolve_input(&self, queued: &QueuedInput) -> Head {
         let ev = &queued.ev;
+        if let InputEvent::Chrome { frame, .. } = *ev {
+            return match self.input_queue_of(frame) {
+                Some(hmq) => Head::TakeUp { hmq },
+                None => Head::Drop,
+            };
+        }
         if let InputEvent::Pointer { msg, x, y, .. } = *ev {
             return match self.pointer_target_skipping(msg, x, y, &queued.skip).and_then(|t| self.input_queue_of(t.hwnd)) {
                 Some(hmq) => Head::TakeUp { hmq },
@@ -528,7 +541,7 @@ impl WindowManager {
             InputEvent::Key { mp1, mp2 } => (self.key_target(), WM_CHAR, mp1, mp2),
             InputEvent::Char(_) => (self.key_target(), WM_CHAR, 0, 0),
             InputEvent::Window { hwnd, msg, mp1, mp2 } => (hwnd, msg, mp1, mp2),
-            InputEvent::Pointer { .. } => unreachable!("resolved above"),
+            InputEvent::Pointer { .. } | InputEvent::Chrome { .. } => unreachable!("resolved above"),
         };
         let target = self.frame_to_client.get(&hwnd).copied().unwrap_or(hwnd);
         // The window may have been destroyed since the event arrived.
@@ -608,6 +621,19 @@ impl WindowManager {
     /// An event for another queue is left for that queue's thread.
     pub fn take_up_input(&mut self, hmq: u32) {
         while let Some(front) = self.input.front() {
+            // A chrome press: its frame's thread asks WM_HITTEST.
+            if let InputEvent::Chrome { frame, x, y, .. } = front.ev {
+                match self.input_queue_of(frame) {
+                    None => { self.pop_input(); continue; }
+                    Some(q) if q != hmq => return,
+                    Some(_) => {
+                        // Frame coordinates: the press is on its chrome.
+                        let (fx, fy) = self.get_window(frame).map_or((0, 0), |w| (x - w.x, y - w.y));
+                        self.hit_ask = Some(HitAsk { hmq, hwnd: frame, mp1: pack_point(fx, fy) });
+                        return;
+                    }
+                }
+            }
             let InputEvent::Pointer { msg, x, y, mp2 } = front.ev else { return };
             let target = self.pointer_target_skipping(msg, x, y, &front.skip);
             let asked = front.asked;
@@ -736,6 +762,27 @@ impl WindowManager {
         }
     }
 
+    /// Whether a press on `frame`'s chrome is to ask it `WM_HITTEST` first:
+    /// a standard frame whose procedure the program subclassed (ADR-0058
+    /// addendum 2026-12-11; the built-in one would answer `HT_NORMAL`).
+    pub fn asks_chrome_hit_test(&self, frame: u32) -> bool {
+        self.frame_to_client.contains_key(&frame) && !self.is_vio_window(frame)
+            && self.get_window(frame).is_some_and(|w| w.pfn_wp != 0)
+    }
+
+    /// The chrome press `id` no longer waits for its answer (the GUI thread
+    /// gave up on it): out of the input queue, and its question withdrawn.
+    pub fn take_chrome_input(&mut self, id: u32) {
+        let frame = self.input.iter().find_map(|q| match q.ev {
+            InputEvent::Chrome { frame, id: i, .. } if i == id => Some(frame),
+            _ => None,
+        });
+        let Some(frame) = frame else { return };
+        self.input.retain(|q| !matches!(q.ev, InputEvent::Chrome { id: i, .. } if i == id));
+        if self.hit_ask.is_some_and(|a| a.hwnd == frame) { self.hit_ask = None; }
+        self.wake_input_reader();
+    }
+
     /// Whether `hwnd`'s class has `CS_HITTEST` and a window procedure to
     /// answer `WM_HITTEST`.
     pub fn asks_hit_test(&self, hwnd: u32) -> bool {
@@ -754,6 +801,19 @@ impl WindowManager {
         if self.hit_ask.is_none_or(|a| a.hwnd != hwnd) { return; }
         self.hit_ask = None;
         let Some(front) = self.input.front_mut() else { return };
+        // A chrome press: the GUI thread carries it out on HT_NORMAL (any
+        // answer but the three below), drops it otherwise; HT_ERROR still
+        // brings the frame forward.
+        if let InputEvent::Chrome { frame, id, .. } = front.ev {
+            let act = !matches!(answer, HT_TRANSPARENT | HT_DISCARD | HT_ERROR);
+            if answer == HT_ERROR { self.activate_by_click(frame); }
+            self.pop_input();
+            if let Some(tx) = &self.gui_tx {
+                let _ = tx.send(crate::gui::message::GUIMessage::ChromeAnswer { id, act });
+            }
+            self.wake_input_reader();
+            return;
+        }
         let InputEvent::Pointer { msg, x, y, .. } = front.ev else { return };
         match answer {
             HT_TRANSPARENT if front.skip.len() < MAX_HIT_SKIPS => front.skip.push(hwnd),
@@ -1233,6 +1293,42 @@ mod tests {
         assert_eq!(take(&mut wm, q1), None);
         wm.hit_test_answered(grand, HT_DISCARD);
         assert_eq!(wm.pending_input(), 1);
+    }
+
+    /// A press on a subclassed frame's chrome (ADR-0058 addendum
+    /// 2026-12-11) is asked of the frame when its thread reads input, in
+    /// frame coordinates; HT_NORMAL tells the GUI thread to carry it out,
+    /// HT_DISCARD to drop it, and a press the GUI thread gave up waiting for
+    /// is withdrawn with its question. A frame not subclassed is not asked.
+    #[test]
+    fn a_subclassed_frames_chrome_press_asks_it_first() {
+        use crate::gui::GUIMessage;
+        let (mut wm, [q1, _], [f1, ..], _) = placed_frames();
+        let (tx, rx) = crate::gui::create_gui_channel();
+        wm.gui_tx = Some(tx);
+        assert!(!wm.asks_chrome_hit_test(f1), "the built-in frame procedure");
+        wm.get_window_mut(f1).unwrap().pfn_wp = 0x1234;
+        assert!(wm.asks_chrome_hit_test(f1));
+        let (fx, fy) = { let w = wm.get_window(f1).unwrap(); (w.x, w.y) };
+        let press = |wm: &mut WindowManager, id| wm.post_input(InputEvent::Chrome { frame: f1, x: fx + 10, y: fy + 290, id });
+        press(&mut wm, 1);
+        assert_eq!(take(&mut wm, q1), None, "never delivered as a message");
+        assert_eq!(wm.take_hit_ask(q1), Some(HitAsk { hmq: q1, hwnd: f1, mp1: pack_point(10, 290) }));
+        wm.hit_test_answered(f1, HT_NORMAL);
+        assert_eq!(wm.pending_input(), 0);
+        assert!(matches!(rx.try_recv(), Ok(GUIMessage::ChromeAnswer { id: 1, act: true })));
+        press(&mut wm, 2);
+        assert_eq!(take(&mut wm, q1), None);
+        wm.hit_test_answered(f1, HT_DISCARD);
+        assert!(matches!(rx.try_recv(), Ok(GUIMessage::ChromeAnswer { id: 2, act: false })));
+        // Given up on: out of the queue, its question withdrawn, and a late
+        // answer changes nothing.
+        press(&mut wm, 3);
+        assert_eq!(take(&mut wm, q1), None);
+        wm.take_chrome_input(3);
+        assert_eq!((wm.pending_input(), wm.take_hit_ask(q1)), (0, None));
+        wm.hit_test_answered(f1, HT_NORMAL);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

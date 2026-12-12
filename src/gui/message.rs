@@ -33,6 +33,9 @@ pub enum GUIMessage {
     /// Move the host pointer to desktop point `(x, y)`, bottom-left origin
     /// (`WinSetPointerPos`).
     SetPointerPos { x: i32, y: i32 },
+    /// A subclassed frame answered `WM_HITTEST` for chrome press `id`:
+    /// carry it out (`act`, `HT_NORMAL`) or drop it (ADR-0058 addendum).
+    ChromeAnswer { id: u32, act: bool },
 }
 
 /// A pop-up menu to show (`WinPopupMenu`).
