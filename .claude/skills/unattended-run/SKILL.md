@@ -15,7 +15,7 @@ Wait for the final CI run, then do the suggested moves one by one and commit and
 ## 2. Each move
 
 1. **Implement it.** Follow CLAUDE.md and the clean-room policy:
-   - public sources only, their URLs in README Sources;
+   - public sources only, their URLs in `doc/sources.md` (the README's Sources names the main ones);
    - Warpine's own choices marked unverified, in their ADR and in `doc/unverified.md`;
    - an ADR or addendum when the move is architectural.
 2. **Test it.** Unit tests, an Open Watcom sample (ok/FAIL lines) and its integration test. Look at any new golden picture before trusting it.
