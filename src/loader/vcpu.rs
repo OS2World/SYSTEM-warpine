@@ -474,6 +474,9 @@ impl super::Loader {
             // its own sends to other programs are given up (pm_remote.rs).
             self.refuse_sent(refused);
             self.forget_remote_sends(vcpu_id);
+            // Its switch-list changes (its frames destroyed) told now, not
+            // with another thread's next call (round four).
+            super::pm_switch::send_switch_notes(&self.shared);
         }
         // Arenas of containers destroyed with them (pm_container.rs).
         self.free_pending_guest_blocks();

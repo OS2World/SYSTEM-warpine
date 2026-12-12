@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **The switch list:** `WinSwitchToProgram` (and the Window List) restores a minimized frame instead of showing it still minimized, and a thread's end sends its switch-list changes at once rather than with another thread's next call.
 - **A program that keeps stopping to read its input no longer stalls the desktop for 5 s each time** (ADR-0160 addendum): once found stalled, its unread clicks and keys hold the others' input for 1 s at most; programs never found stalled keep the strict input order. **`WinSetFocus` sends `WM_SETFOCUS` to another thread's window** too, as a send across threads (it was posted).
 - **`DCWA_PROCESSTREE` following another process's tree** (ADR-0090): the session's `trees` lines were taken as written, so a stale line of an earlier process whose pid came back could add its children to a wait. Lines whose parent started before the waiting process, or whose child started before its parent, are now left out.
 - **A Workplace object taken while another thread was still making it** (ADR-0191 addendum 2026-12-13): a file's or abstract object was listed as awake before its state was restored, so another thread could take it half made and keep it after a failed restore freed it; and of two threads awakening one abstract object at once, the second got none. Objects are now listed not ready and taken only once whole, a second thread waiting for them. `wps_object_test` checks two threads awakening one abstract object (425 checks).

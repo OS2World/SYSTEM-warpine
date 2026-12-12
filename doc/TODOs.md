@@ -147,10 +147,9 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] 🚧 `DB_RAISED` / `DB_DEPRESSED`: only an unofficial source names them (Rick Papo's *Undocumented Features of OS/2*, OS2World/DEV-SAMPLES-CPI-UnDoc: 0x0400 raised, 0x0800 sunken, "not official"), not how they draw.
 - [ ] **Applications, switch list**
   - [ ] `WinStartApp`'s `pszIcon`; `SAF_STARTCHILDAPP` children ending with the parent.
-  - [ ] `WinSwitchToProgram` restoring minimized frames; titles following `WinSetWindowText`.
+  - [ ] A `FCF_TASKLIST` entry's title following `WinSetWindowText` (the session's entries are the desktop server's, found by their window: it needs a call of the desktop protocol to retitle one).
   - [ ] 🚧 `WinSwitchProgramRegister`: only its trace points (Redbook SG24-4640, PMSHAPI: `pfnwp`, `hmq`, `hwnd`) and ordinals (`bseord.h`: 16-bit 70, 32-bit 156) are public, not what it does.
   - [ ] Real `.MSG` files; a real Window List window.
-  - [ ] A thread's end flushes no switch-list notes: they go with the next API call of any thread of the process (`send_switch_notes`), and the server forgets a client's entries when it leaves.
 - [ ] **Desktop server** (ADR-0052–0057)
   - [ ] Text-mode programs keep their own window.
   - [ ] Composited on the CPU (presented with vsync on a real display).

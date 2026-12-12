@@ -269,13 +269,19 @@ impl WindowManager {
     /// Bring the frame of switch entry `hwnd` forward: shown, on top,
     /// active, `WM_ACTIVATE` to the old and the new frame (as
     /// `WinSetActiveWindow`). False when it is no frame of this process.
-    fn switch_to_frame(&mut self, hwnd: u32) -> bool {
+    pub(super) fn switch_to_frame(&mut self, hwnd: u32) -> bool {
         let frame = {
             let c = self.client_to_frame(hwnd);
             if self.frame_to_client.contains_key(&c) { c } else { hwnd }
         };
         let is_frame = self.is_frame(frame);
         if !is_frame { return false; }
+        // A minimized frame is restored to where it was, as the Window
+        // List's Restore does (round four: it was shown still minimized).
+        let minimized = self.get_window(frame).is_some_and(|w| w.style & WS_MINIMIZED != 0);
+        if minimized && let Some(target) = self.begin_minmax(frame, SWP_RESTORE, None, None) {
+            self.finish_minmax(frame, SWP_RESTORE, target);
+        }
         if let Some(w) = self.get_window_mut(frame) { w.visible = true; }
         let prev = self.focused_hwnd;
         self.claim_activation(frame);

@@ -4371,6 +4371,23 @@ mod tests {
         (frame, client)
     }
 
+    /// Switching to a minimized frame (the Window List, WinSwitchToProgram)
+    /// restores it where it was (round four: it stayed minimized).
+    #[test]
+    fn switching_to_a_minimized_frame_restores_it() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let (frame, _client) = minmax_window(&loader);
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        let target = wm.begin_minmax(frame, SWP_MINIMIZE, None, None).unwrap();
+        wm.finish_minmax(frame, SWP_MINIMIZE, target);
+        assert_eq!(wm.minmax_state(frame), WS_MINIMIZED);
+        assert!(wm.switch_to_frame(frame));
+        assert_eq!(wm.minmax_state(frame), 0, "restored");
+        let w = wm.get_window(frame).unwrap();
+        assert_eq!((w.x, w.y, w.cx, w.cy), (50, 60, 640, 480), "where it was");
+    }
+
     /// CS_MOVENOTIFY: a move posts WM_MOVE to the window, and a frame's
     /// move to its client; a class without the style hears nothing, nor
     /// does a window put where it already is.
