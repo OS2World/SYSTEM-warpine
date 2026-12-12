@@ -1137,6 +1137,26 @@ static void junk_checks( void )
                && _wpQueryFolder( card ) == _wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE ) );
         if( card ) _wpFree( card );
     }
+
+    /* A trashed file's WARPINE.TRASHORIGIN EA spoiled (round four): an
+     * origin on another drive, then one climbing out with ".." and no NUL.
+     * Restore refuses both; the file stays in the Trash Bin. */
+    {
+        char      here[CCHMAXPATH];
+        ULONG     cb = sizeof( here );
+        WPObject *file;
+        BOOL      kept;
+        make_file( "WPSJUNKO.TXT", "o" );
+        file = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSJUNKO.TXT" );
+        kept = file && wrp_wps_trash_object( file ) && _wpQueryRealName( (WPFileSystem *)file, here, &cb, TRUE );
+        check( "junk: a trashed file's origin on another drive is refused",
+               kept && wrp_wps_write_ea( here, "WARPINE.TRASHORIGIN", "Z:\\X\\WPSJUNKO.TXT", 18 )
+               && !wrp_wps_restore_object( file ) && wrp_wps_in_trash( file ) );
+        check( "junk: a trashed file's origin climbing out, unterminated, is refused",
+               kept && wrp_wps_write_ea( here, "WARPINE.TRASHORIGIN", "C:\\..\\..\\ETC", 12 )
+               && !wrp_wps_restore_object( file ) && wrp_wps_in_trash( file ) );
+        if( file ) { _wpUnlockObject( file ); _wpDelete( file, 0 ); }
+    }
 }
 
 /* The Trash Bin (ADR-0192): a file and an abstract object moved into it,
