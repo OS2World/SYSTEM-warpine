@@ -6472,7 +6472,7 @@ fn asynchronous_io_completes_through_a_queue() {
             .stdin(Stdio::null())
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("wrp_aio_test: done 23/23"), "{compiler}:\n{text}");
+        assert!(!text.contains("FAIL") && text.contains("wrp_aio_test: done 26/26"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
 }

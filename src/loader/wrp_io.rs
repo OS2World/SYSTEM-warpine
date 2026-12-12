@@ -66,7 +66,6 @@ const IDLE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 /// A request as submitted.
 struct Request {
     op: u32,
-    handle: u32,
     buffer: u32,
     len: usize,
     offset: i32,
@@ -78,6 +77,24 @@ struct Request {
     /// submit and run cannot give it another file (ADR-0193 rule 1, round
     /// three; the target keeps the number reserved, ADR-0168).
     file: Option<(super::vfs::IoTarget, Option<std::fs::File>)>,
+    /// What a request on a pipe or a socket works on, resolved when
+    /// submitted as a file's is (round four, ADR-0193 rule 1): a close and
+    /// a reuse of the number in between cannot give it another pipe or
+    /// socket. `None`: the handle named none, and the request fails.
+    stream: Option<Stream>,
+    /// What the handle named when submitted.
+    kind: Option<super::doscalls::HandleTarget>,
+}
+
+/// A pipe's or a socket's object, held by a request from its submit to
+/// its end (the object stays open meanwhile, as a file's target does).
+enum Stream {
+    /// A named pipe's end and the handle's state then.
+    Named(super::npipe_api::NpEnd, u32),
+    /// An anonymous pipe or a device: its host file.
+    Host(Arc<std::fs::File>),
+    /// A socket's descriptor.
+    Socket(Arc<std::os::fd::OwnedFd>),
 }
 
 /// A completion: the request's tag, its result (an `APIRET`, or a socket
@@ -106,6 +123,10 @@ pub struct IoQueue {
     depth: u32,
     /// The event semaphore posted at each completion (0: none).
     hev: u32,
+    /// A private `hev`'s semaphore itself: posted only while the number
+    /// still names it (round four: a closed semaphore whose number was
+    /// reused was posted). A shared one is posted while it is an event.
+    own_event: Option<std::sync::Weak<(Mutex<super::ipc::EventSemaphore>, Condvar)>>,
     state: Mutex<QueueState>,
     cond: Condvar,
     /// Closed: what is in flight stops, its completions are dropped.
@@ -144,6 +165,9 @@ impl super::Loader {
         debug!("  WrpIoOpenQueue(depth={depth}, hev={hev:#x})");
         if phioq == 0 || depth == 0 || depth > MAX_QUEUE_DEPTH { return ERROR_INVALID_PARAMETER; }
         if hev != 0 && !self.is_event_sem(hev) { return ERROR_INVALID_HANDLE; }
+        let own_event = (hev != 0 && !super::shared_sem::is_shared(hev))
+            .then(|| self.shared.sem_mgr.lock_or_recover().get_event(hev).map(|e| Arc::downgrade(&e)))
+            .flatten();
         let mut st = self.shared.io_pool.state.lock_or_recover();
         if st.queues.len() >= MAX_QUEUES { return ERROR_TOO_MANY_HANDLES; }
         let handle = (1..=u32::MAX).map(|i| st.last_handle.wrapping_add(i)).find(|h| *h != 0 && !st.queues.contains_key(h))
@@ -151,7 +175,7 @@ impl super::Loader {
         if self.guest_write::<u32>(phioq, handle).is_none() { return ERROR_INVALID_PARAMETER; }
         st.last_handle = handle;
         st.queues.insert(handle, Arc::new(IoQueue {
-            depth, hev, state: Mutex::new(QueueState::default()), cond: Condvar::new(), closed: AtomicBool::new(false),
+            depth, hev, own_event, state: Mutex::new(QueueState::default()), cond: Condvar::new(), closed: AtomicBool::new(false),
         }));
         NO_ERROR
     }
@@ -221,7 +245,18 @@ impl super::Loader {
                 let host = (offset != WRPIO_POSITION).then(|| dm.clone_host_file(handle)).flatten();
                 Some((target, host))
             }).flatten();
-        Some(Request { op, handle, buffer, len, offset, tag, data, file })
+        let kind = if file.is_some() { Some(super::doscalls::HandleTarget::File) } else { self.handle_target(handle) };
+        let stream = match op {
+            WRPIO_RECV | WRPIO_SEND => self.so_fd(handle).map(Stream::Socket),
+            _ if file.is_none() && matches!(self.handle_target(handle), Some(super::doscalls::HandleTarget::Pipe)) => {
+                match self.np_end(handle) {
+                    Some((end, fh_state)) => Some(Stream::Named(end, fh_state)),
+                    None => self.shared.handle_mgr.lock_or_recover().host_file(handle).map(Stream::Host),
+                }
+            }
+            _ => None,
+        };
+        Some(Request { op, buffer, len, offset, tag, data, file, stream, kind })
     }
 
     /// Queue `job` for a worker, making one when none waits and the pool
@@ -314,25 +349,28 @@ impl super::Loader {
         let mut data = vec![0u8; req.len];
         // A file resolved at submit stays that file, whatever the number
         // names now (ADR-0193 rule 1).
-        let kind = if req.file.is_some() { Some(super::doscalls::HandleTarget::File) } else { self.handle_target(req.handle) };
-        match kind {
-            None => Err(ERROR_INVALID_HANDLE),
-            Some(super::doscalls::HandleTarget::Console(_)) => Err(ERROR_NOT_SUPPORTED),
-            Some(super::doscalls::HandleTarget::Pipe) => {
+        // A pipe too, resolved the same way (round four).
+        let kind = req.kind;
+        match (kind, &req.stream) {
+            (Some(super::doscalls::HandleTarget::Console(_)), None) => Err(ERROR_NOT_SUPPORTED),
+            (_, Some(Stream::Named(end, fh_state))) => {
                 if req.offset != WRPIO_POSITION { return Err(ERROR_SEEK_ON_DEVICE); }
-                if let Some((end, fh_state)) = self.np_end(req.handle) {
-                    if !end.may_read(fh_state & 0x7) { return Err(ERROR_ACCESS_DENIED); }
-                    let conn = end.conn()?;
-                    let message = end.mode().read_message && end.spec().message_type();
-                    return conn.read(req.len.min(super::npipe_api::NP_MAX_READ as usize), message, false, cancelled)
-                        .map(|out| out.data);
-                }
-                let file = self.shared.handle_mgr.lock_or_recover().host_file(req.handle).ok_or(ERROR_INVALID_HANDLE)?;
+                if !end.may_read(fh_state & 0x7) { return Err(ERROR_ACCESS_DENIED); }
+                let conn = end.conn()?;
+                let message = end.mode().read_message && end.spec().message_type();
+                conn.read(req.len.min(super::npipe_api::NP_MAX_READ as usize), message, false, cancelled)
+                    .map(|out| out.data)
+            }
+            (_, Some(Stream::Host(file))) => {
+                if req.offset != WRPIO_POSITION { return Err(ERROR_SEEK_ON_DEVICE); }
                 let n = read_steps(file.as_raw_fd(), &mut data, cancelled)?;
                 data.truncate(n);
                 Ok(data)
             }
-            Some(super::doscalls::HandleTarget::File) => {
+            (_, Some(Stream::Socket(_))) | (None, None) | (Some(super::doscalls::HandleTarget::Pipe), None) => {
+                Err(ERROR_INVALID_HANDLE)
+            }
+            (Some(super::doscalls::HandleTarget::File), None) => {
                 let Some((target, host)) = &req.file else { return Err(ERROR_INVALID_HANDLE) };
                 if let Some(file) = target.stream_file() {
                     // A FIFO or a device: no offset, and no blocking read.
@@ -365,22 +403,24 @@ impl super::Loader {
     /// A write to a file or pipe handle.
     fn io_write(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<u32, u32> {
         // As io_read: a file resolved at submit stays that file.
-        let kind = if req.file.is_some() { Some(super::doscalls::HandleTarget::File) } else { self.handle_target(req.handle) };
-        match kind {
-            None => Err(ERROR_INVALID_HANDLE),
-            Some(super::doscalls::HandleTarget::Console(_)) => Err(ERROR_NOT_SUPPORTED),
-            Some(super::doscalls::HandleTarget::Pipe) => {
+        let kind = req.kind;
+        match (kind, &req.stream) {
+            (Some(super::doscalls::HandleTarget::Console(_)), None) => Err(ERROR_NOT_SUPPORTED),
+            (_, Some(Stream::Named(end, fh_state))) => {
                 if req.offset != WRPIO_POSITION { return Err(ERROR_SEEK_ON_DEVICE); }
-                if let Some((end, fh_state)) = self.np_end(req.handle) {
-                    if !end.may_write(fh_state & 0x7) { return Err(ERROR_ACCESS_DENIED); }
-                    let conn = end.conn()?;
-                    return conn.write(&req.data, end.spec().message_type(), false, cancelled, &|_| cancelled())
-                        .map(|n| n as u32);
-                }
-                let file = self.shared.handle_mgr.lock_or_recover().host_file(req.handle).ok_or(ERROR_INVALID_HANDLE)?;
+                if !end.may_write(fh_state & 0x7) { return Err(ERROR_ACCESS_DENIED); }
+                let conn = end.conn()?;
+                conn.write(&req.data, end.spec().message_type(), false, cancelled, &|_| cancelled())
+                    .map(|n| n as u32)
+            }
+            (_, Some(Stream::Host(file))) => {
+                if req.offset != WRPIO_POSITION { return Err(ERROR_SEEK_ON_DEVICE); }
                 write_steps(file.as_raw_fd(), &req.data, cancelled)
             }
-            Some(super::doscalls::HandleTarget::File) => {
+            (_, Some(Stream::Socket(_))) | (None, None) | (Some(super::doscalls::HandleTarget::Pipe), None) => {
+                Err(ERROR_INVALID_HANDLE)
+            }
+            (Some(super::doscalls::HandleTarget::File), None) => {
                 let Some((target, host)) = &req.file else { return Err(ERROR_INVALID_HANDLE) };
                 if let Some(file) = target.stream_file() {
                     if req.offset != WRPIO_POSITION { return Err(ERROR_SEEK_ON_DEVICE); }
@@ -402,7 +442,7 @@ impl super::Loader {
 
     /// A receive on a socket; its error is a socket error (`SOCE*`).
     fn io_recv(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, u32> {
-        let fd = self.so_fd(req.handle).ok_or(super::tcpip::SOCE_NOTSOCK as u32)?;
+        let Some(Stream::Socket(fd)) = &req.stream else { return Err(super::tcpip::SOCE_NOTSOCK as u32) };
         let len = req.len.min(super::tcpip::MAX_SOCKET_BUF);
         let mut data = vec![0u8; len];
         loop {
@@ -422,7 +462,7 @@ impl super::Loader {
 
     /// A send on a socket, whole unless the connection fails partway.
     fn io_send(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<u32, u32> {
-        let fd = self.so_fd(req.handle).ok_or(super::tcpip::SOCE_NOTSOCK as u32)?;
+        let Some(Stream::Socket(fd)) = &req.stream else { return Err(super::tcpip::SOCE_NOTSOCK as u32) };
         let mut done = 0;
         while done < req.data.len() {
             if !wait_fd(fd.as_raw_fd(), libc::POLLOUT, cancelled) {
@@ -519,9 +559,13 @@ fn complete(shared: &super::SharedState, job: &Job, result: u32, count: u32) {
         st.in_flight = st.in_flight.saturating_sub(1);
         if q.closed.load(Ordering::Relaxed) { return; }
         st.done.push_back(Completion { tag: job.req.tag, result, count });
-        if q.hev != 0 && !super::shared_sem::is_shared(q.hev) {
-            // ERROR_ALREADY_POSTED is fine; a closed semaphore is the program's.
-            let _ = super::ipc::post_any(shared, q.hev);
+        if let Some(own) = &q.own_event {
+            // ERROR_ALREADY_POSTED is fine; a closed semaphore is the
+            // program's, and a number given to another semaphore since
+            // is not posted (round four).
+            let sems = shared.sem_mgr.lock_or_recover();
+            let same = sems.get_event(q.hev).is_some_and(|now| own.upgrade().is_some_and(|was| Arc::ptr_eq(&was, &now)));
+            if same { let _ = sems.post_event(q.hev); }
         }
     }
     if q.hev != 0 && super::shared_sem::is_shared(q.hev) {
@@ -681,6 +725,56 @@ mod tests {
     /// An anonymous pipe written and read through one queue: the read
     /// completes once the write gave it data, the event semaphore is
     /// posted, the buffer holds the bytes.
+    /// ADR-0193 rule 1 for pipes (round four): a read submitted on a pipe
+    /// keeps that pipe when its handle is closed and the number given to
+    /// another pipe before a worker runs it; the other pipe's data never
+    /// reaches it, its own does.
+    #[test]
+    fn a_pipe_request_keeps_its_pipe_when_the_number_is_reused() {
+        let l = Loader::new_mock();
+        assert_eq!(l.dos_create_pipe(OUT, OUT + 4, 4096), NO_ERROR);
+        let (r1, w1) = (l.guest_read::<u32>(OUT).unwrap(), l.guest_read::<u32>(OUT + 4).unwrap());
+        assert_eq!(l.wrp_io_open_queue(OUT + 12, 8, 0), NO_ERROR);
+        let q = l.guest_read::<u32>(OUT + 12).unwrap();
+        put_request(&l, 0, [WRPIO_READ, r1, BUF, 16, WRPIO_POSITION as u32, 1]);
+        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 16), NO_ERROR);
+        assert_eq!(l.dos_close(r1), NO_ERROR);
+        // Another pipe, its read end most likely given the closed number.
+        assert_eq!(l.dos_create_pipe(OUT + 32, OUT + 36, 4096), NO_ERROR);
+        let w2 = l.guest_read::<u32>(OUT + 36).unwrap();
+        l.guest_write_bytes(BUF + 0x100, b"other").unwrap();
+        assert_eq!(l.dos_write(w2, BUF + 0x100, 5, OUT + 40), NO_ERROR);
+        assert_eq!(l.wrp_io_wait(q, COMPS, 4, OUT + 20, 200), ERROR_TIMEOUT, "the other pipe's data reached it");
+        l.guest_write_bytes(BUF + 0x100, b"own").unwrap();
+        assert_eq!(l.dos_write(w1, BUF + 0x100, 3, OUT + 40), NO_ERROR);
+        assert_eq!(l.wrp_io_wait(q, COMPS, 4, OUT + 20, 5000), NO_ERROR);
+        assert_eq!(completions(&l, l.guest_read::<u32>(OUT + 20).unwrap()), [(1, NO_ERROR, 3)]);
+        assert_eq!(l.guest_read_bytes(BUF, 3).unwrap(), b"own");
+        assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
+    }
+
+    /// The queue's event semaphore closed by the program: completions
+    /// still come, and nothing is posted to a semaphore the number no
+    /// longer names (round four).
+    #[test]
+    fn a_closed_event_semaphore_is_not_posted() {
+        let l = Loader::new_mock();
+        assert_eq!(l.dos_create_pipe(OUT, OUT + 4, 4096), NO_ERROR);
+        let w = l.guest_read::<u32>(OUT + 4).unwrap();
+        assert_eq!(l.dos_create_event_sem(0, OUT + 8, 0, 0), NO_ERROR);
+        let hev = l.guest_read::<u32>(OUT + 8).unwrap();
+        assert_eq!(l.wrp_io_open_queue(OUT + 12, 8, hev), NO_ERROR);
+        let q = l.guest_read::<u32>(OUT + 12).unwrap();
+        assert_eq!(l.dos_close_event_sem(hev), NO_ERROR);
+        l.guest_write_bytes(BUF, b"x").unwrap();
+        put_request(&l, 0, [WRPIO_WRITE, w, BUF, 1, WRPIO_POSITION as u32, 2]);
+        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 16), NO_ERROR);
+        assert_eq!(l.wrp_io_wait(q, COMPS, 4, OUT + 20, 5000), NO_ERROR);
+        assert_eq!(completions(&l, l.guest_read::<u32>(OUT + 20).unwrap()), [(2, NO_ERROR, 1)]);
+        assert_eq!(l.dos_query_event_sem(hev, OUT + 24), ERROR_INVALID_HANDLE);
+        assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
+    }
+
     #[test]
     fn a_pipe_read_completes_after_its_write() {
         let l = Loader::new_mock();

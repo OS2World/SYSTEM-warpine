@@ -44,3 +44,8 @@ OS/2's file, pipe and socket calls block the calling thread; a program that want
 - Left: the event semaphore is checked to be one of the process's or shared when the queue opens, not again; a closed one's number reused later is posted (a nit).
 
 Tests: `closing_a_queue_ends_a_wait_on_it`, `writes_are_bounded_and_a_full_pipe_does_not_hold_a_worker`.
+
+## Addendum (2026-12-12): every request's target resolved when submitted
+
+- **Pipes and sockets as files:** a request on a pipe or a socket takes its object when it is submitted, as a file's request takes its target (round three): a named pipe's end with the handle's state, an anonymous pipe's or a device's host file, a socket's descriptor. The worker never looks the number up again (the request keeps no handle number), so a close and a reuse of the number in between cannot give it another pipe or socket (ADR-0193 rule 1). The object stays open until the request ends, as a file's target does; closing the queue still cancels it.
+- **The event semaphore:** a private one is held weakly when the queue opens and posted only while its number names that same semaphore; a shared one only while its number names an event. The session's slots carry no generation, so a closed shared semaphore remade under its number is posted (recorded in `doc/TODOs.md`).

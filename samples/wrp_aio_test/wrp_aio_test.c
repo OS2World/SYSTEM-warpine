@@ -63,7 +63,7 @@ int main( void )
     SEMRECORD recs[2];
     HIOQ q, q2;
     WRPIOREQ reqs[4];
-    int srv, cli, conn = -1;
+    int srv, cli, conn = -1, spare = -1;
     struct sockaddr_in sa;
     int len = sizeof( sa );
 
@@ -127,13 +127,23 @@ int main( void )
     check( "the receive got the sent bytes", done[5].ulResult == 0 && done[5].cbDone == 8
                                              && memcmp( received, "over tcp", 8 ) == 0 && done[6].cbDone == 8 );
 
+    /* A receive keeps its socket though the program closes it and the
+     * number goes to another socket meanwhile (ADR-0193 rule 1). */
+    request( &reqs[0], WRPIO_RECV, conn, received, sizeof( received ), WRPIO_POSITION, 8 );
+    check( "a receive waits", WrpIoSubmit( q, reqs, 1, &n ) == NO_ERROR && n == 1
+                              && WrpIoWait( q, done, 1, &n, 100 ) == ERROR_TIMEOUT );
+    check( "its socket closed, another made", soclose( conn ) == 0 && ( spare = socket( PF_INET, SOCK_STREAM, 0 ) ) >= 0 );
+    check( "it completes on its own socket", send( cli, "kept", 4, 0 ) == 4 && collect( q, 1 )
+                                             && done[8].ulResult == 0 && done[8].cbDone == 4
+                                             && memcmp( received, "kept", 4 ) == 0 );
+
     /* Closing the queue ends a read still waiting on the empty pipe. */
     request( &reqs[0], WRPIO_READ, rd, piped, sizeof( piped ), WRPIO_POSITION, 7 );
     check( "a read waits", WrpIoSubmit( q, reqs, 1, &n ) == NO_ERROR && n == 1 && WrpIoWait( q, done, 1, &n, 200 ) == ERROR_TIMEOUT );
     check( "WrpIoCloseQueue", WrpIoCloseQueue( q ) == NO_ERROR );
     check( "the closed queue is gone", WrpIoWait( q, done, 1, &n, 0 ) == ERROR_INVALID_HANDLE );
 
-    soclose( conn );
+    soclose( spare );
     soclose( cli );
     soclose( srv );
     DosClose( hf );
