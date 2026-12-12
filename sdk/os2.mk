@@ -131,6 +131,8 @@ OS2_WE_LIBCXX = $(OS2_BUILD)/we/libos2cxx.a
 # (`make -C $(WARPINE_SDK) we-wps we-somir`); link them before
 # $(OS2_WE_LIBC). Their DLL forms (WPSCLS.DLL, SOMIR.DLL) are 32-bit only.
 OS2_WE_LIBWPS = $(OS2_BUILD)/we/libwps.a
+# The checked classes for WE programs (`make -C $(WARPINE_SDK) we-wps-checked`).
+OS2_WE_LIBWPS_CHECKED = $(OS2_BUILD)/we/libwps-checked.a
 OS2_WE_LIBSOMIR = $(OS2_BUILD)/we/libsomir.a
 
 ifndef WARPINE_SDK_BUILDING
@@ -146,6 +148,8 @@ $(OS2_LIBSOMIR) $(OS2_SOM_IR) $(OS2_SOMIR_DLL): $(SOMIDL) $(wildcard $(WARPINE_S
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) somir
 $(OS2_WE_LIBWPS): $(SOMIDL) $(wildcard $(WARPINE_SDK)/wps/* $(WARPINE_SDK)/include/wp*.idl)
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) we-wps
+$(OS2_WE_LIBWPS_CHECKED): $(SOMIDL) $(wildcard $(WARPINE_SDK)/wps/* $(WARPINE_SDK)/include/wp*.idl)
+	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) wps we-wps-checked
 $(OS2_WE_LIBSOMIR): $(SOMIDL) $(wildcard $(WARPINE_SDK)/somir/* $(WARPINE_SDK)/include/*.idl)
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) we-somir
 endif

@@ -51,7 +51,7 @@ $(BUILD)/wps_object_test_checked.exe: $(BUILD)/note.o $(BUILD)/main.o $(BUILD)/n
 # The same program as a WE program with the x86-64 Workplace Shell
 # classes (ADR-0189); WE programs load no 32-bit DLLs, so wpsplain.dll is
 # not built for it.
-we: $(BUILD)/wps_object_test_we.exe
+we: $(BUILD)/wps_object_test_we.exe $(BUILD)/wps_object_test_we_checked.exe
 
 $(BUILD)/we_note.o: note.c note_res.h $(BUILD)/note.ih $(OS2_WE_LIBWPS)
 	$(CC) $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -I$(BUILD) -c $< -o $@
@@ -59,6 +59,9 @@ $(BUILD)/we_main.o: main.c $(BUILD)/note.h $(OS2_WE_LIBWPS)
 	$(CC) $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -I$(BUILD) -c $< -o $@
 $(BUILD)/wps_object_test_we.exe: $(BUILD)/we_note.o $(BUILD)/we_main.o $(BUILD)/note.res $(OS2_WE_CRT0) $(OS2_WE_LIBWPS) $(OS2_WE_LIBC)
 	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $(BUILD)/we_note.o $(BUILD)/we_main.o $(BUILD)/note.res $(OS2_WE_LIBWPS) $(OS2_WE_LIBC) -o $@
+# And over the checked WE classes (round four).
+$(BUILD)/wps_object_test_we_checked.exe: $(BUILD)/we_note.o $(BUILD)/we_main.o $(BUILD)/note.res $(OS2_WE_CRT0) $(OS2_WE_LIBWPS_CHECKED) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $(BUILD)/we_note.o $(BUILD)/we_main.o $(BUILD)/note.res $(OS2_WE_LIBWPS_CHECKED) $(OS2_WE_LIBC) -o $@
 
 clean:
 	rm -rf build

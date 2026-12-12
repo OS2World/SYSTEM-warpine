@@ -207,6 +207,16 @@ $(OS2_WE_LIBWPS): $(WPS_CLASSES:%=$(WE_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(WE_BUILD)
 	rm -f $@
 	$(AR) rcs $@ $^
 
+# The checked libwps for WE programs (round four): the x86-64 classes with
+# -DWRP_WPS_CHECKED, as $(OS2_LIBWPS_CHECKED) is for 32-bit ones.
+we-wps-checked: $(OS2_WE_LIBWPS_CHECKED)
+$(WE_BUILD)/wps-checked/%.o: wps/%.c $(WPS_HEADERS) $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.ih) wps/wpsint.h $(HEADERS)
+	@mkdir -p $(WE_BUILD)/wps-checked
+	$(CC) $(WE_WPS_CFLAGS) -DWRP_WPS_CHECKED -c $< -o $@
+$(OS2_WE_LIBWPS_CHECKED): $(WPS_CLASSES:%=$(WE_BUILD)/wps-checked/%.o) $(WPS_EXTRA:%=$(WE_BUILD)/wps-checked/%.o)
+	rm -f $@
+	$(AR) rcs $@ $^
+
 $(SOMIR_CLASSES:%=$(WE_BUILD)/somir/%.o): $(WE_BUILD)/somir/%.o: somir/%.c $(OS2_BUILD)/somir/%.ih $(SOMIR_HEADERS) somir/irint.h $(HEADERS)
 	@mkdir -p $(WE_BUILD)/somir
 	$(CC) $(WE_SOMIR_CFLAGS) -c $< -o $@
@@ -223,4 +233,4 @@ $(OS2_BUILD):
 clean:
 	rm -rf build
 
-.PHONY: all clean wps checked somir we-wps we-somir
+.PHONY: all clean wps checked somir we-wps we-wps-checked we-somir

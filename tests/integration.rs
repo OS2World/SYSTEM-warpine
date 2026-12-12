@@ -4686,9 +4686,12 @@ fn som_in_we_programs_from_gcc_and_clang() {
         std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\n").unwrap();
         // And the message bus's any values at the pointer's width: a long, a
         // struct with a string and a sequence, errors, a signal.
-        let runs: [(&str, &[&str], &str); 4] = [("som_ir_test_we.exe", &[], "som_ir_test: done 38/38"),
+        // The checked WE classes too (round four): their invariants hold.
+        let runs: [(&str, &[&str], &str); 6] = [("som_ir_test_we.exe", &[], "som_ir_test: done 38/38"),
                                                  ("wps_object_test_we.exe", &["save"], "wps_object_test: done 2/2"),
                                                  ("wps_object_test_we.exe", &["load"], "wps_object_test: done 4/4"),
+                                                 ("wps_object_test_we_checked.exe", &["save"], "wps_object_test: done 2/2"),
+                                                 ("wps_object_test_we_checked.exe", &["load"], "wps_object_test: done 4/4"),
                                                  ("bus_test_we.exe", &[], "bus_test: done 17/17")];
         for (exe, args, done) in runs {
             let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(exe)).args(args)
