@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.37] - 2026-12-12
+
 ### Changed
 
 - **The LaunchPad's icon is a launcher's** (ADR-0192): the LaunchPad object showed Breeze's `application-menu`, three bars that said nothing of it; it now shows Breeze's `org.kde.plasma.quicklaunch`, a small panel of program icons, as the LaunchPad is. The README's desktop screenshot is retaken.
