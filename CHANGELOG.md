@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **An asynchronous child of a program in a window gets its keys** (ADR-0014 addendum 2026-12-13): a child started with `EXEC_ASYNC` / `EXEC_ASYNCRESULT` read the host's standard input, not the window's keys; it now gets them through the key relay while it runs, the relay ending by itself with the child. One child at a time holds them; a detached process gets none.
 - **From the code review of round four:** a view frame registered by `wpRegisterView` without a use item kept its freed object (every view frame naming an object now forgets it when it goes); the LaunchPad's use item could be freed twice by its bar's thread and the thread freeing it; two threads registering one view frame could both subclass it; a menu's shadow was skipped on a partial repaint at display scales; exception records Warpine allocates could be freed by the program (`alloc_kept` now).
 - **A frame made before the Task Bar's work area was known** (ADR-0192): a program whose first frame was placed right after it connected, before the desktop server told it the work area, placed it from the screen's top, under the bar. When the work area arrives, a frame still at its default place moves to the same place in the work area; one the program moved or sized stays.
 - **The switch list:** `WinSwitchToProgram` (and the Window List) restores a minimized frame instead of showing it still minimized, and a thread's end sends its switch-list changes at once rather than with another thread's next call.

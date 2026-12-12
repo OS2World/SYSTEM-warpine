@@ -34,3 +34,11 @@ A `DosExecPgm` child of a program in an SDL window gets none of its keyboard inp
 - Warpine's own (unverified): the record and the variable.
 
 **Implemented** (2026-12-10): `src/loader/key_relay.rs` (the record, the parent's relay thread, `take_key` / `peek_key` gating the parent's own reads, the child's `read_record`); `DosExecPgm`'s `EXEC_SYNC` and CMD.EXE's foreground programs start a relay; `VioManager::key_relay` makes the child's `read_key` and console reads take records. `EXEC_SYNC` CMD.EXE runs as a child process. Asynchronous children keep the host's standard input.
+
+## Addendum (2026-12-13): keys for a child not waited for
+
+- **Asynchronous children too:** a child started with `EXEC_ASYNC` or `EXEC_ASYNCRESULT` whose standard input is the console gets the window's keys through the same relay while it runs (it read the host's input before). `DosExecPgm` returns at once and the relay is left running (`Relay::detach`); it ends by itself when the child closes its standard input or ends, which the relay thread sees by polling its end of the pipe while it waits for keys, and the parent's own reads take the keys again.
+- **One at a time:** a child started while another holds the keys reads the host's input, so no two children split one stream of keys (Warpine's choice, unverified: OS/2 shares a session's keyboard among its readers).
+- **Detached processes** (`EXEC_BACKGROUND`) get none: they have no keyboard.
+- **Left:** the first programs of a CMD.EXE pipeline still read the host's input (`doc/TODOs.md`).
+- **Test:** `kbd_relay_test` types into an `EXEC_ASYNCRESULT` CMD.EXE after the `EXEC_SYNC` one; `key_relay.rs`'s `a_detached_relay_ends_with_its_child`.

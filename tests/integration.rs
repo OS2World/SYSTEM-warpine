@@ -547,15 +547,18 @@ fn gui_vio_dbcs_screen() {
 /// kbd_relay_test (ADR-0014 addendum): a VIO program in a window starts
 /// CMD.EXE with EXEC_SYNC — a child process — which gets the window's keys
 /// while it runs: the typed `echo relayed> C:\RELAY.TXT` writes the file
-/// and `exit` ends it; then the program reads `z` itself and paints the
-/// bottom row green (red on any failure). The picture was looked at.
+/// and `exit` ends it; then the program reads `z` itself. Then the same for
+/// a child started with EXEC_ASYNCRESULT (round four: an asynchronous
+/// child read the host's input), and `y`; the bottom row green (red on any
+/// failure). The picture was looked at.
 #[test]
 fn gui_a_child_gets_its_parents_window_keys() {
     let sample = "samples/kbd_relay_test/kbd_relay_test.exe";
     if !sample_exists(sample) { return; }
     let Some(mut frames) = run_vio_script(sample, Some("fullscreen"), &["screen"], |d| {
         format!("2500 text echo relayed> C:\\RELAY.TXT\n4000 key enter\n5000 text exit\n5600 key enter\n\
-                 8000 text z\n10000 dump {}\n10100 quit\n", d[0].display())
+                 8000 text z\n10500 text echo async> C:\\ASYNC.TXT\n12000 key enter\n13000 text exit\n13600 key enter\n\
+                 16000 text y\n18000 dump {}\n18100 quit\n", d[0].display())
     }) else { return };
     let (w, h, rgb) = frames.remove(0);
     let pel = |x: usize, y: usize| { let i = 3 * (y * w + x); [rgb[i], rgb[i + 1], rgb[i + 2]] };

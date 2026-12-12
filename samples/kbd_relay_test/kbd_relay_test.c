@@ -9,8 +9,13 @@
  *     echo relayed> C:\RELAY.TXT   Enter
  *     exit                          Enter
  * into it, then z, which this program must read itself once the child
- * ended. It then checks C:\RELAY.TXT and paints the bottom row green (all
- * well) or red, for the test to see, and waits for the window to close.
+ * ended. Then the same with EXEC_ASYNCRESULT, a child not waited for by
+ * the call (round four): it gets the window's keys too while it runs,
+ *     echo async> C:\ASYNC.TXT     Enter
+ *     exit                          Enter
+ * and this program, waiting for it with DosWaitChild, reads y after it.
+ * It then checks both files and paints the bottom row green (all well) or
+ * red, for the test to see, and waits for the window to close.
  */
 
 #define INCL_DOS
@@ -38,6 +43,7 @@ int main( void )
     ULONG action, got;
     char text[32];
     KBDKEYINFO key;
+    PID ended;
     BYTE attr;
     int ok = 1;
 
@@ -58,6 +64,22 @@ int main( void )
     say( "kbd_relay_test: the child ended; press z\r\n" );
     memset( &key, 0, sizeof( key ) );
     if( KbdCharIn( &key, IO_WAIT, 0 ) != 0 || key.chChar != 'z' ) ok = 0;
+
+    /* A child not waited for by DosExecPgm gets the keys while it runs. */
+    say( "kbd_relay_test: starting CMD.EXE (EXEC_ASYNCRESULT)\r\n" );
+    rc = DosExecPgm( fail, sizeof( fail ), EXEC_ASYNCRESULT, (PSZ)args, NULL, &res, (PSZ)"CMD.EXE" );
+    if( rc != 0 ) ok = 0;
+    else if( DosWaitChild( DCWA_PROCESS, DCWW_WAIT, &res, &ended, res.codeTerminate ) != 0 ) ok = 0;
+    memset( text, 0, sizeof( text ) );
+    if( DosOpen( (PSZ)"C:\\ASYNC.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                 OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL ) == 0 ) {
+        DosRead( hf, text, sizeof( text ) - 1, &got );
+        DosClose( hf );
+    }
+    if( strncmp( text, "async", 5 ) != 0 ) ok = 0;
+    say( "kbd_relay_test: the second child ended; press y\r\n" );
+    memset( &key, 0, sizeof( key ) );
+    if( KbdCharIn( &key, IO_WAIT, 0 ) != 0 || key.chChar != 'y' ) ok = 0;
 
     say( ok ? "kbd_relay_test: ok\r\n" : "kbd_relay_test: FAIL\r\n" );
     attr = ok ? GREEN_BAR : RED_BAR;

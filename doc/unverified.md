@@ -771,3 +771,4 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Window shadows** (ADR-0195): OS/2 drew none. Their blur (a Gaussian of 6 pels' deviation, reaching 18), offset (2 right, 4 down) and darkness (0x48 of 255) are Warpine's own, as are the windows that cast none (maximized and minimized frames, the desktop, the Task Bar).
 - **Waiting for another thread's Workplace object** (ADR-0191 addendum 2026-12-13): a thread finding a file's or abstract object still being restored by another waits for it in 1 ms steps for at most 2 s, then gives up (no object).
 - **How long an unread click of a program once found stalled holds up other programs' input** (ADR-0160 addendum 2026-12-13): 1 s (`ORDER_HOLD`), then the others' input goes on.
+- **One child at a time gets a window's keys** (ADR-0014 addendum 2026-12-13): a child started while another holds them reads the host's input; OS/2 shares a session's keyboard among its readers.

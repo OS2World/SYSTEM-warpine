@@ -80,17 +80,48 @@ pub struct Relay {
     shared: Arc<SharedState>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Still counted in `kbd_relays`: taken once, by whichever of the drop
+    /// and the thread (the child's end gone) comes first.
+    counted: Arc<AtomicBool>,
+    /// Left running for a child not waited for: it ends with the child.
+    detached: bool,
+}
+
+/// The relay no longer holds the window's keys: the parent's own readers
+/// may take them again (once only).
+fn uncount(shared: &SharedState, counted: &AtomicBool) {
+    if counted.swap(false, Ordering::AcqRel) {
+        shared.kbd_relays.fetch_sub(1, Ordering::Relaxed);
+        shared.kbd_cond.notify_all();
+    }
+}
+
+impl Relay {
+    /// Leave the relay running for an asynchronous child (round four): it
+    /// stops by itself when the child closes its standard input or ends.
+    pub fn detach(mut self) {
+        self.detached = true;
+        self.thread.take();
+    }
 }
 
 impl Drop for Relay {
     fn drop(&mut self) {
+        if self.detached { return; }
         self.stop.store(true, Ordering::Relaxed);
         self.shared.kbd_cond.notify_all();
         if let Some(t) = self.thread.take() { let _ = t.join(); }
-        self.shared.kbd_relays.fetch_sub(1, Ordering::Relaxed);
-        // The parent's own readers may take keys again.
-        self.shared.kbd_cond.notify_all();
+        uncount(&self.shared, &self.counted);
     }
+}
+
+/// Whether the reading end of `pipe` is gone (the child closed it or
+/// ended): a write end polls as an error then.
+fn reader_gone(pipe: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut p = libc::pollfd { fd: pipe.as_raw_fd(), events: 0, revents: 0 };
+    // SAFETY: one valid pollfd for the duration of the call; no wait.
+    unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & (libc::POLLERR | libc::POLLHUP) != 0 }
 }
 
 /// Start moving the window's keys into a new pipe for a child: its read
@@ -111,30 +142,41 @@ pub fn start(shared: &Arc<SharedState>) -> Option<(OwnedFd, Relay)> {
     if unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&write), libc::F_SETFL, libc::O_NONBLOCK) } != 0 { return None; }
     let mut pipe = std::fs::File::from(write);
     let stop = Arc::new(AtomicBool::new(false));
+    let counted = Arc::new(AtomicBool::new(true));
     shared.kbd_relays.fetch_add(1, Ordering::Relaxed);
-    let (thread_shared, thread_stop) = (Arc::clone(shared), Arc::clone(&stop));
+    let (thread_shared, thread_stop, thread_counted) = (Arc::clone(shared), Arc::clone(&stop), Arc::clone(&counted));
     let thread = std::thread::Builder::new().name("kbd-relay".into()).spawn(move || {
         loop {
             let keys: Vec<KbdKeyInfo> = {
                 let mut queue = thread_shared.kbd_queue.lock_or_recover();
-                while queue.is_empty() && !thread_stop.load(Ordering::Relaxed) {
+                while queue.is_empty() && !thread_stop.load(Ordering::Relaxed) && !reader_gone(&pipe) {
                     queue = match thread_shared.kbd_cond.wait_timeout(queue, RELAY_WAIT) {
                         Ok((q, _)) => q,
                         Err(poisoned) => poisoned.into_inner().0,
                     };
                 }
                 if thread_stop.load(Ordering::Relaxed) { return; }
+                // The child gone (an asynchronous one, round four): the
+                // keys stay for the parent, which takes them again.
+                if reader_gone(&pipe) {
+                    drop(queue);
+                    uncount(&thread_shared, &thread_counted);
+                    return;
+                }
                 queue.drain(..).collect()
             };
             for ki in &keys {
                 // The child closed its input (or ended), or the relay is
                 // to stop: stop.
-                if !write_record(&mut pipe, &encode(ki), &thread_stop) { return; }
+                if !write_record(&mut pipe, &encode(ki), &thread_stop) {
+                    uncount(&thread_shared, &thread_counted);
+                    return;
+                }
             }
         }
     });
     match thread {
-        Ok(t) => Some((read, Relay { shared: Arc::clone(shared), stop, thread: Some(t) })),
+        Ok(t) => Some((read, Relay { shared: Arc::clone(shared), stop, thread: Some(t), counted, detached: false })),
         Err(e) => {
             log::warn!("no thread to give a child the window's keys: {e}");
             shared.kbd_relays.fetch_sub(1, Ordering::Relaxed);
@@ -244,6 +286,28 @@ mod tests {
     /// A child that reads no keys does not hold the relay (code review
     /// 2026-12-11): with its pipe full, the relay still ends when asked,
     /// and the child's end still blocks.
+    /// An asynchronous child's relay (round four) is left running and ends
+    /// by itself when the child's end of the pipe goes, even with no key
+    /// typed: the parent's own reads take the window's keys again, and a
+    /// key typed meanwhile is the parent's, not lost.
+    #[test]
+    fn a_detached_relay_ends_with_its_child() {
+        let loader = super::super::Loader::new_mock();
+        let shared = Arc::clone(&loader.shared);
+        let (read, relay) = start(&shared).expect("relay");
+        relay.detach();
+        assert!(relaying(&shared));
+        drop(read); // the child ended
+        let t0 = std::time::Instant::now();
+        while relaying(&shared) && t0.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!relaying(&shared), "the relay ended with its child");
+        let ki = KbdKeyInfo { ch: b'k', scan: 0x25, state: 0 };
+        shared.kbd_queue.lock_or_recover().push_back(ki);
+        assert_eq!(take_key(&shared, &mut shared.kbd_queue.lock_or_recover()).map(|k| k.ch), Some(b'k'), "the parent's");
+    }
+
     #[test]
     fn a_relay_ends_with_its_pipe_full() {
         let loader = super::super::Loader::new_mock();

@@ -129,7 +129,10 @@ impl super::Loader {
         match self.child_stdio(0) {
             ChildStdio::Host(s) => { cmd.stdin(s); }
             ChildStdio::Closed => { cmd.stdin(Stdio::null()); }
-            ChildStdio::Console if give_keys && super::key_relay::wanted(&self.shared) => {
+            // One relay at a time: a child started while another has the
+            // keys reads the host's input, so no two split them (round four).
+            ChildStdio::Console if give_keys && super::key_relay::wanted(&self.shared)
+                && !super::key_relay::relaying(&self.shared) => {
                 if let Some((read, r)) = super::key_relay::start(&self.shared) {
                     cmd.stdin(Stdio::from(read)).env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
                     relay = Some(r);
@@ -294,8 +297,12 @@ impl super::Loader {
                 // parent's VioManager so the output appears in the same SDL
                 // text window as the parent (e.g. 4OS2). Redirected standard
                 // handles go to their file or pipe instead.
-                // Not waited for: it does not take the window's keys.
-                self.set_child_stdio(&mut cmd, false);
+                // The window's keys go to a child not waited for too, while
+                // it runs (round four, ADR-0014 addendum); its relay ends by
+                // itself with the child. A detached one has no keyboard.
+                if let Some(relay) = self.set_child_stdio(&mut cmd, exec_flag != EXEC_BACKGROUND) {
+                    relay.detach();
+                }
                 // A detached process is in no screen group: it never takes
                 // the terminal's signal focus (signals.rs).
                 if exec_flag == EXEC_BACKGROUND { cmd.env(super::signals::DETACHED_ENV, "1"); }
