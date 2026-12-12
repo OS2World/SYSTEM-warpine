@@ -330,9 +330,11 @@ impl super::Loader {
                 // its image with its lower-left corner at (x, y); DP_HALFTONED every other
                 // pel, DP_INVERTED the colours inverted. A system pointer draws nothing.
                 let (hps, x, y, hptr, fs) = (read_stack(4), read_stack(8) as i32, read_stack(12) as i32, read_stack(16), read_stack(20));
+                // Its arguments in their order, the PS first (round four:
+                // a missing PS failed with no error, after the pointer's).
+                let Some(t) = self.ps_target(hps) else { return Some(self.pm_fail(vcpu_id, PMERR_INV_HPS)) };
                 let shape = self.shared.pointers.lock_or_recover().shape(hptr);
                 let Some(shape) = shape else { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_HPTR)) };
-                let Some(t) = self.ps_target(hps) else { return Some(ApiResult::Normal(0)) };
                 if let crate::gui::pointer::PointerShape::Image(img) = shape {
                     let (w, h) = (img.width as i32, img.height as i32);
                     // A system icon with a larger render, drawn plainly: one

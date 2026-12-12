@@ -233,7 +233,10 @@ impl super::Loader {
     /// `WinRealizePalette(hwnd, hps, pcclr)` (PMWIN 941): nothing to
     /// realize on true-colour surfaces: 0 colours changed (`*pcclr` 0 too),
     /// `PAL_ERROR` for an unknown presentation space.
-    pub(super) fn win_realize_palette(&self, tid: u32, hps: u32, pcclr: u32) -> u32 {
+    pub(super) fn win_realize_palette(&self, tid: u32, hwnd: u32, hps: u32, pcclr: u32) -> u32 {
+        // The window first, as the call names it (round four: it was not
+        // checked at all).
+        if !self.pm_check_hwnd(tid, hwnd, false) { return PAL_ERROR; }
         if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
             return self.pm_fail_value(tid, PMERR_INV_HPS, PAL_ERROR);
         }
@@ -294,8 +297,9 @@ mod tests {
         assert_eq!(l.shared.pm_errors.take(0) & 0xFFFF, PMERR_INV_HPAL);
         assert_eq!(gpi(&l, 578, &[hps, hpal]), PAL_ERROR, "a deleted palette");
         assert_eq!(gpi(&l, 579, &[0xDEAD]), PAL_ERROR);
-        assert_eq!(l.win_realize_palette(0, hps, OUT), 0);
-        assert_eq!(l.win_realize_palette(0, 0xDEAD, OUT), PAL_ERROR);
+        assert_eq!(l.win_realize_palette(0, crate::loader::constants::HWND_DESKTOP, hps, OUT), 0);
+        assert_eq!(l.win_realize_palette(0, crate::loader::constants::HWND_DESKTOP, 0xDEAD, OUT), PAL_ERROR);
+        assert_eq!(l.win_realize_palette(0, 0xDEAD_0001, hps, OUT), PAL_ERROR, "a window that is gone");
     }
 
     #[test]

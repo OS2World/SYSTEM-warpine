@@ -691,8 +691,9 @@ impl Loader {
     /// WinExcludeUpdateRegion(HPS hps, HWND hwnd) → LONG: take the window's
     /// update region out of the PS's clip region (creating one).
     pub(super) fn win_exclude_update_region(&self, tid: u32, hps: u32, hwnd: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(RGN_ERROR); }
+        // Its arguments in their order (round four).
         if !self.check_hps(tid, hps) { return ApiResult::Normal(RGN_ERROR); }
+        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(RGN_ERROR); }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let update = wm.update_region(hwnd);
         // Destroyed by another thread since it was checked: no panic

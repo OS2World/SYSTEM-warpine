@@ -471,7 +471,7 @@ impl super::Loader {
                     return ApiResult::Callback { wnd_proc: pfn_wp, hwnd, msg, mp1: wide1, mp2: wide2 };
                 }
                 let (Some(mp1), Some(mp2)) = (self.builtin_mparam(wide1), self.builtin_mparam(wide2)) else {
-                    return ApiResult::Normal(0);
+                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
                 };
                 // pfn_wp == 0: route to built-in control handler (WC_BUTTON, WC_STATIC, …)
                 // A queued WM_PAINT for a control (creation, focus change) is
@@ -493,7 +493,7 @@ impl super::Loader {
                 // pointer above 4 GB is lowered for it.
                 let builtin = hwnd != 0 && self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_some_and(|w| w.pfn_wp == 0);
                 let (mp1, mp2) = if builtin {
-                    let (Some(a), Some(b)) = (self.builtin_mparam(mp1), self.builtin_mparam(mp2)) else { return ApiResult::Normal(0) };
+                    let (Some(a), Some(b)) = (self.builtin_mparam(mp1), self.builtin_mparam(mp2)) else { return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE) };
                     (u64::from(a), u64::from(b))
                 } else { (mp1, mp2) };
                 let wm = self.shared.window_mgr.lock_or_recover();
@@ -521,7 +521,7 @@ impl super::Loader {
                 // no message parameter past 32 bits (ADR-0188 addendum 2).
                 if super::we_exec::is_wide(super::we_exec::mparam(2, read_stack(12)))
                     || super::we_exec::is_wide(super::we_exec::mparam(3, read_stack(16))) {
-                    return ApiResult::Normal(0);
+                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
                 }
                 self.win_broadcast_msg(vcpu_id, read_stack(4), read_stack(8), read_stack(12),
                                        read_stack(16), read_stack(20))
@@ -574,7 +574,7 @@ impl super::Loader {
                 // (ADR-0188 addendum 2).
                 let (Some(mp1), Some(mp2)) = (self.builtin_mparam(super::we_exec::mparam(2, read_stack(12))),
                                               self.builtin_mparam(super::we_exec::mparam(3, read_stack(16)))) else {
-                    return ApiResult::Normal(0);
+                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
                 };
                 self.def_window_proc(vcpu_id, read_stack(4), read_stack(8), mp1, mp2)
             }
@@ -1014,7 +1014,7 @@ impl super::Loader {
                 // WinDefDlgProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
                 let (Some(mp1), Some(mp2)) = (self.builtin_mparam(super::we_exec::mparam(2, read_stack(12))),
                                               self.builtin_mparam(super::we_exec::mparam(3, read_stack(16)))) else {
-                    return ApiResult::Normal(0);
+                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
                 };
                 self.def_dlg_proc(read_stack(4), read_stack(8), mp1, mp2)
             }
@@ -1353,7 +1353,7 @@ impl super::Loader {
                     return ApiResult::Callback { wnd_proc: pfn_wp, hwnd: child_hwnd, msg, mp1, mp2 };
                 }
                 let (Some(mp1), Some(mp2)) = (self.builtin_mparam(mp1), self.builtin_mparam(mp2)) else {
-                    return ApiResult::Normal(0);
+                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
                 };
                 self.dispatch_builtin_control(child_hwnd, msg, mp1, mp2)
             }
@@ -1778,7 +1778,7 @@ impl super::Loader {
             }
             941 => {
                 // WinRealizePalette(HWND hwnd, HPS hps, PULONG pcclr) -> LONG (pm_palette.rs)
-                ApiResult::Normal(self.win_realize_palette(vcpu_id, read_stack(8), read_stack(12)))
+                ApiResult::Normal(self.win_realize_palette(vcpu_id, read_stack(4), read_stack(8), read_stack(12)))
             }
             784 => {
                 // WinLockWindowUpdate(HWND hwndDesktop, HWND hwndLockUpdate) -> BOOL (pm_paint.rs)
@@ -4273,32 +4273,84 @@ mod tests {
             ("WinQuerySysValue", "the desktop, unchecked"), ("WinSetCapture", "the desktop, unchecked"),
             ("WinSetFocus", "the desktop, unchecked"),
         ];
-        let first_handle = |name: &str| -> Option<usize> {
+        // Calls that check another argument before the handle, recording
+        // that argument's error, with the reason.
+        const OTHER_FIRST: &[(&str, &str)] = &[
+            ("WinCreatePointer", "its HWND is the desktop, unchecked; the bitmap (0 here) fails"),
+            ("WinCreatePointerIndirect", "its HWND is the desktop, unchecked; the POINTERINFO's bitmap (0 here) fails"),
+            ("WinGetMsg", "the calling thread has no message queue (PMERR_NO_MSG_QUEUE), whatever the filter"),
+            ("WinPeekMsg", "the calling thread has no message queue (PMERR_NO_MSG_QUEUE), whatever the filter"),
+            ("WinTrackRect", "tracking needs the calling thread's message queue, which it has not"),
+            ("WinMessageBox2", "its MB2INFO (zeroed here) is checked before the parent and owner"),
+        ];
+        use crate::loader::{PMERR_INVALID_HWND, PMERR_INVALID_HMQ, PMERR_INVALID_HPTR, PMERR_INVALID_HACCEL, PMERR_INV_HPS, PMERR_INVALID_HENUM};
+        // Each handle type's own error (round four: any PMERR_* passed).
+        let expected = |t: &str| match t {
+            "HWND" => PMERR_INVALID_HWND, "HMQ" => PMERR_INVALID_HMQ, "HPOINTER" => PMERR_INVALID_HPTR,
+            "HACCEL" => PMERR_INVALID_HACCEL, "HPS" => PMERR_INV_HPS, _ => PMERR_INVALID_HENUM,
+        };
+        // The prototype's parameter types, from the headers.
+        let params = |name: &str| -> Option<Vec<String>> {
             let h = HEADERS.iter().find(|h| h.contains(&format!("APIENTRY {name}(")))?;
             let at = h.find(&format!("APIENTRY {name}("))? + "APIENTRY ".len() + name.len() + 1;
             let list = &h[at..at + h[at..].find(')')?];
-            list.split(',').position(|p| p.split_whitespace().next().is_some_and(|t| HANDLES.contains(&t)))
+            Some(list.split(',').map(|p| p.split_whitespace().next().unwrap_or("").to_string()).collect())
         };
+        // Other pointers get writable scratch, so a NULL check cannot
+        // answer before the handle's.
+        const SCRATCH: u32 = 0x0030_0000;
         let mut silent = Vec::new();
+        let mut wrong = Vec::new();
         let mut judged = 0;
         for &(name, ordinal) in super::super::descriptors::pm_dispatched("PMWIN").expect("the PMWIN table") {
             if EXEMPT.iter().any(|&(n, _)| n == name) { continue; }
-            let Some(i) = first_handle(name) else { continue };
+            let Some(types) = params(name) else { continue };
+            let Some(i) = types.iter().position(|t| HANDLES.contains(&t.as_str())) else { continue };
             let loader = Loader::new_mock();
             let mut args = [0u32; 10];
+            for (k, t) in types.iter().enumerate().take(10) {
+                if k != i && t.starts_with('P') && !HANDLES.contains(&t.as_str()) {
+                    args[k] = SCRATCH + k as u32 * 0x1000;
+                    loader.guest_write_bytes(args[k], &[0u8; 0x1000]).unwrap();
+                }
+            }
             args[i] = BAD;
             loader.shared.pm_errors.take(0);
             match call_pmwin_raw(&loader, ordinal, &args) {
-                ApiResult::Normal(v) => {
+                ApiResult::Normal(_) => {
                     judged += 1;
-                    let _ = v;
-                    if loader.shared.pm_errors.take(0) == 0 { silent.push(name); }
+                    let got = loader.shared.pm_errors.take(0);
+                    let want = expected(&types[i]);
+                    if got == 0 { silent.push(name); }
+                    else if got & 0xFFFF != want && !OTHER_FIRST.iter().any(|&(n, _)| n == name) {
+                        wrong.push(format!("{name} ({}): {got:#x}, not {want:#x}", types[i]));
+                    }
                 }
                 _ => continue,
             }
         }
         assert!(judged > 100, "too few PMWIN calls judged: {judged}");
         assert!(silent.is_empty(), "PMWIN calls that fail on a missing handle without an error ({}): {silent:?}", silent.len());
+        assert!(wrong.is_empty(), "PMWIN calls recording another error than their handle's ({}):\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// A WE program's message parameter past 32 bits that is no pointer
+    /// fails the calls that cannot carry it with an error recorded (round
+    /// four: they returned 0 with none).
+    #[test]
+    fn a_wide_parameter_no_call_can_carry_records_an_error() {
+        use crate::loader::PMERR_PARAMETER_OUT_OF_RANGE;
+        use super::super::constants::WM_USER;
+        let loader = Loader::new_mock();
+        let (_, client, _, _) = window_with_entry(&loader);
+        const WIDE: u64 = 0x5_0000_0005; // past 32 bits, outside the high window
+        for (ordinal, name) in [(911, "WinDefWindowProc"), (910, "WinDefDlgProc"), (901, "WinBroadcastMsg")] {
+            loader.shared.pm_errors.take(0);
+            super::super::we_exec::pass_whole_mparam(2, WIDE);
+            let r = call_pmwin_raw(&loader, ordinal, &[client, WM_USER, WIDE as u32, 0, 0]);
+            assert!(matches!(r, ApiResult::Normal(0)), "{name}: {r:?}");
+            assert_eq!(loader.shared.pm_errors.take(0) & 0xFFFF, PMERR_PARAMETER_OUT_OF_RANGE, "{name}");
+        }
     }
 
     const ORD_WIN_SET_WINDOW_POS: u32 = 875;

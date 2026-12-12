@@ -115,7 +115,7 @@ impl Loader {
         if !hooks_done && target != 0 {
             let steps = self.send_hook_steps(tid, target, [hwnd, msg, mp1 as u32, mp2 as u32], inter_thread);
             if !steps.is_empty() {
-                if wide { return ApiResult::Normal(0); }
+                if wide { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
                 return self.start_chain(CallChain::new(tid, steps, true, ChainThen::SendAgain));
             }
         }
@@ -124,7 +124,7 @@ impl Loader {
             // (LM_INSERTITEM, LM_QUERYITEMCOUNT, ...).
             let (Some(mp1), Some(mp2)) = (self.builtin_mparam(mp1), self.builtin_mparam(mp2)) else {
                 tracing::warn!("WinSendMsg: message {msg:#x} to a built-in window with a parameter past 32 bits that is no pointer");
-                return ApiResult::Normal(0);
+                return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
             };
             return self.dispatch_builtin_control(hwnd, msg, mp1, mp2);
         }
@@ -132,7 +132,7 @@ impl Loader {
             // Call chains carry 32-bit parameters.
             if wide {
                 tracing::warn!("WinSendMsg: message {msg:#x} to another thread's window with a parameter past 32 bits");
-                return ApiResult::Normal(0);
+                return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
             }
             let (mp1, mp2) = (mp1 as u32, mp2 as u32);
             let mut chain = CallChain::new(tid, vec![CallStep::send(pfn_wp, hwnd, msg, mp1, mp2)],

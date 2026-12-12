@@ -388,6 +388,18 @@ pub(crate) fn note_qmsg_mparams(wide: [u64; 2]) {
     WIDE_MPARAMS.with(|c| c.set(WideMparams { qmsg: Some(wide), ..c.get() }));
 }
 
+/// Tests: argument `k` of the next PM call given whole as `v`, as a WE
+/// program's call boundary does.
+#[cfg(test)]
+pub(crate) fn pass_whole_mparam(k: usize, v: u64) {
+    WIDE_MPARAMS.with(|c| {
+        let mut w = c.get();
+        w.args[k] = v;
+        w.set |= 1 << k;
+        c.set(w);
+    });
+}
+
 /// Whether a message parameter is past 32 bits.
 pub(crate) fn is_wide(v: u64) -> bool {
     v > u64::from(u32::MAX)
