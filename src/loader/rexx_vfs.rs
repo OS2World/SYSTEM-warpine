@@ -247,8 +247,8 @@ impl VfsFiles<'_> {
             IniRequest::Set { target, .. } | IniRequest::Query { target, .. } | IniRequest::DeleteKey { target, .. }
             | IniRequest::DeleteApp { target, .. } | IniRequest::Keys { target, .. } | IniRequest::Apps { target } => target.clone(),
         };
-        let mut table = self.shared.profiles.lock_or_recover();
         let (hini, opened) = {
+            let mut table = self.shared.profiles.lock_or_recover();
             let dm = self.shared.drive_mgr.lock_or_recover();
             match &target {
                 IniTarget::User => (HINI_USERPROFILE, false),
@@ -260,9 +260,11 @@ impl VfsFiles<'_> {
         let names = |list: Vec<u8>| -> Vec<Vec<u8>> {
             list.split(|&b| b == 0).filter(|n| !n.is_empty()).map(<[u8]>::to_vec).collect()
         };
-        // A write's cross-process lock is taken with the drive manager's
-        // lock released (ADR-0193 rule 5).
+        // A write's cross-process lock is taken with no lock of this process
+        // held (ADR-0193 rule 5), then the table locked again.
         let writes = matches!(req, IniRequest::Set { .. } | IniRequest::DeleteKey { .. } | IniRequest::DeleteApp { .. });
+        let held = if writes { super::pmshapi::take_write_lock(&self.shared.profiles, &self.shared.drive_mgr, hini) } else { None };
+        let mut table = self.shared.profiles.lock_or_recover();
         let run = |table: &super::pmshapi::ProfileTable| {
             let dm = self.shared.drive_mgr.lock_or_recover();
             match req {
@@ -276,7 +278,7 @@ impl VfsFiles<'_> {
             IniRequest::Apps { .. } => table.query_names(&dm, hini, None).ok().map(|l| IniAnswer::Names(names(l))),
             }
         };
-        let answer = if writes { table.holding_write_lock(&self.shared.drive_mgr, hini, || run(&table)) } else { run(&table) };
+        let answer = table.holding(held, || run(&table));
         if opened { let _ = table.close_profile(hini); }
         answer
     }

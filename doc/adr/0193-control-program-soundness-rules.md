@@ -64,3 +64,10 @@ Each rule gets a test or a checked build that fails when code breaks it:
 
 Bounded cross-process waits (rule 5): the session's shared semaphore segment lock is waited for without any `SharedState` lock held, and at most 10 s; a call that runs out returns `ERROR_TIMEOUT` when it was given a timeout, else `ERROR_SEM_BUSY` (unverified: Warpine's own choice of bound and codes; the CP Reference knows no such lock).
 
+## Addendum 2026-12-12: the last two waits under a process's lock
+
+Rule 5's two waits left by round three:
+- **A mixed muxwait list** (shared and private semaphores): `SemaphoreManager::mixed_mux` takes the list's members out of the manager (the list, its local events and mutexes, the session's semaphores) and `MixedMux::try_take` looks at them under the session's lock, waited for at most `SEGMENT_LOCK_BOUND` (`ERROR_SEM_BUSY`), with no `sem_mgr` held. A list changed since it was taken counts as not ready; the wait loop takes it again.
+- **A profile writer**: `pmshapi::take_write_lock` names the file under the profile table's lock, lets it go, and waits for the cross-process lock with no lock of the process held; `ProfileTable::holding` then adopts it for the call, and the writes inside nest in it as before.
+
+Tests: `a_mixed_muxwait_list_waits_for_the_session_without_the_manager` (`shared_sem.rs`), and the profile test's waiter leaving the table free (`pmshapi.rs`).

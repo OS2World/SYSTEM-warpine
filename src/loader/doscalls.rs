@@ -2281,7 +2281,15 @@ impl super::Loader {
             let shared_seen = self.shared.shared_sems.get()
                 .filter(|_| mux.lock_or_recover().records.iter().any(|r| super::shared_sem::is_shared(r.hsem)))
                 .map(|s| (s.clone(), s.generation()));
-            let ready = self.shared.sem_mgr.lock_or_recover().try_mux(hmux, vcpu_id);
+            // A list with shared semaphores is taken out of the manager
+            // first: the session's lock is waited for without `sem_mgr`
+            // (ADR-0193 rule 5).
+            let mixed = self.shared.sem_mgr.lock_or_recover().mixed_mux(hmux);
+            let ready = match mixed {
+                Ok(Some(list)) => list.try_take(vcpu_id),
+                Ok(None) => self.shared.sem_mgr.lock_or_recover().try_mux(hmux, vcpu_id),
+                Err(e) => Err(e),
+            };
             match ready {
                 Err(e) => return e,
                 Ok(Some((user, died))) => {

@@ -656,8 +656,8 @@ impl SemaphoreManager {
         let mux = mux.lock_or_recover();
         let Some(last) = mux.records.last() else { return Err(ERROR_EMPTY_MUXWAIT) };
         if mux.records.iter().any(|r| shared_sem::is_shared(r.hsem)) {
-            let shared = self.shared.as_ref().ok_or(ERROR_INVALID_HANDLE)?;
-            return shared.with_many(|m| self.try_mixed_mux(&mux, m, vcpu));
+            drop(mux);
+            return self.mixed_mux(hmux)?.ok_or(ERROR_INVALID_HANDLE)?.try_take(vcpu);
         }
         if mux.kind == Some(SemKind::Mutex) {
             let arcs = mux.records.iter()
@@ -691,63 +691,99 @@ impl SemaphoreManager {
 }
 
 impl SemaphoreManager {
-    /// `try_mux` for a list holding shared semaphores: all looked at (and
-    /// taken) under the session's lock.
-    fn try_mixed_mux(&self, mux: &MuxWaitSemaphore, m: &mut shared_sem::Many, vcpu: u32)
-        -> Result<Option<(u32, bool)>, u32>
-    {
-        let tid = super::threads::tid_of_vcpu(vcpu);
-        let last = mux.records.last().ok_or(ERROR_EMPTY_MUXWAIT)?;
-        // Local members are locked for the whole look, like `try_mux`.
-        enum Member<'g> {
-            LocalEvent(std::sync::MutexGuard<'g, EventSemaphore>),
-            LocalMutex(std::sync::MutexGuard<'g, MutexSemaphore>),
-            Shared(u32),
-        }
-        let events: Vec<Option<EventArc>> = mux.records.iter().map(|r| self.get_event(r.hsem)).collect();
-        let mutexes: Vec<Option<MutexArc>> = mux.records.iter().map(|r| self.get_mutex(r.hsem)).collect();
-        let want = mux.kind.ok_or(ERROR_EMPTY_MUXWAIT)?;
-        let mut members = Vec::with_capacity(mux.records.len());
-        for (i, r) in mux.records.iter().enumerate() {
-            members.push(if shared_sem::is_shared(r.hsem) {
-                if m.kind_of(r.hsem) != Some(want) { return Err(ERROR_INVALID_HANDLE); }
-                Member::Shared(r.hsem)
-            } else if want == SemKind::Event {
-                Member::LocalEvent(events[i].as_ref().ok_or(ERROR_INVALID_HANDLE)?.0.lock_or_recover())
-            } else {
-                Member::LocalMutex(mutexes[i].as_ref().ok_or(ERROR_INVALID_HANDLE)?.0.lock_or_recover())
-            });
-        }
-        let ready = |mem: &Member, m: &shared_sem::Many| match mem {
-            Member::LocalEvent(g) => g.posted(),
-            Member::LocalMutex(g) => g.available_to(vcpu),
-            Member::Shared(h) => if want == SemKind::Event { m.event_posted(*h) == Some(true) }
-                                 else { m.mutex_available(*h, tid) == Some(true) },
-        };
-        let full = |mem: &Member, m: &shared_sem::Many| match mem {
-            Member::LocalEvent(_) => false,
-            Member::LocalMutex(g) => g.requests_full(vcpu),
-            Member::Shared(h) => want == SemKind::Mutex && m.mutex_requests_full(*h, tid),
-        };
-        let take = |mem: &mut Member, m: &mut shared_sem::Many| -> Result<bool, u32> {
-            match mem {
-                Member::LocalEvent(g) => { g.consume(); Ok(false) }
-                Member::LocalMutex(g) => g.acquire(vcpu),
-                Member::Shared(h) => if want == SemKind::Event { m.event_consume(*h); Ok(false) }
-                                     else { m.mutex_acquire(*h, tid) },
-            }
-        };
-        if mux.wait_all {
-            if !members.iter().all(|mem| ready(mem, m)) { return Ok(None); }
-            // All or none: a full mutex refuses before any member is taken.
-            if members.iter().any(|mem| full(mem, m)) { return Err(ERROR_TOO_MANY_SEM_REQUESTS); }
-            let died = members.iter_mut().try_fold(false, |d, mem| Ok::<_, u32>(take(mem, m)? | d))?;
-            return Ok(Some((last.user, died)));
-        }
-        let Some(i) = members.iter().position(|mem| ready(mem, m)) else { return Ok(None) };
-        let died = take(&mut members[i], m)?;
-        Ok(Some((mux.records[i].user, died)))
+    /// A list holding shared semaphores, taken out of the manager with its
+    /// local members (`None`: a list of this process's semaphores only), so
+    /// that the session's lock is waited for without the manager's
+    /// (ADR-0193 rule 5).
+    pub fn mixed_mux(&self, hmux: u32) -> Result<Option<MixedMux>, u32> {
+        let arc = self.get_mux(hmux).ok_or(ERROR_INVALID_HANDLE)?;
+        let mux = arc.lock_or_recover();
+        if !mux.records.iter().any(|r| shared_sem::is_shared(r.hsem)) { return Ok(None); }
+        let shared = self.shared.clone().ok_or(ERROR_INVALID_HANDLE)?;
+        let handles = mux.records.iter().map(|r| r.hsem).collect();
+        let events = mux.records.iter().map(|r| self.get_event(r.hsem)).collect();
+        let mutexes = mux.records.iter().map(|r| self.get_mutex(r.hsem)).collect();
+        drop(mux);
+        Ok(Some(MixedMux { mux: arc, handles, events, mutexes, shared }))
     }
+}
+
+/// A muxwait list with shared semaphores, its members as they were when it
+/// was taken out of the manager (`SemaphoreManager::mixed_mux`).
+pub struct MixedMux {
+    mux: MuxArc,
+    handles: Vec<u32>,
+    events: Vec<Option<EventArc>>,
+    mutexes: Vec<Option<MutexArc>>,
+    shared: Arc<SharedSems>,
+}
+
+impl MixedMux {
+    /// `try_mux` for the list: all its members looked at (and taken) under
+    /// the session's lock, waited for at most `SEGMENT_LOCK_BOUND`
+    /// (`ERROR_SEM_BUSY`); `Ok(None)`, as not ready, when the list changed
+    /// since it was taken (the wait loop takes it again).
+    pub fn try_take(&self, vcpu: u32) -> Result<Option<(u32, bool)>, u32> {
+        let mux = self.mux.lock_or_recover();
+        if !mux.records.iter().map(|r| r.hsem).eq(self.handles.iter().copied()) { return Ok(None); }
+        self.shared.with_many_bounded(|m| try_mixed_mux(&mux, &self.events, &self.mutexes, m, vcpu))?
+    }
+}
+
+/// A mixed list's look: its local members `events` / `mutexes` (by
+/// record), the shared ones through `m`, under the session's lock.
+fn try_mixed_mux(mux: &MuxWaitSemaphore, events: &[Option<EventArc>], mutexes: &[Option<MutexArc>],
+                 m: &mut shared_sem::Many, vcpu: u32) -> Result<Option<(u32, bool)>, u32>
+{
+    let tid = super::threads::tid_of_vcpu(vcpu);
+    let last = mux.records.last().ok_or(ERROR_EMPTY_MUXWAIT)?;
+    // Local members are locked for the whole look, like `try_mux`.
+    enum Member<'g> {
+        LocalEvent(std::sync::MutexGuard<'g, EventSemaphore>),
+        LocalMutex(std::sync::MutexGuard<'g, MutexSemaphore>),
+        Shared(u32),
+    }
+    let want = mux.kind.ok_or(ERROR_EMPTY_MUXWAIT)?;
+    let mut members = Vec::with_capacity(mux.records.len());
+    for (i, r) in mux.records.iter().enumerate() {
+        members.push(if shared_sem::is_shared(r.hsem) {
+            if m.kind_of(r.hsem) != Some(want) { return Err(ERROR_INVALID_HANDLE); }
+            Member::Shared(r.hsem)
+        } else if want == SemKind::Event {
+            Member::LocalEvent(events[i].as_ref().ok_or(ERROR_INVALID_HANDLE)?.0.lock_or_recover())
+        } else {
+            Member::LocalMutex(mutexes[i].as_ref().ok_or(ERROR_INVALID_HANDLE)?.0.lock_or_recover())
+        });
+    }
+    let ready = |mem: &Member, m: &shared_sem::Many| match mem {
+        Member::LocalEvent(g) => g.posted(),
+        Member::LocalMutex(g) => g.available_to(vcpu),
+        Member::Shared(h) => if want == SemKind::Event { m.event_posted(*h) == Some(true) }
+                             else { m.mutex_available(*h, tid) == Some(true) },
+    };
+    let full = |mem: &Member, m: &shared_sem::Many| match mem {
+        Member::LocalEvent(_) => false,
+        Member::LocalMutex(g) => g.requests_full(vcpu),
+        Member::Shared(h) => want == SemKind::Mutex && m.mutex_requests_full(*h, tid),
+    };
+    let take = |mem: &mut Member, m: &mut shared_sem::Many| -> Result<bool, u32> {
+        match mem {
+            Member::LocalEvent(g) => { g.consume(); Ok(false) }
+            Member::LocalMutex(g) => g.acquire(vcpu),
+            Member::Shared(h) => if want == SemKind::Event { m.event_consume(*h); Ok(false) }
+                                 else { m.mutex_acquire(*h, tid) },
+        }
+    };
+    if mux.wait_all {
+        if !members.iter().all(|mem| ready(mem, m)) { return Ok(None); }
+        // All or none: a full mutex refuses before any member is taken.
+        if members.iter().any(|mem| full(mem, m)) { return Err(ERROR_TOO_MANY_SEM_REQUESTS); }
+        let died = members.iter_mut().try_fold(false, |d, mem| Ok::<_, u32>(take(mem, m)? | d))?;
+        return Ok(Some((last.user, died)));
+    }
+    let Some(i) = members.iter().position(|mem| ready(mem, m)) else { return Ok(None) };
+    let died = take(&mut members[i], m)?;
+    Ok(Some((mux.records[i].user, died)))
 }
 
 /// The kind of the semaphores of `records` once they join a list of

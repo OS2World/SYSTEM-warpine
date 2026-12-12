@@ -37,6 +37,26 @@ struct OpenProfile {
     refs: u32,
 }
 
+/// The cross-process lock of a profile, taken for a writer before it
+/// locks the profile table (`take_write_lock`, `ProfileTable::holding`).
+pub struct HeldWrite {
+    key: String,
+    lock: profile::ProfileLock,
+}
+
+/// The cross-process lock of the profile `hini` is written to, taken with
+/// no lock of this process held while it waits (ADR-0193 rule 5): the
+/// profile table only to name the file, the drive manager only to open its
+/// lock. `None` when `hini` names no profile written to or no lock folder
+/// exists yet (nothing written: a first write locks in `write`).
+pub fn take_write_lock(profiles: &super::mutex_ext::Ordered<ProfileTable>,
+                       drive_mgr: &super::mutex_ext::Ordered<DriveManager>, hini: u32) -> Option<HeldWrite> {
+    let path = profiles.lock_or_recover().write_path(hini).ok()?;
+    if !profile::lock_folder_exists(&drive_mgr.lock_or_recover()) { return None; }
+    let lock = profile::lock_outside(drive_mgr, &path)?;
+    Some(HeldWrite { key: path.to_ascii_uppercase(), lock })
+}
+
 /// Profiles opened by the process (`SharedState::profiles`). Its lock is
 /// taken before `drive_mgr`.
 pub struct ProfileTable {
@@ -227,30 +247,13 @@ impl ProfileTable {
         r
     }
 
-    /// Run `f` holding the cross-process lock of the profile `hini` is
-    /// written to, taken with the drive manager's lock released (ADR-0193
-    /// rule 5): writes inside `f` (`write`, `with_lock`) nest in it and
-    /// do not wait under the drive manager's lock. The caller holds the
-    /// profile table's own lock, as for every profile call; another
-    /// process's writer still makes this process's profile calls wait.
-    pub fn holding_write_lock<T>(&self, drive_mgr: &super::mutex_ext::Ordered<DriveManager>, hini: u32, f: impl FnOnce() -> T) -> T {
-        let Ok(path) = self.write_path(hini) else { return f() };
-        let key = path.to_ascii_uppercase();
-        let nested = {
-            let mut held = self.held.borrow_mut();
-            match held.iter_mut().find(|(p, _, _)| *p == key) {
-                Some(h) => { h.2 += 1; true }
-                None => false,
-            }
-        };
-        if !nested {
-            // No lock folder yet (nothing written): `f` may not write at all,
-            // so nothing is made here; a first write makes it and locks in
-            // `write`, as before.
-            if !profile::lock_folder_exists(&drive_mgr.lock_or_recover()) { return f(); }
-            let lock = profile::lock_outside(drive_mgr, &path);
-            self.held.borrow_mut().push((key.clone(), lock, 1));
-        }
+    /// Run `f` holding `held`, the cross-process lock `take_write_lock`
+    /// took before this table was locked: writes inside `f` (`write`,
+    /// `with_lock`) nest in it. With `None` (no lock folder yet, nothing
+    /// written) `f` runs as it is, a first write locking in `write`.
+    pub fn holding<T>(&self, held: Option<HeldWrite>, f: impl FnOnce() -> T) -> T {
+        let Some(HeldWrite { key, lock }) = held else { return f() };
+        self.held.borrow_mut().push((key.clone(), Some(lock), 1));
         let r = f();
         let released = {
             let mut held = self.held.borrow_mut();
@@ -637,8 +640,11 @@ impl super::Loader {
     fn prf_write(&self, hini: u32, app: &[u8], key: Option<&[u8]>, data: Option<&[u8]>)
         -> PrfResult<u32>
     {
+        // The other processes' writers are waited for before this
+        // process's table is locked (ADR-0193 rule 5).
+        let held = take_write_lock(&self.shared.profiles, &self.shared.drive_mgr, hini);
         let table = self.profile_table();
-        table.holding_write_lock(&self.shared.drive_mgr, hini, || {
+        table.holding(held, || {
             let dm = self.shared.drive_mgr.lock_or_recover();
             table.write(&dm, hini, app, key, data).map(|()| 1)
         })
@@ -696,14 +702,16 @@ mod tests {
         let held = crate::loader::profile::lock_outside(&a.shared.drive_mgr, &user).expect("a holds it");
         std::thread::scope(|s| {
             let waiter = s.spawn(|| {
+                let held = take_write_lock(&b.shared.profiles, &b.shared.drive_mgr, HINI_USERPROFILE);
                 let profiles = b.shared.profiles.lock_or_recover();
-                profiles.holding_write_lock(&b.shared.drive_mgr, HINI_USERPROFILE, || {
+                profiles.holding(held, || {
                     let dm = b.shared.drive_mgr.lock_or_recover();
                     profiles.write(&dm, HINI_USERPROFILE, b"App", Some(b"Other"), Some(b"w")).is_ok()
                 })
             });
             std::thread::sleep(std::time::Duration::from_millis(200));
             assert!(b.shared.drive_mgr.try_lock().is_some(), "b's drives are free while it waits");
+            assert!(b.shared.profiles.try_lock().is_some(), "and its profile table (its other profile calls go on)");
             crate::loader::profile::unlock(held);
             assert!(waiter.join().unwrap(), "b writes once a lets go");
         });

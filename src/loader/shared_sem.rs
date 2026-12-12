@@ -1202,7 +1202,16 @@ impl SharedSems {
     }
 
     /// Run `f` on several semaphores at once, all under the lock (muxwait
-    /// lists): `f` gets a reader/changer for this process's semaphores.
+    /// lists): `f` gets a reader/changer for this process's semaphores; the
+    /// lock waited for at most `SEGMENT_LOCK_BOUND` (`ERROR_SEM_BUSY`).
+    pub fn with_many_bounded<R>(&self, f: impl FnOnce(&mut Many) -> R) -> Result<R, u32> {
+        self.with_lock_bounded(|l| {
+            let mut m = Many { l, me: self.me, alive: &*self.alive };
+            f(&mut m)
+        })
+    }
+
+    /// `with_many`, the lock waited for as long as it takes.
     pub fn with_many<R>(&self, f: impl FnOnce(&mut Many) -> R) -> R {
         self.with_lock(|l| {
             let mut m = Many { l, me: self.me, alive: &*self.alive };
@@ -1635,6 +1644,35 @@ mod tests {
         let _ = l.shared.shared_sems.set(sems.clone());
         l.shared.sem_mgr.lock_or_recover().shared = Some(sems);
         l
+    }
+
+    /// ADR-0193 rule 5: a muxwait list of shared and private semaphores
+    /// waits for the session's lock with no `sem_mgr` held (the process's
+    /// other semaphore calls go on), at most its bound (ERROR_SEM_BUSY).
+    #[test]
+    fn a_mixed_muxwait_list_waits_for_the_session_without_the_manager() {
+        let l = loader_with_sems();
+        let ph = DYNAMIC_ALLOC_BASE;
+        assert_eq!(l.dos_create_event_sem(0, ph, DC_SEM_SHARED, 0), NO_ERROR);
+        assert_eq!(l.dos_create_event_sem(0, ph + 4, 0, 0), NO_ERROR);
+        for i in 0..2u32 {
+            let h = l.guest_read::<u32>(ph + 4 * i).unwrap();
+            l.guest_write::<u32>(ph + 16 + 8 * i, h);
+            l.guest_write::<u32>(ph + 20 + 8 * i, 10 + i);
+        }
+        assert_eq!(l.dos_create_mux_wait_sem(0, ph + 8, 2, ph + 16, DCMW_WAIT_ANY), NO_ERROR);
+        let any = l.guest_read::<u32>(ph.wrapping_add(8)).unwrap();
+        // Another process holds the segment.
+        let other = SharedSems::map(l.shared.shared_sems.get().unwrap().fd.try_clone().unwrap(), proc(9, 900)).unwrap();
+        assert!(other.ofd_lock(libc::F_WRLCK as libc::c_short));
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| l.dos_wait_mux_wait_sem(1, any, 0, ph + 40));
+            std::thread::sleep(SEGMENT_LOCK_BOUND / 2);
+            assert!(l.shared.sem_mgr.try_lock().is_some(), "the manager is free while the list waits");
+            assert_eq!(waiter.join().unwrap(), ERROR_SEM_BUSY, "given up after its bound");
+        });
+        assert!(other.ofd_lock(libc::F_UNLCK as libc::c_short));
+        assert_eq!(l.dos_wait_mux_wait_sem(1, any, 0, ph + 40), ERROR_TIMEOUT, "free again, nothing posted");
     }
 
     #[test]

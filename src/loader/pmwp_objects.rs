@@ -655,10 +655,11 @@ impl<S: ShellStarter> Workplace<'_, S> {
     /// (ADR-0130 addendum), so a handle allocated and its record are one
     /// step for every process of the login.
     fn with_store<T>(&self, f: impl FnOnce(&Store) -> T) -> T {
+        // The cross-process lock first, no lock of this process held while
+        // it is waited for (ADR-0193 rule 5); the store's writes nest in it.
+        let held = super::pmshapi::take_write_lock(&self.shared.profiles, &self.shared.drive_mgr, HINI_USERPROFILE);
         let profiles = self.shared.profiles.lock_or_recover();
-        // The cross-process lock first, the drive manager's lock released
-        // (ADR-0193 rule 5); the store's writes nest in it.
-        profiles.holding_write_lock(&self.shared.drive_mgr, HINI_USERPROFILE, || {
+        profiles.holding(held, || {
             let dm = self.shared.drive_mgr.lock_or_recover();
             let user = profiles.user_path().to_string();
             profiles.with_lock(&dm, &user, || f(&Store { profiles: &profiles, dm: &dm, cp: self.cp, cache: Default::default() }))

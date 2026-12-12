@@ -509,8 +509,9 @@ impl super::Loader {
                           wm.word(hwnd, QWS_XMINIMIZE).unwrap_or(-1), wm.word(hwnd, QWS_YMINIMIZE).unwrap_or(-1)];
             encode_window_pos(&fields)
         };
+        let held = super::pmshapi::take_write_lock(&self.shared.profiles, &self.shared.drive_mgr, HINI_USERPROFILE);
         let profiles = self.shared.profiles.lock_or_recover();
-        profiles.holding_write_lock(&self.shared.drive_mgr, HINI_USERPROFILE, || {
+        profiles.holding(held, || {
             let dm = self.shared.drive_mgr.lock_or_recover();
             profiles.write(&dm, HINI_USERPROFILE, &app, Some(&key), Some(&record)).is_ok() as u32
         })
