@@ -48,7 +48,7 @@ use std::collections::HashMap;
 /// frames of its updates (at most `MAX_ITEMS`) and those reports announce.
 pub const MAX_CLIENT_FRAMES: usize = 1024;
 
-use super::proto::{Activation, Area, Item, Update};
+use super::proto::{shadow_grown, Activation, Area, Item, Update, SHADOW_MENU, SHADOW_PARTS, SHADOW_WHOLE};
 
 /// How long after its `Hello` a confined client's first report of an
 /// active frame counts without the user's input (module comment).
@@ -131,6 +131,21 @@ pub fn item_extent(it: &Item) -> Vec<Area> {
     it.parts.iter().filter(|p| !p.is_empty())
         .map(|p| Area::new(it.x.saturating_add(p.x), it.y.saturating_add(p.y), p.w, p.h))
         .collect()
+}
+
+/// What a change of item `it` damages: its extent and, when it casts one,
+/// its shadow (ADR-0195). Not for hit tests: the shadow is no part of it.
+fn item_damage(it: &Item) -> Vec<Area> {
+    let parts = item_extent(it);
+    match it.shadow {
+        SHADOW_WHOLE | SHADOW_MENU => parts.iter().copied().reduce(|a, b| {
+            let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+            let (x1, y1) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
+            Area::new(x0, y0, x1 - x0, y1 - y0)
+        }).map(shadow_grown).into_iter().collect(),
+        SHADOW_PARTS => parts.into_iter().map(shadow_grown).collect(),
+        _ => parts,
+    }
 }
 
 impl DesktopModel {
@@ -573,10 +588,10 @@ impl DesktopModel {
 fn changed_extents(before: &[Drawn], after: &[Drawn]) -> Vec<Area> {
     let mut out = Vec::new();
     for d in before.iter().filter(|d| !after.contains(d)) {
-        out.extend(item_extent(&d.item));
+        out.extend(item_damage(&d.item));
     }
     for d in after.iter().filter(|d| !before.contains(d)) {
-        out.extend(item_extent(&d.item));
+        out.extend(item_damage(&d.item));
     }
     out
 }
@@ -586,7 +601,7 @@ mod tests {
     use super::*;
 
     fn item(frame: u32, x: i32) -> Item {
-        Item { frame, pixmap: frame, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }
+        Item { shadow: 0, frame, pixmap: frame, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }
     }
 
     /// An update whose report of the active frame is the client's first.
@@ -861,7 +876,7 @@ mod tests {
         let mut m = DesktopModel::new();
         m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
         let mut u = upd(B1, &[], vec![item(B1, 50)]);
-        u.overlay = Some(Item { frame: 0, pixmap: 9, x: 300, y: 300, parts: vec![Area::new(0, 0, 10, 10)] });
+        u.overlay = Some(Item { shadow: 0, frame: 0, pixmap: 9, x: 300, y: 300, parts: vec![Area::new(0, 0, 10, 10)] });
         m.update(2, &u, owner(2));
         assert_eq!(m.route_pointer(10, 10, None, None), Some(2));
         m.acknowledged(1, act(0, 2), owner(1));
@@ -878,21 +893,21 @@ mod tests {
         m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
         for parts in [vec![], vec![Area::new(0, 0, 0, 10)]] {
             let mut u = upd(B1, &[], vec![item(B1, 50)]);
-            u.overlay = Some(Item { frame: 0, pixmap: 9, x: 300, y: 300, parts });
+            u.overlay = Some(Item { shadow: 0, frame: 0, pixmap: 9, x: 300, y: 300, parts });
             m.update(2, &u, owner(2));
             assert_eq!(m.route_pointer(10, 10, None, None), Some(1), "no part to show");
         }
         let mut u = upd(B1, &[], vec![item(B1, 50)]);
-        u.overlay = Some(Item { frame: 0, pixmap: 9, x: 5000, y: -5000, parts: vec![Area::new(0, 0, 10, 10)] });
+        u.overlay = Some(Item { shadow: 0, frame: 0, pixmap: 9, x: 5000, y: -5000, parts: vec![Area::new(0, 0, 10, 10)] });
         m.update(2, &u, owner(2));
         assert_eq!(m.route_pointer(10, 10, None, None), Some(1), "off the desktop");
-        u.overlay = Some(Item { frame: 0, pixmap: 9, x: 630, y: 470, parts: vec![Area::new(0, 0, 100, 100)] });
+        u.overlay = Some(Item { shadow: 0, frame: 0, pixmap: 9, x: 630, y: 470, parts: vec![Area::new(0, 0, 100, 100)] });
         m.update(2, &u, owner(2));
         assert_eq!(m.route_pointer(10, 10, None, None), Some(2), "partly on the desktop");
     }
 
     fn popup(at: i32) -> Item {
-        Item { frame: 0, pixmap: 9, x: at, y: at, parts: vec![Area::new(0, 0, 10, 10)] }
+        Item { shadow: 0, frame: 0, pixmap: 9, x: at, y: at, parts: vec![Area::new(0, 0, 10, 10)] }
     }
 
     /// Code review of c390ac8f: a confined client's report of an active

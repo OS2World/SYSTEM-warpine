@@ -64,6 +64,89 @@ pub(super) struct SceneFrame<'a> {
     pub chrome: &'a ChromeCache,
     /// The PM text cursor laid over the client pels (see `gui::cursor`).
     pub cursor: Option<CursorMark>,
+    /// Whether the frame casts a shadow (ADR-0195); its open menus always do.
+    pub shadow: bool,
+}
+
+/// Everything frame `p` paints or shades (ADR-0195): the frame, with its
+/// shadow when `shadow`, and its open pull-down and cascades with theirs.
+pub(super) fn shadowed_extent(p: &FramePlacement, shadow: bool) -> Rect {
+    let frame = if shadow { crate::gui::shadow::grown(p.frame) } else { p.frame };
+    std::iter::once(p.pulldown).chain(p.cascades).filter(|m| !m.is_empty())
+        .fold(frame, |r, m| r.union(&crate::gui::shadow::grown(m)))
+}
+
+/// The boxes of the pop-up menu's open levels, shading as one group.
+fn overlay_boxes(o: &Overlay) -> Vec<Rect> {
+    o.parts.iter().map(|p| p.offset(o.rect.x0, o.rect.y0)).collect()
+}
+
+/// The pop-up menu's shadow (ADR-0195), its open levels as one group,
+/// inside pel rectangle `clip` of `buf` (host pixels at `dp`, its top-left
+/// pel `origin`).
+fn shade_overlay(buf: &mut [u32], buf_w: usize, dp: f64, origin: (i32, i32), o: &Overlay, clip: Rect) {
+    crate::gui::shadow::draw_group(buf, buf_w, dp, origin, &overlay_boxes(o), clip);
+}
+
+/// The texture paths' shadows (ADR-0195): a single box as nine slices of
+/// one small picture, a group of boxes (a menu and its cascades) as one
+/// picture of its own, kept while it is drawn.
+struct Shades {
+    slices: Option<ShadowPicture>,
+    /// Group pictures by their boxes, relative to the group's extent.
+    groups: HashMap<Vec<Rect>, Texture<'static>>,
+    used: std::collections::HashSet<Vec<Rect>>,
+    dp: f64,
+}
+
+impl Shades {
+    fn new() -> Shades {
+        Shades { slices: None, groups: HashMap::new(), used: Default::default(), dp: 0.0 }
+    }
+
+    /// Before drawing a frame at `dp`: the pictures made again for a new
+    /// scale, and group pictures not drawn last time dropped.
+    fn begin(&mut self, creator: &'static TextureCreator<WindowContext>, dp: f64) {
+        if self.dp != dp || self.slices.is_none() {
+            self.slices = ShadowPicture::new(creator, dp);
+            self.groups.clear();
+            self.dp = dp;
+        }
+        let used = std::mem::take(&mut self.used);
+        self.groups.retain(|k, _| used.contains(k));
+    }
+
+    /// Draw the shadow of `boxes`, shading as one group, on `canvas`.
+    fn draw(&mut self, canvas: &mut Canvas<Window>, creator: &'static TextureCreator<WindowContext>, boxes: &[Rect]) {
+        match boxes {
+            [] => {}
+            [b] if !crate::gui::shadow::slice_places(*b).is_empty() => if let Some(s) = &self.slices { s.draw(canvas, *b) },
+            _ => {
+                let ext = crate::gui::shadow::group_extent(boxes);
+                let key: Vec<Rect> = boxes.iter().map(|b| b.offset(-ext.x0, -ext.y0)).collect();
+                if !self.groups.contains_key(&key) {
+                    let (_, (w, h), px) = crate::gui::shadow::group_picture(&key, self.dp);
+                    if w == 0 || h == 0 { return; }
+                    let made = creator.create_texture_static(PixelFormat::ARGB8888, w, h).map_err(|e| e.to_string())
+                        .and_then(|mut t| {
+                            t.set_blend_mode(BlendMode::Blend);
+                            t.set_scale_mode(ScaleMode::Nearest);
+                            t.update(None, bytemuck::cast_slice(&px), w as usize * 4).map_err(|e| e.to_string())?;
+                            Ok(t)
+                        });
+                    match made {
+                        Ok(t) => { self.groups.insert(key.clone(), t); }
+                        Err(e) => { warn!("[GUI] no shadow picture for a menu: {e}"); return; }
+                    }
+                }
+                if let Some(t) = self.groups.get(&key)
+                    && let Err(e) = canvas.copy(t, None::<FRect>, frect(ext)) {
+                    warn!("[GUI] drawing a menu's shadow failed: {e}");
+                }
+                self.used.insert(key);
+            }
+        }
+    }
 }
 
 /// Something drawn over all frames: an open pop-up menu.
@@ -288,6 +371,36 @@ fn frect(r: Rect) -> FRect {
     FRect::new(r.x0 as f32, r.y0 as f32, r.width() as f32, r.height() as f32)
 }
 
+/// The texture paths' shadow (ADR-0195): one small blended ARGB picture of
+/// it at the session's scale, drawn as nine slices under each box.
+struct ShadowPicture {
+    texture: Texture<'static>,
+    dp: f64,
+}
+
+impl ShadowPicture {
+    fn new(creator: &'static TextureCreator<WindowContext>, dp: f64) -> Option<ShadowPicture> {
+        let (side, px) = crate::gui::shadow::slices(dp);
+        let mut texture = creator.create_texture_static(PixelFormat::ARGB8888, side, side)
+            .map_err(|e| warn!("[GUI] no shadow texture: {e}")).ok()?;
+        texture.set_blend_mode(BlendMode::Blend);
+        texture.set_scale_mode(ScaleMode::Nearest);
+        texture.update(None, bytemuck::cast_slice(&px), side as usize * 4)
+            .map_err(|e| warn!("[GUI] shadow texture upload failed: {e}")).ok()?;
+        Some(ShadowPicture { texture, dp })
+    }
+
+    /// Draw box `b`'s shadow on `canvas` (logical pels).
+    fn draw(&self, canvas: &mut Canvas<Window>, b: Rect) {
+        for (src, dst) in crate::gui::shadow::slice_places(b) {
+            if let Err(e) = canvas.copy(&self.texture, frect(grid_rect(src, self.dp)), frect(dst)) {
+                warn!("[GUI] drawing a shadow failed: {e}");
+                return;
+            }
+        }
+    }
+}
+
 fn bg_color() -> Color {
     let bg = desktop_bg();
     Color::RGB((bg >> 16) as u8, (bg >> 8) as u8, bg as u8)
@@ -387,22 +500,24 @@ impl Compositor for SoftwareCompositor {
             fill_clipped(&mut self.buffer, dw, r, r, desktop_bg());
             for (i, f) in scene.frames.iter().enumerate() {
                 let p = f.placement;
-                let visible = p.extent().intersect(&r);
+                let visible = shadowed_extent(p, f.shadow).intersect(&r);
                 if visible.is_empty()
                     || scene.frames[i + 1..].iter()
                         .any(|q| q.placement.opaque && q.placement.frame.contains(&visible)) {
                     continue;
                 }
+                if f.shadow { crate::gui::shadow::draw(&mut self.buffer, dw, 1.0, (0, 0), p.frame, r); }
                 // The surface may have been resized since `p` was computed;
                 // the blit clips to its current size.
                 let fb = f.surface.lock_or_recover();
-                draw_placed_frame(&mut self.buffer, dw, p, &fb, f.chrome, r);
+                draw_placed_frame(&mut self.buffer, dw, p, &fb, f.chrome, r, true);
                 if let Some(c) = &f.cursor {
                     c.apply(&mut self.buffer, dw, (p.client.x0, p.client.y0), fb.height,
                             cursor_clip(p).intersect(&r));
                 }
             }
             if let Some(o) = &scene.overlay {
+                shade_overlay(&mut self.buffer, dw, 1.0, (0, 0), o, r);
                 draw_overlay(&mut self.buffer, dw, o, r);
             }
         }
@@ -445,17 +560,19 @@ impl SoftwareCompositor {
             fill_clipped(&mut d.buffer, dw, hr, hr, desktop_bg());
             for (i, f) in scene.frames.iter().enumerate() {
                 let p = f.placement;
-                let visible = p.extent().intersect(&r);
+                let visible = shadowed_extent(p, f.shadow).intersect(&r);
                 if visible.is_empty()
                     || scene.frames[i + 1..].iter()
                         .any(|q| q.placement.opaque && q.placement.frame.contains(&visible)) {
                     continue;
                 }
+                if f.shadow { crate::gui::shadow::draw(&mut d.buffer, dw, d.dp, (0, 0), p.frame, r); }
                 let mut fb = f.surface.lock_or_recover();
                 super::draw_placed_frame_at_scale(&mut d.buffer, dw, d.dp, (0, 0), p, &mut fb, f.chrome,
-                                                  f.cursor.as_ref(), r);
+                                                  f.cursor.as_ref(), r, true);
             }
             if let Some(o) = &scene.overlay {
+                shade_overlay(&mut d.buffer, dw, d.dp, (0, 0), o, r);
                 draw_overlay_at_scale(&mut d.buffer, dw, d.dp, o, r);
             }
         }
@@ -493,6 +610,24 @@ pub(crate) struct Placed<'a> {
     pub x: i32,
     pub y: i32,
     pub parts: &'a [crate::desktop::proto::Area],
+    /// The shadow it casts (`proto::SHADOW_*`, ADR-0195).
+    pub shadow: u8,
+    /// Its frame (a pull-down's: its frame's).
+    pub frame: u32,
+}
+
+impl Placed<'_> {
+    /// The desktop boxes casting this item's shadow (ADR-0195).
+    fn shadow_boxes(&self) -> Vec<Rect> {
+        use crate::desktop::proto::{SHADOW_PARTS, SHADOW_WHOLE};
+        use crate::gui::shadow::Cast;
+        let cast = match self.shadow {
+            SHADOW_WHOLE => Cast::Whole, SHADOW_PARTS => Cast::Parts,
+            crate::desktop::proto::SHADOW_MENU => Cast::Menu, _ => Cast::None,
+        };
+        let parts: Vec<Rect> = self.parts.iter().map(|a| Rect::at(a.x, a.y, a.w, a.h).offset(self.x, self.y)).collect();
+        cast.boxes(&parts)
+    }
 }
 
 /// The desktop server's compositor (ADR-0052, ADR-0161): on a real display
@@ -652,9 +787,13 @@ impl CpuPixmapCompositor {
         for &r in damage.rects() {
             let hr = grid_rect(r, d.dp).intersect(&host_screen);
             presented.push(hr);
-            let (covered, blits) = visible_parts(items, r, screen);
+            let (covered, blits, shadows) = visible_parts(items, r, screen);
             if !covered { fill_clipped(&mut d.buffer, dw, hr, hr, desktop_bg()); }
             for (i, dst) in blits {
+                if i >= items.len() {
+                    crate::gui::shadow::draw_group(&mut d.buffer, dw, d.dp, (0, 0), &shadows[i - items.len()], dst);
+                    continue;
+                }
                 let it = &items[i];
                 let hd = grid_rect(dst, d.dp).intersect(&host_screen);
                 // Where the part starts in the pixmap, on its own grid.
@@ -682,9 +821,13 @@ impl CpuPixmapCompositor {
         let screen = Rect::at(0, 0, sw.width as i32, sw.height as i32);
         let mut row = Vec::new();
         for &r in damage.rects() {
-            let (covered, blits) = visible_parts(items, r, screen);
+            let (covered, blits, shadows) = visible_parts(items, r, screen);
             if !covered { fill_clipped(&mut sw.buffer, dw, r, r, desktop_bg()); }
             for (i, dst) in blits {
+                if i >= items.len() {
+                    crate::gui::shadow::draw_group(&mut sw.buffer, dw, 1.0, (0, 0), &shadows[i - items.len()], dst);
+                    continue;
+                }
                 let it = &items[i];
                 let n = dst.width() as usize;
                 row.resize(n, 0);
@@ -698,6 +841,34 @@ impl CpuPixmapCompositor {
         }
         sw.present(damage.rects());
     }
+}
+
+/// The shadow groups of `items` (ADR-0195), each drawn just before the
+/// item at its index: an item's own, or a frame's open menus right after
+/// one another as one group (`SHADOW_MENU`), so overlapping shadows of a
+/// menu and its cascade darken no more than one.
+fn shadow_groups(items: &[Placed]) -> Vec<(usize, Vec<Rect>)> {
+    use crate::desktop::proto::SHADOW_MENU;
+    let mut out: Vec<(usize, Vec<Rect>)> = Vec::new();
+    // The last menu group: its frame and the item it ends at.
+    let mut menu: Option<(u32, usize)> = None;
+    for (i, it) in items.iter().enumerate() {
+        let boxes = it.shadow_boxes();
+        if boxes.is_empty() { menu = None; continue; }
+        if it.shadow == SHADOW_MENU {
+            if let Some((f, last)) = menu && f == it.frame && last + 1 == i
+                && let Some(g) = out.last_mut() {
+                g.1.extend(boxes);
+                menu = Some((f, i));
+                continue;
+            }
+            menu = Some((it.frame, i));
+        } else {
+            menu = None;
+        }
+        out.push((i, boxes));
+    }
+    out
 }
 
 /// Pel coordinate `i` as host pixels at `dp` (ADR-0159 step 2b part 3):
@@ -732,9 +903,21 @@ fn pixmap_pels(p: &crate::desktop::pixmap::SharedPixmap) -> (i32, i32) {
 /// leaving out the parts a later one covers entirely (code review
 /// 2026-12-03: hundreds of full-screen parts were all copied). `true` when
 /// one part covers all of `r`, so the background need not be drawn.
-fn visible_parts(items: &[Placed], r: Rect, screen: Rect) -> (bool, Vec<(usize, Rect)>) {
+///
+/// Shadows (ADR-0195) come just before their item, numbered from
+/// `items.len()` into the boxes returned third; they cover nothing.
+fn visible_parts(items: &[Placed], r: Rect, screen: Rect) -> (bool, Vec<(usize, Rect)>, Vec<Vec<Rect>>) {
     let mut all: Vec<(usize, Rect)> = Vec::new();
+    let mut shadows = Vec::new();
+    let mut groups = shadow_groups(items).into_iter().peekable();
     for (i, it) in items.iter().enumerate() {
+        while let Some((_, boxes)) = groups.next_if(|(at, _)| *at == i) {
+            let dst = crate::gui::shadow::group_extent(&boxes).intersect(&r).intersect(&screen);
+            if !dst.is_empty() {
+                all.push((items.len() + shadows.len(), dst));
+                shadows.push(boxes);
+            }
+        }
         let (pw, ph) = pixmap_pels(it.pixmap);
         let bounds = Rect::at(0, 0, pw, ph);
         for part in it.parts {
@@ -743,7 +926,8 @@ fn visible_parts(items: &[Placed], r: Rect, screen: Rect) -> (bool, Vec<(usize, 
             if !dst.is_empty() { all.push((i, dst)); }
         }
     }
-    parts_left_visible(all, r)
+    let (covered, out) = parts_left_visible(all, r, |i| i >= items.len());
+    (covered, out, shadows)
 }
 
 /// How many of the largest parts in front are checked for covering a part
@@ -753,9 +937,10 @@ const MAX_COVERS: usize = 16;
 
 /// `parts` (back to front) without those one of the `MAX_COVERS` largest
 /// later ones contains, starting at the last one that covers `r`. Linear
-/// in the number of parts; a part left in is only drawn over.
-fn parts_left_visible(parts: Vec<(usize, Rect)>, r: Rect) -> (bool, Vec<(usize, Rect)>) {
-    let start = parts.iter().rposition(|(_, d)| d.contains(&r));
+/// in the number of parts; a part left in is only drawn over. A
+/// `translucent` part (a shadow) covers nothing.
+fn parts_left_visible(parts: Vec<(usize, Rect)>, r: Rect, translucent: impl Fn(usize) -> bool) -> (bool, Vec<(usize, Rect)>) {
+    let start = parts.iter().rposition(|&(i, d)| !translucent(i) && d.contains(&r));
     let parts = &parts[start.unwrap_or(0)..];
     let area = |d: &Rect| i64::from(d.width()) * i64::from(d.height());
     // The largest parts seen so far (front to back), largest first.
@@ -764,6 +949,7 @@ fn parts_left_visible(parts: Vec<(usize, Rect)>, r: Rect) -> (bool, Vec<(usize, 
     for &(i, d) in parts.iter().rev() {
         if covers.iter().any(|c| c.contains(&d)) { continue; }
         out.push((i, d));
+        if translucent(i) { continue; }
         let at = covers.partition_point(|c| area(c) >= area(&d));
         if at < MAX_COVERS {
             covers.insert(at, d);
@@ -778,27 +964,41 @@ fn parts_left_visible(parts: Vec<(usize, Rect)>, r: Rect) -> (bool, Vec<(usize, 
 mod culling_tests {
     use super::*;
 
+    fn parts_left_visible_opaque(parts: Vec<(usize, Rect)>, r: Rect) -> (bool, Vec<(usize, Rect)>) {
+        parts_left_visible(parts, r, |_| false)
+    }
+
+    /// A shadow (ADR-0195) is drawn under what is in front of it, but
+    /// covers nothing: the parts behind it are still drawn.
+    #[test]
+    fn shadows_cover_nothing() {
+        let r = Rect::at(0, 0, 100, 100);
+        let (back, shadow, front) = (r, r, Rect::at(10, 10, 20, 20));
+        assert_eq!(parts_left_visible(vec![(0, back), (9, shadow), (1, front)], r, |i| i == 9),
+                   (true, vec![(0, back), (9, shadow), (1, front)]));
+    }
+
     #[test]
     fn covered_parts_are_not_drawn() {
         let r = Rect::at(0, 0, 100, 100);
         let small = Rect::at(10, 10, 20, 20);
         let full = r;
         // A full part on top of a small one: only the full one, no background.
-        assert_eq!(parts_left_visible(vec![(0, small), (1, full)], r), (true, vec![(1, full)]));
+        assert_eq!(parts_left_visible_opaque(vec![(0, small), (1, full)], r), (true, vec![(1, full)]));
         // A small part on top of a full one: both.
-        assert_eq!(parts_left_visible(vec![(0, full), (1, small)], r), (true, vec![(0, full), (1, small)]));
+        assert_eq!(parts_left_visible_opaque(vec![(0, full), (1, small)], r), (true, vec![(0, full), (1, small)]));
         // Many full-screen parts: only the topmost.
         let many: Vec<(usize, Rect)> = (0..4096).map(|i| (i, full)).collect();
-        assert_eq!(parts_left_visible(many, r), (true, vec![(4095, full)]));
+        assert_eq!(parts_left_visible_opaque(many, r), (true, vec![(4095, full)]));
         // Nothing covers r: the background is drawn, partial overlaps kept.
         let a = Rect::at(0, 0, 60, 60);
         let b = Rect::at(40, 40, 60, 60);
-        assert_eq!(parts_left_visible(vec![(0, a), (1, b)], r), (false, vec![(0, a), (1, b)]));
+        assert_eq!(parts_left_visible_opaque(vec![(0, a), (1, b)], r), (false, vec![(0, a), (1, b)]));
         // Many parts none of which contains another: all kept, quickly.
         let wide = Rect::at(0, 0, 5000, 100);
         let strips: Vec<(usize, Rect)> = (0..4096).map(|i| (i, Rect::at(i as i32, 0, 1, 100))).collect();
         let t = std::time::Instant::now();
-        assert_eq!(parts_left_visible(strips, wide), (false, (0..4096).map(|i| (i, Rect::at(i as i32, 0, 1, 100))).collect()));
+        assert_eq!(parts_left_visible_opaque(strips, wide), (false, (0..4096).map(|i| (i, Rect::at(i as i32, 0, 1, 100))).collect()));
         assert!(t.elapsed() < std::time::Duration::from_millis(500));
     }
 }
@@ -865,6 +1065,8 @@ struct DrawItem {
     origin: (i32, i32),
     pulldown: Rect,
     cascades: [Rect; super::menubar::MAX_CASCADE_DEPTH],
+    /// The frame's box when it casts a shadow (ADR-0195).
+    shadow: Option<Rect>,
 }
 
 /// One texture per frame, drawn as quads by the SDL renderer.
@@ -884,6 +1086,8 @@ pub(super) struct LayeredCompositor {
     /// The session's display scale: other than 1, the textures hold host
     /// pixels, drawn at the scale (ADR-0159 steps 2b and 4).
     dp: f64,
+    /// The shadows' pictures (ADR-0195).
+    shades: Shades,
 }
 
 /// The parts of a frame that its pixels cover, as rectangles relative to
@@ -967,7 +1171,7 @@ impl LayeredCompositor {
         let (w, h) = canvas_pels(&mut canvas);
         let creator: &'static TextureCreator<WindowContext> =
             Box::leak(Box::new(canvas.texture_creator()));
-        LayeredCompositor { canvas, creator, layers: HashMap::new(), draw_list: Vec::new(),
+        LayeredCompositor { canvas, creator, layers: HashMap::new(), draw_list: Vec::new(), shades: Shades::new(),
                             scratch: Vec::new(), overlay: None, width: w, height: h,
                             dp: f64::from(scale::active_dp()) }
     }
@@ -1010,7 +1214,7 @@ impl LayeredCompositor {
                     self.scratch.clear();
                     self.scratch.resize(bw * hr.height().max(0) as usize, desktop_bg());
                     super::draw_placed_frame_at_scale(&mut self.scratch, bw, self.dp, (dst.x0, dst.y0), &local,
-                                                      &mut fb, f.chrome, f.cursor.as_ref(), dst);
+                                                      &mut fb, f.chrome, f.cursor.as_ref(), dst, false);
                     if let Err(e) = upload(&mut layer.texture, (hr.x0, hr.y0), &self.scratch, bw,
                                            Rect::at(0, 0, hr.width(), hr.height())) {
                         warn!("[GUI] frame {:#x} texture upload failed: {e}", p.hwnd);
@@ -1043,9 +1247,9 @@ impl LayeredCompositor {
             self.scratch.resize(tw as usize * th as usize, desktop_bg());
             if self.dp != 1.0 {
                 super::draw_placed_frame_at_scale(&mut self.scratch, tw as usize, self.dp, (0, 0), &local, &mut fb,
-                                                  f.chrome, f.cursor.as_ref(), Rect::at(0, 0, w, h));
+                                                  f.chrome, f.cursor.as_ref(), Rect::at(0, 0, w, h), false);
             } else {
-                draw_placed_frame(&mut self.scratch, w as usize, &local, &fb, f.chrome, Rect::at(0, 0, w, h));
+                draw_placed_frame(&mut self.scratch, w as usize, &local, &fb, f.chrome, Rect::at(0, 0, w, h), false);
                 if let Some(c) = &f.cursor {
                     c.apply(&mut self.scratch, w as usize, (local.client.x0, local.client.y0), fb.height,
                             cursor_clip(&local));
@@ -1093,8 +1297,10 @@ impl LayeredCompositor {
     fn draw(&mut self) {
         self.canvas.set_draw_color(bg_color());
         self.canvas.clear();
+        self.shades.begin(self.creator, self.dp);
         for item in &self.draw_list {
             let Some(layer) = self.layers.get(&item.hwnd) else { continue };
+            if let Some(b) = item.shadow { self.shades.draw(&mut self.canvas, self.creator, &[b]); }
             for &part in &layer.parts {
                 let dst = part.offset(item.origin.0, item.origin.1);
                 // The part's cells of a texture in host pixels.
@@ -1102,6 +1308,10 @@ impl LayeredCompositor {
                     warn!("[GUI] drawing frame {:#x} failed: {e}", item.hwnd);
                 }
             }
+            // The open menus' shadow, one group (ADR-0195).
+            let menus: Vec<Rect> = std::iter::once((&layer.pulldown, item.pulldown)).chain(layer.cascades.iter().zip(item.cascades))
+                .filter(|(t, r)| t.is_some() && !r.is_empty()).map(|(_, r)| r).collect();
+            self.shades.draw(&mut self.canvas, self.creator, &menus);
             for (t, rect) in std::iter::once((&layer.pulldown, item.pulldown)).chain(layer.cascades.iter().zip(item.cascades)) {
                 if let Some((t, _)) = t && !rect.is_empty()
                     && let Err(e) = self.canvas.copy(t, None::<FRect>, frect(rect)) {
@@ -1110,6 +1320,8 @@ impl LayeredCompositor {
             }
         }
         if let Some((t, rect, parts, _)) = &self.overlay {
+            let boxes: Vec<Rect> = parts.iter().map(|p| p.offset(rect.x0, rect.y0)).collect();
+            self.shades.draw(&mut self.canvas, self.creator, &boxes);
             for part in parts {
                 if let Err(e) = self.canvas.copy(t, frect(grid_rect(*part, self.dp)), frect(part.offset(rect.x0, rect.y0))) {
                     warn!("[GUI] drawing a pop-up menu failed: {e}");
@@ -1176,7 +1388,8 @@ impl Compositor for LayeredCompositor {
             let p = f.placement;
             if self.update_layer(f, scene.full, scene.chrome_changed.contains(&p.hwnd)) {
                 draw_list.push(DrawItem { hwnd: p.hwnd, origin: (p.frame.x0, p.frame.y0),
-                                          pulldown: p.pulldown, cascades: p.cascades });
+                                          pulldown: p.pulldown, cascades: p.cascades,
+                                          shadow: f.shadow.then_some(p.frame) });
             }
         }
         self.layers.retain(|h, _| scene.frames.iter().any(|f| f.placement.hwnd == *h));
@@ -1305,6 +1518,8 @@ struct DrawnItem {
     x: i32,
     y: i32,
     parts: Vec<Rect>,
+    /// The shadow groups drawn just before it (ADR-0195).
+    shadows: Vec<Vec<Rect>>,
 }
 
 /// The desktop server's GPU path (ADR-0161): one texture per pixmap, kept
@@ -1322,13 +1537,15 @@ pub(crate) struct TextureCompositor {
     scratch: Vec<u32>,
     width: u32,
     height: u32,
+    /// The shadows' pictures (ADR-0195).
+    shades: Shades,
 }
 
 impl TextureCompositor {
     fn new(mut canvas: Canvas<Window>) -> Self {
         let (w, h) = canvas_pels(&mut canvas);
         let creator: &'static TextureCreator<WindowContext> = Box::leak(Box::new(canvas.texture_creator()));
-        TextureCompositor { canvas, creator, textures: HashMap::new(), drawn: Vec::new(), frame: 0,
+        TextureCompositor { canvas, creator, textures: HashMap::new(), drawn: Vec::new(), frame: 0, shades: Shades::new(),
                             scratch: Vec::new(), width: w, height: h }
     }
 
@@ -1393,9 +1610,11 @@ impl TextureCompositor {
     fn draw(&mut self) {
         self.canvas.set_draw_color(bg_color());
         self.canvas.clear();
+        let dp = f64::from(scale::active_dp());
+        self.shades.begin(self.creator, dp);
         for item in &self.drawn {
             let Some(t) = self.textures.get(&item.key) else { continue };
-            let dp = f64::from(scale::active_dp());
+            for group in &item.shadows { self.shades.draw(&mut self.canvas, self.creator, group); }
             for &part in &item.parts {
                 // The part's host pixels into its pels on the logical canvas.
                 if let Err(e) = self.canvas.copy(&t.texture, frect(grid_rect(part, dp)), frect(part.offset(item.x, item.y))) {
@@ -1411,10 +1630,13 @@ impl TextureCompositor {
         self.frame += 1;
         if full { self.textures.clear(); }
         let mut drawn = Vec::with_capacity(items.len());
-        for it in items {
+        let mut groups = shadow_groups(items).into_iter().peekable();
+        for (i, it) in items.iter().enumerate() {
+            let mut shadows = Vec::new();
+            while let Some((_, boxes)) = groups.next_if(|(at, _)| *at == i) { shadows.push(boxes); }
             if self.refresh(it) {
                 let parts = it.parts.iter().map(|a| Rect::at(a.x, a.y, a.w, a.h)).collect();
-                drawn.push(DrawnItem { key: it.key, x: it.x, y: it.y, parts });
+                drawn.push(DrawnItem { key: it.key, x: it.x, y: it.y, parts, shadows });
             }
         }
         self.drawn = drawn;

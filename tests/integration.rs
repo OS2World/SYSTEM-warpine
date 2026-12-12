@@ -7401,7 +7401,8 @@ fn vio_window_resizes_maximizes_restores_and_minimizes() {
     }).filter(|&(x, y)| gui_pixel(s, x, y) == 0xA0_A0A0).count();
     assert!(track(&shots[0]) > 300, "scroll bars in the smaller window: {}", track(&shots[0]));
     // Dragged past the screen: the whole screen, no larger.
-    assert_eq!(gui_pixel(&shots[1], VIO_FRAME_X + VIO_FRAME_CX + 4, VIO_TITLE_Y), GUI_DESKTOP_BG,
+    // Past the frame's shadow (ADR-0195: it reaches 20 pels right).
+    assert_eq!(gui_pixel(&shots[1], VIO_FRAME_X + VIO_FRAME_CX + 24, VIO_TITLE_Y), GUI_DESKTOP_BG,
                "the desktop right of the full-size frame");
     assert_eq!(track(&shots[1]), 0, "no scroll bars at full size");
     // Maximized: the whole screen again; restored: the smaller window.
@@ -10454,7 +10455,8 @@ fn check_drag_title_bar_moves_window(env: &[(&str, &str)]) {
     assert_eq!(gui_pixel(after, 300, 242), GUI_TITLE_ACTIVE, "title bar at the new position");
     assert_eq!(gui_pixel(after, 800, 242), GUI_TITLE_ACTIVE, "title bar reaches the new right edge");
     assert_eq!(gui_pixel(after, 800, 600), GUI_WHITE, "client area moved with the frame");
-    for (x, y) in [(600, 42), (100, 42), (100, 400), (600, 220), (220, 600)] {
+    // Clear of the frame's shadow too (ADR-0195: it reaches 16 pels left).
+    for (x, y) in [(600, 42), (100, 42), (100, 400), (600, 220), (200, 600)] {
         assert_eq!(gui_pixel(after, x, y), GUI_DESKTOP_BG,
             "({x}, {y}) should show the desktop once the frame has left");
     }
@@ -10487,7 +10489,8 @@ fn check_drag_sizing_border_resizes_window(env: &[(&str, &str)]) {
     assert_eq!(gui_pixel(after, 790, 300), GUI_DESKTOP_BG, "frame grew by the drag distance only");
     assert_eq!(gui_pixel(after, 790, 42), GUI_DESKTOP_BG, "frame grew by the drag distance only");
     // The left edge did not move.
-    assert_eq!(gui_pixel(after, 20, 300), GUI_DESKTOP_BG, "left edge stayed in place");
+    // Past the frame's shadow (ADR-0195: it reaches 16 pels left).
+    assert_eq!(gui_pixel(after, 10, 300), GUI_DESKTOP_BG, "left edge stayed in place");
     assert_eq!(gui_pixel(after, 200, 42), gui_pixel(before, 200, 42), "left part of the title bar unchanged");
 }
 

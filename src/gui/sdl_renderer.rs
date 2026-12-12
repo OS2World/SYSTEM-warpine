@@ -980,8 +980,10 @@ fn cascade_rects(p: &FramePlacement, menu: Option<&MenuChrome>) -> [Rect; menuba
 
 /// Draw one frame — client content, title bar, border, menu bar and
 /// pull-down, in that order — into the desktop buffer, only inside `clip`.
+/// With `shadows`, each open pull-down's and cascade's shadow first
+/// (ADR-0195; the compositor's own drawing, never a client's picture).
 fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
-                     fb: &Surface, chrome: &ChromeCache, clip: Rect) {
+                     fb: &Surface, chrome: &ChromeCache, clip: Rect, shadows: bool) {
     let blit = |buf: &mut [u32], px: &[u32], src_w: i32, at: Rect| {
         blit_clipped(buf, buf_w, px, src_w.max(1) as usize, at.x0, at.y0, at.width(), at.height(), clip);
     };
@@ -993,6 +995,7 @@ fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
     }, clip);
     if let Some(m) = &chrome.menu {
         blit(buf, &m.bar_px, m.bar_w, p.menu_bar);
+        if shadows { super::shadow::draw_group(buf, buf_w, 1.0, (0, 0), &open_menus(p, m), clip); }
         if let Some(pd) = &m.pulldown {
             blit(buf, &pd.pixels, pd.w, p.pulldown);
         }
@@ -1000,6 +1003,13 @@ fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
             if !r.is_empty() { blit(buf, &c.pixels, c.w, *r); }
         }
     }
+}
+
+/// Frame `p`'s open pull-down and cascades with a picture in `m`, which
+/// shade as one group (ADR-0195).
+fn open_menus(p: &FramePlacement, m: &MenuChrome) -> Vec<Rect> {
+    m.pulldown.iter().map(|_| p.pulldown).chain(m.cascade_pd.iter().zip(p.cascades).map(|(_, r)| r))
+        .filter(|r| !r.is_empty()).collect()
 }
 
 /// [`draw_placed_frame`] at the scale `dp` (HiDPI steps 2b and 4, ADR-0159):
@@ -1011,7 +1021,10 @@ fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
 /// the scale.
 #[allow(clippy::too_many_arguments)]
 fn draw_placed_frame_at_scale(host: &mut [u32], hw: usize, dp: f64, origin: (i32, i32), p: &FramePlacement,
-                              fb: &mut Surface, chrome: &ChromeCache, cursor: Option<&CursorMark>, clip: Rect) {
+                              fb: &mut Surface, chrome: &ChromeCache, cursor: Option<&CursorMark>, clip: Rect,
+                              shadows: bool) {
+    // The menus' shadows reach past the frame's extent (ADR-0195).
+    let shade_clip = clip;
     let clip = clip.intersect(&p.extent());
     if clip.is_empty() { return; }
     let c0 = (p.client.x0, p.client.y0);
@@ -1047,6 +1060,7 @@ fn draw_placed_frame_at_scale(host: &mut [u32], hw: usize, dp: f64, origin: (i32
     }, clip.intersect(&p.frame));
     paint_part(host, hw, dp, origin, p.menu_bar, clip, |cv| { chrome.paint_menu_bar(cv, p.menu_bar.x0, p.menu_bar.y0); });
     if let Some(m) = &chrome.menu {
+        if shadows { super::shadow::draw_group(host, hw, dp, origin, &open_menus(p, m), shade_clip); }
         let pds = m.pulldown.iter().map(|pd| (pd, p.pulldown))
             .chain(m.cascade_pd.iter().map(|(_, c)| c).zip(p.cascades));
         for (pd, r) in pds {
@@ -1219,6 +1233,8 @@ struct Snap {
     state: u32,
     has_menu: bool,
     surface: SharedSurface,
+    /// Whether it casts a shadow (ADR-0195).
+    shadow: bool,
 }
 
 /// What an open pop-up menu belongs to: where its choice goes.
@@ -2362,7 +2378,8 @@ impl SdlRenderer {
         let partial = matches!(&self.host, Host::Local(l) if !l.desktop.takes_surface_changes());
         let mut placed = HashMap::with_capacity(placements.len());
         for (p, s) in placements.iter().zip(snaps) {
-            let now = p.extent();
+            // With its shadows (ADR-0195), so a moved frame's old one goes.
+            let now = compositor::shadowed_extent(p, s.shadow);
             let before = self.placed.get(&p.hwnd).copied().unwrap_or(Rect::EMPTY);
             if now == before && partial && !full && !chrome_changed.contains(&p.hwnd) {
                 let mut fb = s.surface.lock_or_recover();
@@ -2474,8 +2491,12 @@ impl SdlRenderer {
                     dirty_frames.insert(hwnd);
                     chrome_changed.insert(hwnd);
                 }
+                // A shadow under every frame but a maximized or minimized
+                // one, the desktop and the Task Bar (ADR-0195; the LaunchPad
+                // floats over the desktop and casts one too).
+                let shadow = state == 0 && hwnd != wm.desktop_frame && hwnd != wm.taskbar_frame;
                 Some(Snap { hwnd, x: w.x, y: w.y, cx: w.cx, cy: w.cy,
-                            frame_flags, state, has_menu: menu.is_some(), surface })
+                            frame_flags, state, has_menu: menu.is_some(), surface, shadow })
             }).collect()
         };
         self.chrome.retain(|h, _| snaps.iter().any(|s| s.hwnd == *h));
@@ -2490,16 +2511,16 @@ impl SdlRenderer {
         if std::mem::take(&mut self.overlay_changed) {
             self.overlay_generation += 1;
             damage.add(self.overlay_placed);
-            damage.add(overlay_rect);
+            damage.add(super::shadow::grown(overlay_rect));
         }
-        self.overlay_placed = overlay_rect;
+        self.overlay_placed = super::shadow::grown(overlay_rect);
         if damage.is_empty() {
             return;
         }
 
         let frames = placements.iter().zip(&snaps).map(|(p, s)| SceneFrame {
             placement: p, surface: &s.surface, chrome: &self.chrome[&p.hwnd],
-            cursor: cursor_marks.get(&p.hwnd).copied(),
+            cursor: cursor_marks.get(&p.hwnd).copied(), shadow: s.shadow,
         }).collect();
         let dp = f64::from(super::scale::active_dp());
         let overlay = self.popup.as_mut().map(|p| {
@@ -5437,7 +5458,7 @@ mod compositor_tests {
         chrome.render();
         let p = place_frame(1, 4, 4, 44, 42, (FCF_TITLEBAR | crate::loader::constants::FCF_BORDER, 0), false, None, (40, 20), dh as i32);
         let clip = Rect::new(0, 0, 30, 30);
-        draw_placed_frame(&mut buf, dw, &p, &fb, &chrome, clip);
+        draw_placed_frame(&mut buf, dw, &p, &fb, &chrome, clip, false);
         let px = |x: usize, y: usize| buf[y * dw + x];
         // Frame top is 48 - 4 - 42 = 2; (22, 5) is title bar right of the text.
         assert_eq!(px(22, 5), CHROME_TITLE_ACTIVE, "title bar inside the clip");

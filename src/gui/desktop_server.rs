@@ -1124,7 +1124,7 @@ impl Server {
         let list = self.model.draw_list();
         let items: Vec<Placed> = list.iter().filter_map(|(slot, it)| {
             let pixmap = self.clients.get(slot)?.pixmaps.get(&it.pixmap)?;
-            Some(Placed { key: (*slot, it.pixmap), pixmap, x: it.x, y: it.y, parts: &it.parts })
+            Some(Placed { key: (*slot, it.pixmap), pixmap, x: it.x, y: it.y, parts: &it.parts, shadow: it.shadow, frame: it.frame })
         }).collect();
         let started = Instant::now();
         self.comp.compose(&items, &damage, full);
@@ -1483,7 +1483,7 @@ mod tests {
         let frame = |c: u32| c << 20 | 1;
         let update = |c: u32, x: i32, active: u32| Update {
             active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0,
-            items: vec![Item { frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }],
+            items: vec![Item { shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }],
         };
         let mut model = DesktopModel::new();
         model.update(1, &update(1, 0, frame(1)), |f| f >> 20 == 1);
@@ -1615,7 +1615,7 @@ mod tests {
         m.set_screen(800, 600);
         let frame = |slot: u32| ((slot + 1) << crate::loader::pm_types::HWND_SLOT_SHIFT) | 1;
         for slot in [1u32, 2] {
-            let item = Item { frame: frame(slot), pixmap: 1, x: 100 * slot as i32, y: 0, parts: vec![Area::new(0, 0, 50, 50)] };
+            let item = Item { shadow: 0, frame: frame(slot), pixmap: 1, x: 100 * slot as i32, y: 0, parts: vec![Area::new(0, 0, 50, 50)] };
             let u = Update { active: Activation { frame: frame(slot), seq: 1 }, items: vec![item], ..Default::default() };
             m.update(slot, &u, |f| handle_in_slot(f, slot));
         }

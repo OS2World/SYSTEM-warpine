@@ -8,6 +8,7 @@ pub mod face;
 pub mod font;
 pub mod glyph_transform;
 pub mod damage;
+pub mod shadow;
 pub mod region;
 pub mod frame_stats;
 pub mod pacing;

@@ -20,7 +20,7 @@ use log::warn;
 
 use crate::desktop::client::DesktopLink;
 use crate::desktop::pixmap::{SharedPixmap, MAX_PIXMAP_DIM};
-use crate::desktop::proto::{Activation, Area, ClientMsg, Item, Update, MAX_DAMAGE, MAX_ITEMS};
+use crate::desktop::proto::{Activation, Area, ClientMsg, Item, Update, MAX_DAMAGE, MAX_ITEMS, SHADOW_MENU, SHADOW_NONE, SHADOW_PARTS, SHADOW_WHOLE};
 use crate::gui::cursor::CursorMark;
 use crate::gui::damage::Rect;
 use crate::loader::MutexExt;
@@ -166,7 +166,7 @@ impl RemoteDesktop {
             let local = p.moved_without_pulldown(-p.frame.x0, -p.frame.y0);
             self.scratch.clear();
             self.scratch.resize(w as usize * h as usize, desktop_bg());
-            draw_placed_frame(&mut self.scratch, w as usize, &local, &fb, f.chrome, Rect::at(0, 0, w, h));
+            draw_placed_frame(&mut self.scratch, w as usize, &local, &fb, f.chrome, Rect::at(0, 0, w, h), false);
             if let Some(c) = &f.cursor {
                 c.apply(&mut self.scratch, w as usize, (local.client.x0, local.client.y0), fb.height,
                         cursor_clip(&local));
@@ -210,7 +210,8 @@ impl RemoteDesktop {
         }
         let layer = self.frames.get(&p.hwnd).expect("present");
         items.push(Item { frame: p.hwnd, pixmap: layer.pixmap.id, x: p.frame.x0, y: p.frame.y0,
-                          parts: layer.parts.iter().map(|r| area(*r)).collect() });
+                          parts: layer.parts.iter().map(|r| area(*r)).collect(),
+                          shadow: if f.shadow { SHADOW_WHOLE } else { SHADOW_NONE } });
 
         // The open pull-down and its cascade follow the chrome.
         let menu = f.chrome.menu.as_ref();
@@ -235,7 +236,7 @@ impl RemoteDesktop {
         let dp = self.dp;
         let (hw, hh) = (g(w, dp).max(0) as usize, g(h, dp).max(0) as usize);
         let mut host = vec![desktop_bg(); hw * hh];
-        draw_placed_frame_at_scale(&mut host, hw, dp, (0, 0), local, fb, f.chrome, f.cursor.as_ref(), Rect::at(0, 0, w, h));
+        draw_placed_frame_at_scale(&mut host, hw, dp, (0, 0), local, fb, f.chrome, f.cursor.as_ref(), Rect::at(0, 0, w, h), false);
         (host, hw)
     }
 
@@ -266,7 +267,7 @@ impl RemoteDesktop {
         }
         if let Some((s, (w, h))) = slot.as_ref() && !rect.is_empty() {
             items.push(Item { frame: hwnd, pixmap: s.id, x: rect.x0, y: rect.y0,
-                              parts: vec![Area::new(0, 0, *w, *h)] });
+                              parts: vec![Area::new(0, 0, *w, *h)], shadow: SHADOW_MENU });
         }
     }
 
@@ -298,7 +299,8 @@ impl RemoteDesktop {
             self.overlay = Some((s, o.generation));
         }
         let (s, _) = self.overlay.as_ref()?;
-        Some(Item { frame: 0, pixmap: s.id, x: o.rect.x0, y: o.rect.y0, parts: o.parts.iter().map(|&p| area(p)).collect() })
+        Some(Item { frame: 0, pixmap: s.id, x: o.rect.x0, y: o.rect.y0, parts: o.parts.iter().map(|&p| area(p)).collect(),
+                    shadow: SHADOW_PARTS })
     }
 }
 

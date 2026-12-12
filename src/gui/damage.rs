@@ -8,7 +8,7 @@
 //! needs no SDL, so it is unit-tested directly.
 
 /// A half-open rectangle `[x0, x1) × [y0, y1)` in screen coordinates.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rect {
     pub x0: i32,
     pub y0: i32,

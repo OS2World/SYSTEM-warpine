@@ -18,8 +18,34 @@
 /// `HostNote`, ADR-0171 addenda; 18 `Hello` with the client's mount
 /// namespace and `Confine`, code review 2026-12-08; 19 …; 20 `Update::desktop`,
 /// the Workplace Shell's desktop frame, ADR-0190; 21 `Update::taskbar`, its
-/// Task Bar, ADR-0192).
-pub const PROTOCOL_VERSION: u32 = 22;
+/// Task Bar, ADR-0192; 23 `Item::shadow`, ADR-0195).
+pub const PROTOCOL_VERSION: u32 = 23;
+/// `Item::shadow`: no shadow (ADR-0195).
+pub const SHADOW_NONE: u8 = 0;
+/// `Item::shadow`: one shadow under the item's whole box (a frame, a
+/// pull-down).
+pub const SHADOW_WHOLE: u8 = 1;
+/// `Item::shadow`: one under each painted part (a pop-up menu and its
+/// cascades).
+pub const SHADOW_PARTS: u8 = 2;
+/// `Item::shadow`: a frame's open menu, shading as one group with the
+/// frame's open menus right after it (its pull-down and cascades).
+pub const SHADOW_MENU: u8 = 3;
+/// How far a shadow reaches past its moved box, in pels (ADR-0195).
+pub const SHADOW_SIZE: i32 = 18;
+/// How far a shadow is moved right.
+pub const SHADOW_DX: i32 = 2;
+/// How far a shadow is moved down.
+pub const SHADOW_DY: i32 = 4;
+
+/// Desktop area `a` with the shadow its box casts (ADR-0195): what a change
+/// of a shadowed box damages.
+pub fn shadow_grown(a: Area) -> Area {
+    if a.is_empty() { return a; }
+    let (l, t) = ((SHADOW_SIZE - SHADOW_DX).max(0), (SHADOW_SIZE - SHADOW_DY).max(0));
+    let (r, b) = (SHADOW_SIZE + SHADOW_DX, SHADOW_SIZE + SHADOW_DY);
+    Area::new(a.x.saturating_sub(l), a.y.saturating_sub(t), a.w.saturating_add(l + r), a.h.saturating_add(t + b))
+}
 /// Longest summary or body of a notification on the host's desktop, in
 /// bytes (255 characters of UTF-8, ADR-0171).
 pub const MAX_NOTIFICATION_TEXT: usize = 1024;
@@ -102,6 +128,8 @@ pub struct Item {
     pub x: i32,
     pub y: i32,
     pub parts: Vec<Area>,
+    /// The shadow the compositor draws under it (`SHADOW_*`, ADR-0195).
+    pub shadow: u8,
 }
 
 /// A client's report of its active frame (ADR-0108): the frame (0 if
@@ -515,6 +543,7 @@ impl Writer {
         let parts = &it.parts[..it.parts.len().min(MAX_PARTS)];
         self.u16(parts.len() as u16);
         for p in parts { self.area(p); }
+        self.u8(it.shadow);
     }
     fn activation(&mut self, a: &Activation) {
         self.u32(a.frame);
@@ -688,7 +717,9 @@ impl<'a> Reader<'a> {
         let (frame, pixmap, x, y) = (self.u32()?, self.u32()?, self.coord()?, self.coord()?);
         let n = self.count(MAX_PARTS)?;
         let parts = (0..n).map(|_| self.area()).collect::<Result<_, _>>()?;
-        Ok(Item { frame, pixmap, x, y, parts })
+        let shadow = self.u8()?;
+        if shadow > SHADOW_MENU { return Err(DecodeError::BadValue); }
+        Ok(Item { frame, pixmap, x, y, parts, shadow })
     }
     fn activation(&mut self) -> Result<Activation, DecodeError> {
         Ok(Activation { frame: self.u32()?, seq: self.u32()? })
@@ -1164,7 +1195,7 @@ mod tests {
     }
 
     fn client_msgs() -> Vec<ClientMsg> {
-        let item = Item { frame: 0x10_1000, pixmap: 3, x: -5, y: 40, parts: vec![Area::new(0, 0, 10, 20)] };
+        let item = Item { shadow: 0, frame: 0x10_1000, pixmap: 3, x: -5, y: 40, parts: vec![Area::new(0, 0, 10, 20)] };
         vec![
             ClientMsg::Hello { version: PROTOCOL_VERSION },
             ClientMsg::NewPixmap { id: 7, width: 640, height: 480 },
@@ -1341,7 +1372,7 @@ mod tests {
         // Coordinates out of range.
         let far = ClientMsg::WarpPointer { x: MAX_COORD + 1, y: 0 };
         assert_eq!(ClientMsg::decode(&far.encode()), Err(DecodeError::BadValue));
-        let item = Item { frame: 1, pixmap: 1, x: i32::MIN, y: 0, parts: vec![] };
+        let item = Item { shadow: 0, frame: 1, pixmap: 1, x: i32::MIN, y: 0, parts: vec![] };
         let u = ClientMsg::Update(Update { items: vec![item], ..Update::default() });
         assert_eq!(ClientMsg::decode(&u.encode()), Err(DecodeError::BadValue));
         // A window word of an odd size, an unknown call, an overlong class name.
@@ -1381,7 +1412,7 @@ mod tests {
 
     #[test]
     fn the_largest_update_fits_in_a_packet() {
-        let item = Item { frame: 1, pixmap: 1, x: 0, y: 0, parts: vec![Area::default(); MAX_PARTS] };
+        let item = Item { shadow: 0, frame: 1, pixmap: 1, x: 0, y: 0, parts: vec![Area::default(); MAX_PARTS] };
         let u = Update { active: Activation { frame: 1, seq: 1 }, raised: vec![1; MAX_RAISED], lowered: vec![1; MAX_RAISED],
                          items: vec![item.clone(); MAX_ITEMS],
                          damage: vec![(1, Area::default()); MAX_DAMAGE], overlay: Some(item), desktop: 1, taskbar: 1, taskbar_strip: 1 };
