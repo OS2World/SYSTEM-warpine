@@ -17,8 +17,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Shared semaphore slots fuzzed** (ADR-0112): the slot codec of the session's semaphore segment, which every process of the session writes, moved into `session_records.rs` (with the small types it records, re-exported where they were), so the `session_records` fuzz target decodes and round-trips slots too (5 minutes, 78 M runs, nothing found).
 - **The Task Bar's Warpine button** draws its label in IBM Plex Serif Bold Italic (ADR-0192 addendum); the README's desktop picture is retaken.
 
+### Security
+
+- **A desktop client could make the desktop server allocate gigabytes** (code review of round four): on the GPU path, a shadow group's or a narrow box's picture was sized from the client's raw part rectangles; boxes are now cut to the screen's reach first, which changes no pel drawn.
+
 ### Fixed
 
+- **From the code review of round four:** a view frame registered by `wpRegisterView` without a use item kept its freed object (every view frame naming an object now forgets it when it goes); the LaunchPad's use item could be freed twice by its bar's thread and the thread freeing it; two threads registering one view frame could both subclass it; a menu's shadow was skipped on a partial repaint at display scales; exception records Warpine allocates could be freed by the program (`alloc_kept` now).
 - **A frame made before the Task Bar's work area was known** (ADR-0192): a program whose first frame was placed right after it connected, before the desktop server told it the work area, placed it from the screen's top, under the bar. When the work area arrives, a frame still at its default place moves to the same place in the work area; one the program moved or sized stays.
 - **The switch list:** `WinSwitchToProgram` (and the Window List) restores a minimized frame instead of showing it still minimized, and a thread's end sends its switch-list changes at once rather than with another thread's next call.
 - **A program that keeps stopping to read its input no longer stalls the desktop for 5 s each time** (ADR-0160 addendum): once found stalled, its unread clicks and keys hold the others' input for 1 s at most; programs never found stalled keep the strict input order. **`WinSetFocus` sends `WM_SETFOCUS` to another thread's window** too, as a send across threads (it was posted).

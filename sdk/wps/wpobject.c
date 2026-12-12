@@ -258,6 +258,7 @@ SOM_Scope void SOMLINK wpobj_wpUnInitData( WPObject *somSelf )
      * rule 8). A freed object's are closed already: nothing is left. */
     close_views( somSelf, TRUE );
     destroy_views( somSelf );
+    wrp_wps_forget_view_object( somSelf );
     wrp_wps_close_pickers( somSelf );
     /* Out of every container first (its use items are wpAllocMem's). */
     while( ( u = _wpFindUseItem( somSelf, USAGE_RECORD, NULL ) ) != NULL ) {
@@ -1049,6 +1050,7 @@ SOM_Scope void SOMLINK wpobj_somDestruct( WPObject *somSelf, octet doFree, somDe
      * uninitialized without somDestruct: nothing is left then. */
     close_views( somSelf, TRUE );
     destroy_views( somSelf );
+    wrp_wps_forget_view_object( somSelf );
     wrp_wps_close_pickers( somSelf );
     wrp_wps_unregister( somSelf );
     live_remove( somSelf );

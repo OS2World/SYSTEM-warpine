@@ -192,8 +192,11 @@ impl super::Loader {
         params: &[u32],
     ) -> Option<(u32, u32, Vec<u32>)> {
         let mut mem = self.shared.mem_mgr.lock_or_recover();
-        let exc_report = mem.alloc(EXCEPTION_REPORT_SIZE)?;
-        let Some(ctx_record) = mem.alloc(CONTEXT_RECORD_SIZE) else {
+        // Kept from the program's DosFreeMem, as Warpine's other records
+        // (code review, round four: a handler could free them, and the
+        // block went to something else before Warpine freed it again).
+        let exc_report = mem.alloc_kept(EXCEPTION_REPORT_SIZE)?;
+        let Some(ctx_record) = mem.alloc_kept(CONTEXT_RECORD_SIZE) else {
             mem.free(exc_report);
             return None;
         };

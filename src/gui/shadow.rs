@@ -127,6 +127,17 @@ pub fn group_extent(boxes: &[Rect]) -> Rect {
     boxes.iter().fold(Rect::EMPTY, |r, &b| if r.is_empty() { extent(b) } else { r.union(&extent(b)) })
 }
 
+/// `boxes` cut to what can shade `screen`: each box intersected with the
+/// screen grown by the shadow's whole reach ([`MARGIN`]). An edge farther
+/// off than that changes no pel of the screen (its blur there is whole),
+/// so the shadow drawn is the same; what is built for it is bounded by the
+/// screen (code review, round four: a desktop client's part of 2^24 pels
+/// made the server build a picture of gigabytes).
+pub fn clip_boxes(boxes: &[Rect], screen: Rect) -> Vec<Rect> {
+    let area = Rect::new(screen.x0 - MARGIN, screen.y0 - MARGIN, screen.x1 + MARGIN, screen.y1 + MARGIN);
+    boxes.iter().map(|b| b.intersect(&area)).filter(|b| !b.is_empty()).collect()
+}
+
 /// `pel` darkened by `alpha` (of 255), as blending black over it does.
 pub fn darken(pel: u32, alpha: u32) -> u32 {
     let k = 255 - alpha.min(255);
@@ -310,6 +321,21 @@ mod tests {
         let at = |x: i32, y: i32| px[((y - ext.y0) as u32 * pw + (x - ext.x0) as u32) as usize] >> 24;
         assert_eq!(at(62, 62), group_alpha_at(&[menu, cascade], 62.5, 62.5));
         assert_eq!((pw, ph), (ext.width() as u32, ext.height() as u32));
+    }
+
+    /// A huge box is cut to the screen's reach, and the shadow it casts on
+    /// the screen is the same.
+    #[test]
+    fn huge_boxes_are_cut_to_the_screens_reach() {
+        let screen = Rect::at(0, 0, 200, 100);
+        let huge = Rect::new(-(1 << 24), 50, 1 << 24, 60);
+        let cut = clip_boxes(&[huge, Rect::at(5000, 5000, 10, 10)], screen);
+        assert_eq!(cut.len(), 1, "a box out of reach casts nothing here");
+        let (_, (w, h), _) = group_picture(&cut, 1.0);
+        assert!(w <= 200 + 4 * MARGIN as u32 && h <= 100 + 4 * MARGIN as u32, "{w} x {h}");
+        for (x, y) in [(0.5, 70.5), (100.5, 65.5), (199.5, 40.5)] {
+            assert_eq!(group_alpha_at(&cut, x, y), group_alpha_at(&[huge], x, y), "({x}, {y})");
+        }
     }
 
     #[test]

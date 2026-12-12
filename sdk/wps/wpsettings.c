@@ -172,23 +172,48 @@ static MRESULT EXPENTRY view_frame_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARA
 
 void wrp_wps_view_frame( WPObject *obj, HWND frame )
 {
-    WrpViewFrame *f, *g;
-    /* Once only: wpRegisterView reaches every view, libwps's own too. */
-    DosEnterCritSec();
-    for( g = view_frames; g && g->frame != frame; g = g->next ) ;
-    DosExitCritSec();
-    if( g ) return;
-    f = (WrpViewFrame *)SOMMalloc( sizeof( *f ) );
+    WrpViewFrame *f = (WrpViewFrame *)SOMMalloc( sizeof( *f ) ), *g;
+    PFNWP         old;
     if( !f ) return;
     f->frame = frame;
     f->obj = obj;
-    if( !( f->old = WinSubclassWindow( frame, view_frame_proc ) ) ) {
+    /* Once only (wpRegisterView reaches every view, libwps's own too),
+     * checked and listed in one critical section, so two threads cannot
+     * both subclass it (code review, round four: the second's "old"
+     * procedure would have been view_frame_proc itself). Listed with the
+     * procedure it has now, which the subclass replaces. */
+    DosEnterCritSec();
+    for( g = view_frames; g && g->frame != frame; g = g->next ) ;
+    if( !g ) {
+        f->old = (PFNWP)WinQueryWindowPtr( frame, QWP_PFNWP );
+        f->next = view_frames;
+        view_frames = f;
+    }
+    DosExitCritSec();
+    if( g ) {
         SOMFree( f );
         return;
     }
+    old = WinSubclassWindow( frame, view_frame_proc );
     DosEnterCritSec();
-    f->next = view_frames;
-    view_frames = f;
+    if( old ) f->old = old;
+    DosExitCritSec();
+    if( !old ) {
+        /* Not subclassed: unlisted (WM_DESTROY never reaches us to free it). */
+        WrpViewFrame **link;
+        DosEnterCritSec();
+        for( link = &view_frames; *link && *link != f; link = &( *link )->next ) ;
+        if( *link ) *link = f->next;
+        DosExitCritSec();
+        SOMFree( f );
+    }
+}
+
+void wrp_wps_forget_view_object( WPObject *obj )
+{
+    WrpViewFrame *f;
+    DosEnterCritSec();
+    for( f = view_frames; f; f = f->next ) if( f->obj == obj ) f->obj = 0;
     DosExitCritSec();
 }
 

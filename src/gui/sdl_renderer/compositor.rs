@@ -97,16 +97,19 @@ struct Shades {
     groups: HashMap<Vec<Rect>, Texture<'static>>,
     used: std::collections::HashSet<Vec<Rect>>,
     dp: f64,
+    /// The canvas in pels: boxes are cut to its reach (`shadow::clip_boxes`).
+    screen: Rect,
 }
 
 impl Shades {
     fn new() -> Shades {
-        Shades { slices: None, groups: HashMap::new(), used: Default::default(), dp: 0.0 }
+        Shades { slices: None, groups: HashMap::new(), used: Default::default(), dp: 0.0, screen: Rect::EMPTY }
     }
 
     /// Before drawing a frame at `dp`: the pictures made again for a new
     /// scale, and group pictures not drawn last time dropped.
-    fn begin(&mut self, creator: &'static TextureCreator<WindowContext>, dp: f64) {
+    fn begin(&mut self, creator: &'static TextureCreator<WindowContext>, dp: f64, (w, h): (u32, u32)) {
+        self.screen = Rect::at(0, 0, w.min(i32::MAX as u32) as i32, h.min(i32::MAX as u32) as i32);
         if self.dp != dp || self.slices.is_none() {
             self.slices = ShadowPicture::new(creator, dp);
             self.groups.clear();
@@ -118,6 +121,10 @@ impl Shades {
 
     /// Draw the shadow of `boxes`, shading as one group, on `canvas`.
     fn draw(&mut self, canvas: &mut Canvas<Window>, creator: &'static TextureCreator<WindowContext>, boxes: &[Rect]) {
+        // A client's boxes may be any size: only their part within the
+        // screen's reach is drawn (code review, round four).
+        let boxes = crate::gui::shadow::clip_boxes(boxes, self.screen);
+        let boxes = boxes.as_slice();
         match boxes {
             [] => {}
             [b] if !crate::gui::shadow::slice_places(*b).is_empty() => if let Some(s) = &self.slices { s.draw(canvas, *b) },
@@ -1297,7 +1304,7 @@ impl LayeredCompositor {
     fn draw(&mut self) {
         self.canvas.set_draw_color(bg_color());
         self.canvas.clear();
-        self.shades.begin(self.creator, self.dp);
+        self.shades.begin(self.creator, self.dp, (self.width, self.height));
         for item in &self.draw_list {
             let Some(layer) = self.layers.get(&item.hwnd) else { continue };
             if let Some(b) = item.shadow { self.shades.draw(&mut self.canvas, self.creator, &[b]); }
@@ -1611,7 +1618,7 @@ impl TextureCompositor {
         self.canvas.set_draw_color(bg_color());
         self.canvas.clear();
         let dp = f64::from(scale::active_dp());
-        self.shades.begin(self.creator, dp);
+        self.shades.begin(self.creator, dp, (self.width, self.height));
         for item in &self.drawn {
             let Some(t) = self.textures.get(&item.key) else { continue };
             for group in &item.shadows { self.shades.draw(&mut self.canvas, self.creator, group); }

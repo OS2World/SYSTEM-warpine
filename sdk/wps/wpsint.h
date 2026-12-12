@@ -222,6 +222,10 @@ ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi );
 ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind );
 ULONG wrp_wps_view_buttons( WPObject *obj );
 void  wrp_wps_view_frame( WPObject *obj, HWND frame );
+/* Every view frame still naming `obj` (its object freed) forgets it, so no
+ * later message reads it (code review, round four: a frame registered by
+ * wpRegisterView without a use item kept it). */
+void  wrp_wps_forget_view_object( WPObject *obj );
 /* A folder's view (wpfolder.c); with `desktop`, the session desktop's
  * icon view, the Workplace Shell's alone (ADR-0190). */
 HWND  wrp_wps_open_folder_view( void *folder, ULONG ulView, BOOL desktop );

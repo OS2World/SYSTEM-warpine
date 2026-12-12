@@ -1023,10 +1023,18 @@ fn open_menus(p: &FramePlacement, m: &MenuChrome) -> Vec<Rect> {
 fn draw_placed_frame_at_scale(host: &mut [u32], hw: usize, dp: f64, origin: (i32, i32), p: &FramePlacement,
                               fb: &mut Surface, chrome: &ChromeCache, cursor: Option<&CursorMark>, clip: Rect,
                               shadows: bool) {
-    // The menus' shadows reach past the frame's extent (ADR-0195).
+    // The menus' shadows reach past the frame's extent (ADR-0195): a clip
+    // that misses the extent still draws them (code review, round four: a
+    // repaint of the shadow alone skipped it); otherwise they are drawn
+    // after the frame's body, before the menus, below.
     let shade_clip = clip;
     let clip = clip.intersect(&p.extent());
-    if clip.is_empty() { return; }
+    if clip.is_empty() {
+        if shadows && let Some(m) = &chrome.menu {
+            super::shadow::draw_group(host, hw, dp, origin, &open_menus(p, m), shade_clip);
+        }
+        return;
+    }
     let c0 = (p.client.x0, p.client.y0);
     let shown = p.client.intersect(&Rect::at(c0.0, c0.1, fb.width as i32, fb.height as i32)).intersect(&clip);
     if !shown.is_empty() {

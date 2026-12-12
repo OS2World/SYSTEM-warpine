@@ -1026,9 +1026,6 @@ impl super::Loader {
         }
     }
 
-    /// Where `hps` draws and its current attributes; `None` for an unknown
-    /// presentation space. One with neither a window nor a bitmap has
-    /// `DrawTarget::None`, which [`Loader::draw_to`] ignores.
     /// [`Self::ps_target`] for a call that draws: a PS that is gone
     /// (another thread's `GpiDestroyPS` since the call's own check) fails
     /// it with `PMERR_INV_HPS` recorded, the lookup being the one locked
@@ -1042,6 +1039,9 @@ impl super::Loader {
         t
     }
 
+    /// Where `hps` draws and its current attributes; `None` for an unknown
+    /// presentation space. One with neither a window nor a bitmap has
+    /// `DrawTarget::None`, which [`Loader::draw_to`] ignores.
     pub(super) fn ps_target(&self, hps: u32) -> Option<PsTarget> {
         let wm = self.shared.window_mgr.lock_or_recover();
         let target = wm.ps_draw_target(hps)?;

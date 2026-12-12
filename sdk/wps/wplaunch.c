@@ -125,6 +125,20 @@ static void fit_bar( WPLaunchPad *lp )
     WinInvalidateRect( d->bar, NULL, TRUE );
 }
 
+/* The bar's use item taken from its client's window words, once: the
+ * bar's thread (WM_DESTROY) and the thread freeing its object
+ * (wpUnInitData) may both reach for it (code review, round four), and
+ * only the one that took it frees it. */
+static PUSEITEM take_bar_use( HWND client )
+{
+    PUSEITEM u;
+    DosEnterCritSec();
+    u = (PUSEITEM)WinQueryWindowPtr( client, QW_BAR_USE );
+    if( u ) WinSetWindowPtr( client, QW_BAR_USE, NULL );
+    DosExitCritSec();
+    return( u );
+}
+
 static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     WPLaunchPad     *lp = (WPLaunchPad *)WinQueryWindowPtr( hwnd, QW_BAR_OBJ );
@@ -249,12 +263,11 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
         return( 0 );
     case WM_DESTROY: {
-        PUSEITEM u = (PUSEITEM)WinQueryWindowPtr( hwnd, QW_BAR_USE );
+        PUSEITEM u = take_bar_use( hwnd );
         if( lp && u ) {
             _wpDeleteFromObjUseList( lp, u );
             _wpFreeMem( lp, (PBYTE)u );
         }
-        WinSetWindowPtr( hwnd, QW_BAR_USE, NULL );
         if( dragged == hwnd ) {
             dragged = NULLHANDLE;
             WinSetCapture( HWND_DESKTOP, NULLHANDLE );
@@ -403,11 +416,10 @@ SOM_Scope void SOMLINK wplp_wpUnInitData( WPLaunchPad *somSelf )
     WPLaunchPadData *d = WPLaunchPadGetData( somSelf );
     if( d->bar ) {
         HWND     client = WinWindowFromID( d->bar, FID_CLIENT );
-        PUSEITEM u = client ? (PUSEITEM)WinQueryWindowPtr( client, QW_BAR_USE ) : NULL;
+        PUSEITEM u = client ? take_bar_use( client ) : NULL;
         if( u ) {
             _wpDeleteFromObjUseList( somSelf, u );
             _wpFreeMem( somSelf, (PBYTE)u );
-            WinSetWindowPtr( client, QW_BAR_USE, NULL );
         }
         if( client ) WinSetWindowPtr( client, QW_BAR_OBJ, NULL );
         WinDestroyWindow( d->bar );
