@@ -117,6 +117,12 @@ void      wrp_wps_checked( const char *where );
  * WM_WRPCLOSEVIEW; FALSE when the frame is not one of libwps's views
  * (wpsettings.c). */
 BOOL      wrp_wps_close_view_later( HWND frame );
+/* Whether `frame` is the Workplace Shell's desktop view (not one libwps
+ * subclasses as a view). */
+BOOL      wrp_wps_is_desktop_view( HWND frame );
+/* A folder view's client forgets its folder (its object freed on another
+ * thread): nothing of it is read again (ADR-0191 rule 8). */
+void      wrp_wps_forget_view_folder( HWND frame );
 /* Whether `obj` is live; the caller is in the critical section. */
 BOOL      wrp_wps_live_locked( WPObject *obj );
 /* Its parts, called in the critical section: each awake object with a

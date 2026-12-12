@@ -1216,7 +1216,12 @@ static void launchpad_checks( void )
         bar = _wpViewObject( (WPObject *)lp, NULLHANDLE, OPEN_CONTENTS, 0 );
         if( bar ) WinUpdateWindow( bar );
         check( "launchpad junk: its bar shows a button of no object", bar && WinIsWindow( hab, bar ) );
+        /* The bar is an open view (round four): listed in the object's
+         * use list, and wpClose closes it rather than ending the program. */
+        check( "launchpad: its bar is an open view", _wpFindUseItem( (WPObject *)lp, USAGE_OPENVIEW, NULL ) != NULL );
         _wpClose( (WPObject *)lp );
+        check( "launchpad: wpClose closes its bar", bar && !WinIsWindow( hab, bar )
+               && _wpFindUseItem( (WPObject *)lp, USAGE_OPENVIEW, NULL ) == NULL );
     }
     _wpFree( (WPObject *)lp );
 }

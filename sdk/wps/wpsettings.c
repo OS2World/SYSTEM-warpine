@@ -172,7 +172,13 @@ static MRESULT EXPENTRY view_frame_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARA
 
 void wrp_wps_view_frame( WPObject *obj, HWND frame )
 {
-    WrpViewFrame *f = (WrpViewFrame *)SOMMalloc( sizeof( *f ) );
+    WrpViewFrame *f, *g;
+    /* Once only: wpRegisterView reaches every view, libwps's own too. */
+    DosEnterCritSec();
+    for( g = view_frames; g && g->frame != frame; g = g->next ) ;
+    DosExitCritSec();
+    if( g ) return;
+    f = (WrpViewFrame *)SOMMalloc( sizeof( *f ) );
     if( !f ) return;
     f->frame = frame;
     f->obj = obj;
@@ -217,7 +223,11 @@ BOOL wrp_wps_close_view_later( HWND frame )
         }
     }
     DosExitCritSec();
-    if( found ) WinPostMsg( frame, WM_WRPCLOSEVIEW, 0, 0 );
+    if( found ) {
+        /* A folder view's client lets go of the folder at once. */
+        wrp_wps_forget_view_folder( frame );
+        WinPostMsg( frame, WM_WRPCLOSEVIEW, 0, 0 );
+    }
     return( found );
 }
 

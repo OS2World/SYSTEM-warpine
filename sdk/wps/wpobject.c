@@ -1245,6 +1245,10 @@ SOM_Scope BOOL SOMLINK wpobj_wpRegisterView( WPObject *somSelf, HWND hwndFrame, 
         n += 3 + v;
     }
     text[n] = '\0';
+    /* Every view's frame known to libwps, a program's own class's too, so
+     * a free on another thread reaches it (ADR-0191 rule 8, round four);
+     * not the desktop's, which stays as it is. */
+    if( !wrp_wps_is_desktop_view( hwndFrame ) ) wrp_wps_view_frame( somSelf, hwndFrame );
     return( WinSetWindowText( hwndFrame, text ) );
 }
 

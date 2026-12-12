@@ -835,6 +835,19 @@ void wrp_wps_set_desktop_inset( ULONG top )
     desktop_top_inset = top;
 }
 
+BOOL wrp_wps_is_desktop_view( HWND frame )
+{
+    return( frame && frame == desktop_view );
+}
+
+void wrp_wps_forget_view_folder( HWND frame )
+{
+    HWND client = WinWindowFromID( frame, FID_CLIENT );
+    char cls[sizeof( FOLDER_VIEW_CLASS ) + 1];
+    if( !client || !WinQueryClassName( client, sizeof( cls ), cls ) || strcmp( cls, FOLDER_VIEW_CLASS ) ) return;
+    WinSetWindowPtr( client, QW_FOLDER, NULL );
+}
+
 static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     WPFolder *folder = (WPFolder *)WinQueryWindowPtr( hwnd, QW_FOLDER );

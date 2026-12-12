@@ -35,6 +35,9 @@
 #define LP_KEY_PLACE   2
 #define BAR_CLASS      "WrpLaunchPadBar"
 #define QW_BAR_OBJ     0
+/* The bar's use item (USAGE_OPENVIEW), after its object and its button's
+ * handle. */
+#define QW_BAR_USE     ( sizeof( PVOID ) + sizeof( ULONG ) )
 #define BUTTON_CX      44
 #define BUTTON_CY      44
 #define ICON_AT        6
@@ -241,13 +244,24 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         DrgFreeDraginfo( di );
         return( 0 );
     }
-    case WM_DESTROY:
+    case WM_CLOSE:
+        /* Its view closed (wpClose): the bar goes, not the program. */
+        WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
+        return( 0 );
+    case WM_DESTROY: {
+        PUSEITEM u = (PUSEITEM)WinQueryWindowPtr( hwnd, QW_BAR_USE );
+        if( lp && u ) {
+            _wpDeleteFromObjUseList( lp, u );
+            _wpFreeMem( lp, (PBYTE)u );
+        }
+        WinSetWindowPtr( hwnd, QW_BAR_USE, NULL );
         if( dragged == hwnd ) {
             dragged = NULLHANDLE;
             WinSetCapture( HWND_DESKTOP, NULLHANDLE );
         }
         if( d ) d->bar = NULLHANDLE;
         break;
+    }
     }
     return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
 }
@@ -263,10 +277,25 @@ static HWND open_bar( WPLaunchPad *lp )
         WinSetWindowPos( d->bar, HWND_TOP, 0, 0, 0, 0, SWP_SHOW | SWP_ZORDER | SWP_ACTIVATE );
         return( d->bar );
     }
-    WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), BAR_CLASS, bar_proc, CS_SIZEREDRAW, sizeof( PVOID ) + sizeof( ULONG ) );
+    WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), BAR_CLASS, bar_proc, CS_SIZEREDRAW, 2 * sizeof( PVOID ) + sizeof( ULONG ) );
     if( !( d->bar = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, BAR_CLASS, _wpQueryTitle( lp ), 0, NULLHANDLE, 0, &client ) ) )
         return( NULLHANDLE );
     WinSetWindowPtr( client, QW_BAR_OBJ, lp );
+    /* An open view of its object (round four): wpClose closes it, and a
+     * free on another thread reaches it. */
+    {
+        PUSEITEM  u = (PUSEITEM)_wpAllocMem( lp, sizeof( USEITEM ) + sizeof( VIEWITEM ), NULL );
+        if( u ) {
+            PVIEWITEM v = (PVIEWITEM)( u + 1 );
+            memset( u, 0, sizeof( USEITEM ) + sizeof( VIEWITEM ) );
+            u->type = USAGE_OPENVIEW;
+            v->view = OPEN_DEFAULT;
+            v->handle = d->bar;
+            _wpAddToObjUseList( lp, u );
+            WinSetWindowPtr( client, QW_BAR_USE, u );
+        }
+        _wpRegisterView( lp, d->bar, NULL );
+    }
     fit_bar( lp );
     /* Where it was left, else centred near the bottom of the screen
      * (Warpine's choice, unverified). */
@@ -373,7 +402,13 @@ SOM_Scope void SOMLINK wplp_wpUnInitData( WPLaunchPad *somSelf )
 {
     WPLaunchPadData *d = WPLaunchPadGetData( somSelf );
     if( d->bar ) {
-        HWND client = WinWindowFromID( d->bar, FID_CLIENT );
+        HWND     client = WinWindowFromID( d->bar, FID_CLIENT );
+        PUSEITEM u = client ? (PUSEITEM)WinQueryWindowPtr( client, QW_BAR_USE ) : NULL;
+        if( u ) {
+            _wpDeleteFromObjUseList( somSelf, u );
+            _wpFreeMem( somSelf, (PBYTE)u );
+            WinSetWindowPtr( client, QW_BAR_USE, NULL );
+        }
         if( client ) WinSetWindowPtr( client, QW_BAR_OBJ, NULL );
         WinDestroyWindow( d->bar );
         d->bar = NULLHANDLE;
