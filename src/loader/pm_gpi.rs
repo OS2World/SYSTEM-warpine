@@ -332,7 +332,7 @@ impl super::Loader {
                 let (h_round, v_round) = (read_stack(16) as i32, read_stack(20) as i32);
                 if h_round < 0 || v_round < 0 { return self.pm_fail(vcpu_id, PMERR_INV_BOX_ROUNDING_PARM); }
                 let Some((x2, y2)) = self.read_pointl(pptl) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
-                let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(GPI_ERROR) };
+                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 let (x1, y1) = t.pos;
                 // Rounded corners: quarter ellipses of these full axes
                 // (the PM Reference); none when either is 0.
@@ -363,7 +363,7 @@ impl super::Loader {
                 let hps = read_stack(4);
                 let pptl = read_stack(8);
                 let Some((x2, y2)) = self.read_pointl(pptl) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
-                let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(GPI_ERROR) };
+                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::To(vec![t.dev((x2, y2))])) {
                     if r == GPI_OK { self.set_current_pos(hps, (x2, y2)); }
                     return ApiResult::Normal(r);
@@ -400,7 +400,7 @@ impl super::Loader {
             389 => {
                 // GpiErase(HPS hps)
                 let hps = read_stack(4);
-                let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(GPI_ERROR) };
+                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 self.draw_ps(&t, DrawOp::Clear);
                 ApiResult::Normal(GPI_OK)
             }
@@ -482,7 +482,7 @@ impl super::Loader {
                 let pptl = read_stack(8);
                 let (Some(x), Some(y)) = (self.guest_read::<i32>(pptl), self.guest_read::<i32>(pptl.wrapping_add(4)))
                     else { return ApiResult::Normal(GPI_ERROR) };
-                let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(GPI_ERROR) };
+                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 let (x, y) = t.dev((x, y)); // world coordinates
                 self.draw_ps(&t, DrawOp::Pel { x, y, color: t.color, mix: t.mix });
                 ApiResult::Normal(GPI_OK)
@@ -774,7 +774,7 @@ impl super::Loader {
                 if !(DRO_FILL..=DRO_OUTLINEFILL).contains(&control) || mult < 0.0 {
                     return ApiResult::Normal(GPI_ERROR);
                 }
-                let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(GPI_ERROR) };
+                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 let points = if t.xform.identity {
                     pm_shapes::full_arc(t.pos, t.arc_params, mult)
                 } else {
@@ -799,7 +799,7 @@ impl super::Loader {
                 let (mult, start, sweep) = (pm_shapes::fixed(read_stack(12)), pm_shapes::fixed(read_stack(16)),
                                             pm_shapes::fixed(read_stack(20)));
                 if mult < 0.0 || sweep < 0.0 { return ApiResult::Normal(GPI_ERROR); }
-                let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(GPI_ERROR) };
+                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 let world = pm_shapes::partial_arc(center, t.arc_params, mult, start, sweep);
                 let end = *world.last().unwrap_or(&t.pos);
                 // The arc in device pels, generated there (not mapped point
@@ -831,7 +831,7 @@ impl super::Loader {
                 let (hps, pptl) = (read_stack(4), read_stack(8));
                 let (Some(p1), Some(p2)) = (self.read_pointl(pptl), self.read_pointl(pptl.wrapping_add(8)))
                     else { return ApiResult::Normal(GPI_ERROR) };
-                let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(GPI_ERROR) };
+                let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 let path = if t.xform.identity {
                     pm_shapes::point_arc(t.pos, p1, p2, t.arc_params)
                 } else {
@@ -1029,6 +1029,19 @@ impl super::Loader {
     /// Where `hps` draws and its current attributes; `None` for an unknown
     /// presentation space. One with neither a window nor a bitmap has
     /// `DrawTarget::None`, which [`Loader::draw_to`] ignores.
+    /// [`Self::ps_target`] for a call that draws: a PS that is gone
+    /// (another thread's `GpiDestroyPS` since the call's own check) fails
+    /// it with `PMERR_INV_HPS` recorded, the lookup being the one locked
+    /// check its drawing acts on (ADR-0191 rule 2, round four: the call
+    /// returned `GPI_ERROR` with no error).
+    pub(super) fn ps_target_checked(&self, hps: u32) -> Option<PsTarget> {
+        let t = self.ps_target(hps);
+        if t.is_none() {
+            self.pm_error(super::interrupt::current_vcpu().unwrap_or(0), PMERR_INV_HPS);
+        }
+        t
+    }
+
     pub(super) fn ps_target(&self, hps: u32) -> Option<PsTarget> {
         let wm = self.shared.window_mgr.lock_or_recover();
         let target = wm.ps_draw_target(hps)?;
@@ -1194,7 +1207,7 @@ impl super::Loader {
             return GPI_ERROR;
         };
         let last = pts[pts.len() - 1];
-        let Some(t) = self.ps_target(hps) else { return GPI_ERROR };
+        let Some(t) = self.ps_target_checked(hps) else { return GPI_ERROR };
         let pts = t.xform.pts(&pts);
         if let Some(r) = self.figure_part(tid, hps, super::pm_area::Part::To(pts.clone())) {
             if r == GPI_OK { self.set_current_pos(hps, last); }
@@ -1356,6 +1369,16 @@ mod tests {
     fn test_font_metrics_key_constants() {
         const { assert!(super::FM_SIZE <= 256, "FONTMETRICS fits in a reasonable buffer") };
         assert!(super::FATTRS_OFF_FACENAME + super::FACESIZE as u32 <= super::FATTRS_OFF_MAXBASELINEEXT);
+    }
+
+    /// A drawing call whose PS another thread destroyed since its own check
+    /// fails with the error recorded (ADR-0191 rule 2, round four).
+    #[test]
+    fn a_drawing_call_on_a_ps_gone_since_its_check_records_an_error() {
+        let loader = Loader::new_mock();
+        loader.shared.pm_errors.take(0);
+        assert!(loader.ps_target_checked(0xDEAD_0001).is_none());
+        assert_eq!(loader.shared.pm_errors.take(0) & 0xFFFF, crate::loader::PMERR_INV_HPS);
     }
 
     #[test]

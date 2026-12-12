@@ -1836,17 +1836,35 @@ impl Loader {
         let size = size.next_multiple_of(4);
         let total = u64::from(size) * u64::from(n);
         if n == 0 || total > MAX_ALLOC_BYTES { return 0; }
-        let Some((fits, room)) = self.with_cnr(hwnd, |s, _| (s.heap.fits(size, n), s.heap.has_room(n))) else { return 0 };
-        if !room { return 0; }
-        if !fits {
-            let bytes = (total as u32).max(CNR_ARENA_BYTES);
-            let Some(base) = self.alloc_for_warpine(bytes) else { return 0 };
-            if self.with_cnr(hwnd, |s, _| s.heap.add_arena(base, bytes)).is_none() {
-                self.shared.mem_mgr.lock_or_recover().free(base);
-                return 0;
+        // Whether they fit and their carving under one lock (ADR-0191 rule
+        // 2, round four: another thread's allocation between the check and
+        // the carve took the room, and this one failed).
+        enum Step { Carved(Vec<u32>), NeedsArena, Refused }
+        let first = self.with_cnr(hwnd, |s, _| {
+            if !s.heap.has_room(n) { return Step::Refused; }
+            if !s.heap.fits(size, n) { return Step::NeedsArena; }
+            s.heap.carve(kind, size, n).map_or(Step::Refused, Step::Carved)
+        });
+        let addrs = match first {
+            None | Some(Step::Refused) => return 0,
+            Some(Step::Carved(a)) => a,
+            Some(Step::NeedsArena) => {
+                // The arena allocated outside the window manager's lock,
+                // then added and carved from under one.
+                let bytes = (total as u32).max(CNR_ARENA_BYTES);
+                let Some(base) = self.alloc_for_warpine(bytes) else { return 0 };
+                let carved = self.with_cnr(hwnd, |s, _| {
+                    s.heap.add_arena(base, bytes);
+                    s.heap.carve(kind, size, n)
+                });
+                match carved {
+                    Some(Some(a)) => a,
+                    // The container went away: the arena is not its.
+                    None => { self.shared.mem_mgr.lock_or_recover().free(base); return 0; }
+                    Some(None) => return 0,
+                }
             }
-        }
-        let Some(addrs) = self.with_cnr(hwnd, |s, _| s.heap.carve(kind, size, n)).flatten() else { return 0 };
+        };
         for (i, &a) in addrs.iter().enumerate() {
             if let Some(mut m) = self.guest_slice_mut(a, size as usize) { m.fill(0); }
             let _ = self.guest_write::<u32>(a, cb);

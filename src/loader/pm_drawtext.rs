@@ -169,7 +169,7 @@ impl super::Loader {
             return ApiResult::Normal(layout.count as u32);
         }
 
-        let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(0) };
+        let Some(t) = self.ps_target_checked(hps) else { return ApiResult::Normal(0) };
         let (fg, bg) = if flags & DT_TEXTATTRS != 0 {
             (t.color, t.back_color)
         } else {

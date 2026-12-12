@@ -364,7 +364,7 @@ impl super::Loader {
     /// stretched or compressed by nearest-pel sampling.
     fn blit(&self, hps: u32, target: Rect64, src: BlitSource, src_rect: Rect64, rop: u32) -> u32 {
         let Ok(rop) = u8::try_from(rop) else { return GPI_ERROR };
-        let Some(pt) = self.ps_target(hps) else { return GPI_ERROR };
+        let Some(pt) = self.ps_target_checked(hps) else { return GPI_ERROR };
         if matches!(src, BlitSource::None) && rop_uses_source(rop) { return GPI_ERROR; }
         let (surface, extent) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();

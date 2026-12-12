@@ -619,7 +619,7 @@ impl super::Loader {
     }
 
     fn draw_string(&self, hps: u32, bytes: &[u8], call: StringCall) -> u32 {
-        let Some(t) = self.ps_target(hps) else { return GPI_ERROR };
+        let Some(t) = self.ps_target_checked(hps) else { return GPI_ERROR };
         let attrs = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.text).unwrap_or_default();
         let start = call.at.unwrap_or(t.pos);
         let (units, font) = self.text_units(hps, bytes);

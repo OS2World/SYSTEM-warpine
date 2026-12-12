@@ -931,7 +931,7 @@ impl Loader {
         let result = match self.figure_part(tid, hps, Part::To(path.clone())) {
             Some(r) => r,
             None => {
-                let Some(t) = self.ps_target(hps) else { return GPI_ERROR };
+                let Some(t) = self.ps_target_checked(hps) else { return GPI_ERROR };
                 let mut line = Vec::with_capacity(path.len() + 1);
                 line.push(t.dev(t.pos));
                 line.extend(path);
