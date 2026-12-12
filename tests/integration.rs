@@ -24,7 +24,13 @@ const PINNED_ENV: &[(&str, &str)] = &[("WARPINE_COUNTRY", "1"), ("WARPINE_CODEPA
                                        // desktop of whoever runs the tests.
                                        ("WARPINE_NOTIFICATIONS", "desktop"),
                                        // ADR-0159: tests are drawn at scale 1.
-                                       ("WARPINE_SCALE", "1"), ("WARPINE_TEXT_SCALE", "1")];
+                                       ("WARPINE_SCALE", "1"), ("WARPINE_TEXT_SCALE", "1"),
+                                       // Never the display or the sound of whoever runs
+                                       // the tests: a desktop server started by a sample
+                                       // otherwise opened a real window on their Wayland
+                                       // or X11 session, and hung there while it was
+                                       // locked (2026-12-13).
+                                       ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")];
 
 /// The kernel's Landlock ABI (0: none).
 fn landlock_abi() -> i64 {
