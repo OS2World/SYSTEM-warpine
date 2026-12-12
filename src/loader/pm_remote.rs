@@ -895,8 +895,11 @@ impl Responder for Loader {
             ServerMsg::Deactivate { frame, new_active, seq } => wm.deactivate_frame(frame, new_active, seq),
             ServerMsg::Active { frame } => wm.session_active = frame,
             ServerMsg::WorkArea { x, y, width, height, taskbar } => {
+                let first = wm.session_work_area.is_none();
                 wm.session_work_area = Some((x, y, width, height));
                 wm.session_taskbar = taskbar;
+                // Frames placed before the work area was known move into it.
+                if first { wm.place_default_frames_again(); }
             }
             ServerMsg::SwitchChanged => wm.switch_list_changed(),
             _ => return false,

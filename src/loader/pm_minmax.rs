@@ -321,6 +321,34 @@ impl WindowManager {
         if !waiting { self.post_msg(target, WM_WRPSWITCHCHANGED, 0, 0); }
     }
 
+    /// The session's work area arrived (`ServerMsg::WorkArea`) after this
+    /// program's frames were placed by default from the whole desktop's top
+    /// (round four: a frame made right after `Welcome` sat under the Task
+    /// Bar): a frame still where the cascade put it on the whole desktop is
+    /// moved to the same cascade slot in the work area. A frame the program
+    /// moved or sized is left where it is.
+    pub fn place_default_frames_again(&mut self) {
+        let (dw, dh) = desktop_size();
+        let whole = (0, 0, dw as i32, dh as i32);
+        let area = self.work_area();
+        if area == whole { return; }
+        let frames: Vec<u32> = self.frame_to_client.keys().copied().collect();
+        let mut moved = false;
+        for frame in frames {
+            let Some(w) = self.get_window(frame) else { continue };
+            if w.cx != FRAME_DEFAULT_CX || w.cy != FRAME_DEFAULT_CY || w.style & (WS_MINIMIZED | WS_MAXIMIZED) != 0 { continue; }
+            let slot = (0..FRAME_CASCADE_SLOTS as usize).find(|&n| default_frame_pos(n, w.cx, w.cy, whole) == (w.x, w.y));
+            let Some(n) = slot else { continue };
+            let (x, y) = default_frame_pos(n, w.cx, w.cy, area);
+            if (x, y) == (w.x, w.y) { continue; }
+            if let Some(w) = self.get_window_mut(frame) { (w.x, w.y) = (x, y); }
+            self.layout_frame(frame);
+            self.post_msg(self.frame_msg_target(frame), WM_MOVE, 0, 0);
+            moved = true;
+        }
+        if moved { self.mark_all_dirty(); }
+    }
+
     /// The session's work area in OS/2 desktop coordinates (bottom-left
     /// origin): `(x, y, cx, cy)`. The desktop server's when it gave one,
     /// else the desktop less this process's own Task Bar strip (an
@@ -657,6 +685,33 @@ mod tests {
 
     /// ADR-0192: minimized icons start at the work area's bottom-left
     /// corner, so a Task Bar at the bottom does not hide them.
+    #[test]
+    fn a_frame_placed_before_the_work_area_moves_into_it() {
+        let mut wm = WindowManager::new();
+        let (dw, dh) = desktop_size();
+        let whole = (0, 0, dw as i32, dh as i32);
+        let hmq = wm.create_mq(437);
+        let frame = wm.create_window("F".into(), HWND_DESKTOP, hmq);
+        let client = wm.create_window("C".into(), frame, hmq);
+        wm.frame_to_client.insert(frame, client);
+        let (x, y) = default_frame_pos(0, FRAME_DEFAULT_CX, FRAME_DEFAULT_CY, whole);
+        {
+            let w = wm.get_window_mut(frame).unwrap();
+            (w.x, w.y, w.cx, w.cy) = (x, y, FRAME_DEFAULT_CX, FRAME_DEFAULT_CY);
+        }
+        // A Task Bar 28 pels high along the top.
+        wm.session_work_area = Some((0, 28, dw, dh - 28));
+        wm.place_default_frames_again();
+        let w = wm.get_window(frame).unwrap();
+        assert_eq!((w.x, w.y), default_frame_pos(0, FRAME_DEFAULT_CX, FRAME_DEFAULT_CY, wm.work_area()));
+        assert!(w.y + w.cy <= dh as i32 - 28, "below the bar");
+        // A frame the program moved stays.
+        let (mx, my) = (w.x + 5, w.y);
+        wm.get_window_mut(frame).unwrap().x = mx;
+        wm.place_default_frames_again();
+        assert_eq!(wm.get_window(frame).map(|w| (w.x, w.y)), Some((mx, my)));
+    }
+
     #[test]
     fn minimized_icons_go_in_the_work_area() {
         let (mut wm, frame, _) = frame();
