@@ -94,3 +94,17 @@ libwps keeps a list of the process's live objects (`wpInitData` to the start of 
 - **Rule 8** (libwps keeps no object past its life): a checked build of libwps (`make -C sdk checked`, `-DWRP_WPS_CHECKED`) runs `wrp_wps_check_invariants` after every change of a list, with each object listed under its own folder and a dying object in none; `wps_object_test` runs against it too, from several threads at once. Views on another thread are closed by their own thread (`WM_WRPCLOSEVIEW`).
 - **Rule 9** (stored and guest data untrusted): pure decoders and fuzz targets for the session tables (`session_records`) and PM's guest structures (`pm_structs`), junk modes for the LaunchPad's, `WPProgram`'s and the Trash Bin's records.
 
+
+## Addendum 2026-12-12: Workplace objects' lifetime across threads (rule 8)
+
+What round three's review left open, decided:
+
+1. **One critical section for an object's folder and the lists.**
+   - `wrp_wps_move_content` (`wpfolder.c`) takes an object out of every other folder's list (their listing locks given back there), records its folder and lists it in the new one, in one critical section.
+   - `wpMoveObject` (`WPObject`'s and `WPFileSystem`'s) and a populate's `wrp_wps_add_located` use it, so a move and a populate of one object on two threads leave it listed once, in the last one's folder.
+   - `wrp_wps_add_located` asks nothing of a looked-up object any more: another thread's `wpFree` may have freed it since the look-up, and the list's live check settles that.
+2. **An orphaned view asks nothing of its object.** `wrp_wps_view_orphaned(hwnd)` walks up from any window of a view (its frame, client, a page) to its frame's record: once `wrp_wps_close_view_later` has orphaned it, the folder view's client, the Settings view's client, its pages and their Help ask nothing of the object until the view's own thread destroys the frame.
+   - A message the view's thread was already handling when the object was freed is not covered: that would need the freeing thread to wait for the view's thread, which can deadlock when that thread waits for it.
+3. **`wpFree` does not wait for other threads' locks.** A lock is not attributed to a thread: the class library's look-ups return objects locked, and programs free them without unlocking, so a free deferred until the last unlock would never come. A pointer kept across a call on another thread is kept as its serial (`wrp_wps_serial` / `wrp_wps_lock_serial`), as the pop-up menus and drags keep theirs.
+
+Unverified (Warpine's own choices): the move semantics of a populate (the last one wins); `wpFree` not deferred. Tests: `wps_object_test`'s location check (a populate moving an object located elsewhere out of its old list, and back by `wpMoveObject`) and view-thread check (a view held off its loop is orphaned at its frame, client and a child, and not before), both also under the checked libwps (421 checks).

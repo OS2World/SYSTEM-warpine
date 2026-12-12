@@ -186,6 +186,25 @@ void wrp_wps_view_frame( WPObject *obj, HWND frame )
     DosExitCritSec();
 }
 
+/* How far up from a page to its view's frame (page, notebook, client,
+ * frame), with room to spare. */
+#define VIEW_DEPTH 8
+
+BOOL wrp_wps_view_orphaned( HWND hwnd )
+{
+    HWND          w;
+    WrpViewFrame *f = 0;
+    BOOL          orphan = FALSE;
+    int           depth;
+    for( w = hwnd, depth = 0; w && depth < VIEW_DEPTH && !f; w = WinQueryWindow( w, QW_PARENT ), depth++ ) {
+        DosEnterCritSec();
+        for( f = view_frames; f && f->frame != w; f = f->next ) ;
+        if( f ) orphan = !f->obj;
+        DosExitCritSec();
+    }
+    return( orphan );
+}
+
 BOOL wrp_wps_close_view_later( HWND frame )
 {
     WrpViewFrame *f;
@@ -242,7 +261,8 @@ static MRESULT EXPENTRY page_help_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM
     if( !p ) return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
     old = p->old;
     if( msg == WM_COMMAND && SHORT1FROMMP( mp1 ) == WPSETTINGS_HELP ) {
-        page_help( p );
+        /* None for a view whose object another thread freed. */
+        if( !wrp_wps_view_orphaned( hwnd ) ) page_help( p );
         return( 0 );
     }
     if( msg == WM_DESTROY ) SOMFree( p );
@@ -798,6 +818,9 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
 static MRESULT EXPENTRY page_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     WrpPage *p = (WrpPage *)WinQueryWindowPtr( hwnd, QW_PAGE_DATA );
+    /* Its object freed on another thread: the page asks nothing of it,
+     * and frees only its own data when it goes. */
+    if( p && msg != WM_DESTROY && wrp_wps_view_orphaned( hwnd ) ) p = 0;
     switch( msg ) {
     case WM_CONTROL:
         if( p ) page_control( hwnd, p, SHORT1FROMMP( mp1 ), SHORT2FROMMP( mp1 ) );
@@ -879,6 +902,8 @@ ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind )
 static MRESULT EXPENTRY view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     WPObject *obj = (WPObject *)WinQueryWindowPtr( hwnd, QW_VIEW_OBJ );
+    /* Its object freed on another thread: nothing of it is asked. */
+    if( obj && wrp_wps_view_orphaned( hwnd ) ) obj = 0;
     switch( msg ) {
     case WM_SIZE:
         WinSetWindowPos( WinWindowFromID( hwnd, WRP_SETTINGS_NOTEBOOK ), HWND_TOP, 0, 0, SHORT1FROMMP( mp2 ),

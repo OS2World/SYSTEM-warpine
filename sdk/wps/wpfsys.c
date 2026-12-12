@@ -918,19 +918,18 @@ SOM_Scope BOOL SOMLINK wpfs_wpMoveObject( WPFileSystem *somSelf, WPFolder *Folde
     WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
     char              dest[MAX_PATH], old[MAX_PATH];
     FILESTATUS3       st;
-    WPFolder         *parent;
     if( ( _wpQueryStyle( somSelf ) & OBJSTYLE_NOMOVE ) || !_realName ) return( FALSE );
     if( !path_in( Folder, last_part( _realName ), dest ) ) return( FALSE );
     if( same_path( dest, _realName ) ) return( TRUE );
     if( query_status( dest, &st ) || under( dest, _realName ) ) return( FALSE );
     if( strlen( _realName ) >= sizeof( old ) ) return( FALSE );
     strcpy( old, _realName );
-    parent = awake_parent( old );
     if( DosMove( old, dest ) != NO_ERROR ) return( FALSE );
     follow_move( old, dest );
-    if( parent ) _wpDeleteFromContent( parent, (WPObject *)somSelf );
     wrp_wps_trash_forget( (WPObject *)somSelf );
-    _wpAddToContent( Folder, (WPObject *)somSelf );
+    /* Out of every other list (its old folder's among them) and into the
+     * new one, in one critical section. */
+    wrp_wps_move_content( Folder, (WPObject *)somSelf, FALSE );
     return( TRUE );
 }
 

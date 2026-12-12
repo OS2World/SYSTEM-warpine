@@ -698,8 +698,10 @@ static void listing_lock_checks( void )
  * teardown cannot destroy another thread's window, so the view forgets
  * its object and its own thread destroys it (wrp_wps_close_view_later). */
 BOOL wrp_wps_close_view_later( HWND frame );
+BOOL wrp_wps_view_orphaned( HWND hwnd );
 static volatile HWND other_view;
 static volatile int  other_done;
+static HEV           other_go;
 
 static void APIENTRY view_on_a_thread( ULONG unused )
 {
@@ -711,6 +713,8 @@ static void APIENTRY view_on_a_thread( ULONG unused )
     DosCreateDir( "WPSTHRV", NULL );
     f = (WPFolder *)_wpclsQueryObjectFromPath( _WPFileSystem, "WPSTHRV" );
     other_view = f ? _wpViewObject( (WPObject *)f, NULLHANDLE, OPEN_CONTENTS, 0 ) : NULLHANDLE;
+    /* Off its message loop until told, so the view is seen orphaned. */
+    DosWaitEventSem( other_go, 10000 );
     /* Its loop ends when its view has gone. */
     while( other_view && WinIsWindow( hab, other_view ) && WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
         WinDispatchMsg( hab, &qmsg );
@@ -726,17 +730,28 @@ static void view_thread_checks( void )
     TID   tid;
     HWND  frame;
     int   i;
+    ULONG posts;
     other_view = NULLHANDLE;
     other_done = 0;
-    if( DosCreateThread( &tid, view_on_a_thread, 0, 0, 65536 ) != NO_ERROR ) { check( "view thread: started", FALSE ); return; }
+    if( DosCreateEventSem( NULL, &other_go, 0, FALSE ) != NO_ERROR
+        || DosCreateThread( &tid, view_on_a_thread, 0, 0, 65536 ) != NO_ERROR ) { check( "view thread: started", FALSE ); return; }
     for( i = 0; i < 100 && !other_view; i++ ) DosSleep( 20 );
     frame = other_view;
     check( "view thread: a folder view open on another thread", frame && WinIsWindow( hab, frame ) );
     check( "view thread: this thread cannot destroy it", frame && !WinDestroyWindow( frame ) );
+    check( "view thread: not orphaned while its object lives", frame && !wrp_wps_view_orphaned( frame ) );
     check( "view thread: it is told to go", frame && wrp_wps_close_view_later( frame ) );
+    /* Until its thread destroys it, the view asks nothing of its object:
+     * the frame, its client and a window in the client say so. */
+    check( "view thread: the frame and its client are orphaned",
+           frame && wrp_wps_view_orphaned( frame ) && wrp_wps_view_orphaned( WinWindowFromID( frame, FID_CLIENT ) )
+           && wrp_wps_view_orphaned( WinQueryWindow( WinWindowFromID( frame, FID_CLIENT ), QW_TOP ) ) );
+    DosPostEventSem( other_go );
     for( i = 0; i < 100 && frame && WinIsWindow( hab, frame ); i++ ) DosSleep( 20 );
     check( "view thread: its own thread destroyed it", frame && !WinIsWindow( hab, frame ) );
     for( i = 0; i < 100 && !other_done; i++ ) DosSleep( 20 );
+    DosResetEventSem( other_go, &posts );
+    DosCloseEventSem( other_go );
 }
 
 /* An object made dormant (freed without wpFree, as the class library does
@@ -847,6 +862,23 @@ static void location_checks( void )
            && recorded_folder( h ) == _wpQueryHandle( b ) && lists( b, h ) && !lists( a, h ) );
     _wpPopulate( b, 0, NULL, FALSE );
     check( "... listed once", lists( b, h ) );
+    /* Its stored location changed to A (as another process's move would),
+     * then A populated: the object leaves B's list and names A, in one
+     * critical section, nothing asked of it (libwps lifetime addendum). */
+    {
+        HOBJECT ha = _wpQueryHandle( a );
+        char    key[9];
+        sprintf( key, "%08lX", (unsigned long)h );
+        /* A populated once: made dormant and awakened, it populates again. */
+        _wpUnlockObject( (WPObject *)a );
+        _somFree( a );
+        a = _wpclsQueryFolder( _WPObject, "WPSLOC\\A", FALSE );
+        check( "wpPopulate: an object located elsewhere moves out of its old list",
+               a && PrfWriteProfileData( HINI_USERPROFILE, "WrpWPS:Locations", key, &ha, sizeof( ha ) )
+               && _wpPopulate( a, 0, NULL, FALSE ) && holds( a, again ) && !holds( b, again )
+               && _wpQueryFolder( again ) == a );
+        check( "... and moved back, listed in B only", _wpMoveObject( again, b ) && holds( b, again ) && !holds( a, again ) );
+    }
     _wpUnlockObject( again );
     _wpFree( again );
     check( "wpFree: the record of its folder gone", recorded_folder( h ) == NULLHANDLE );

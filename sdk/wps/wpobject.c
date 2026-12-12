@@ -719,11 +719,6 @@ SOM_Scope WPFolder *SOMLINK wpobj_wpQueryFolder( WPObject *somSelf )
     return( WPObjectGetData( somSelf )->folder );
 }
 
-void wrp_wps_set_folder( WPObject *obj, WPFolder *folder )
-{
-    WPObjectGetData( obj )->folder = folder;
-}
-
 void wrp_wps_unset_folder_locked( WPObject *obj, WPFolder *folder )
 {
     if( WPObjectGetData( obj )->folder == folder ) WPObjectGetData( obj )->folder = 0;
@@ -1516,10 +1511,9 @@ SOM_Scope BOOL SOMLINK wpobj_wpMoveObject( WPObject *somSelf, WPFolder *Folder )
 {
     WPObjectData *somThis = WPObjectGetData( somSelf );
     if( !Folder || ( _style & OBJSTYLE_NOMOVE ) ) return( FALSE );
-    if( _folder == Folder ) return( TRUE );
-    if( _folder ) _wpDeleteFromContent( _folder, somSelf );
-    _folder = Folder;
-    _wpAddToContent( Folder, somSelf );
+    /* Out of its old list, its folder set and into the new list in one
+     * critical section: a populate on another thread lists it once. */
+    wrp_wps_move_content( Folder, somSelf, FALSE );
     return( TRUE );
 }
 

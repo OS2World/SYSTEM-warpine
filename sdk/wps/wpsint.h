@@ -142,8 +142,6 @@ void      wrp_wps_set_folder_locked( WPObject *obj, WPFolder *folder );
 WPFolder *wrp_wps_folder_of_locked( WPObject *obj );
 /* A dying object out of every live folder's list (wpfolder.c). */
 void      wrp_wps_unlist_everywhere( WPObject *obj );
-/* The folder `obj` is in, as wpQueryFolder gives it (wpobject.c). */
-void      wrp_wps_set_folder( WPObject *obj, WPFolder *folder );
 
 BOOL      wrp_wps_copy_state( WPObject *from, WPObject *to );
 
@@ -281,6 +279,14 @@ void      wrp_wps_set_location( WPObject *obj, WPFolder *folder );
 /* The stored objects recorded in `folder`, awakened and added to its
  * contents (wpPopulate). */
 void      wrp_wps_add_located( WPFolder *folder );
+/* `obj` listed in `folder` and in no other folder, its folder recorded, in
+ * one critical section (`locked`: the listing keeps the caller's lock);
+ * FALSE when listed there already or no longer live. */
+BOOL      wrp_wps_move_content( WPFolder *folder, WPObject *obj, BOOL locked );
+/* TRUE when the view `hwnd` is in (a frame, its client or a page) has lost
+ * its object to another thread's wpFree: nothing of the object may be
+ * asked (ADR-0191 rule 8). */
+BOOL      wrp_wps_view_orphaned( HWND hwnd );
 
 /* What WinSetObjectData queued for an awake stored object, applied
  * (wpSetup) and saved; nothing for another object. */
