@@ -60,7 +60,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.
   - [ ] Notifications' actions and closing for packages: `org.warpine.Shell`'s `Notify` has no actions and returns nothing; it needs a `Notify` with actions returning an id, and `ActionInvoked` / `Closed` signals to the caller only (`wrpsvc.idl`, an addendum first). Programs have them through `WrpShowHostNotificationEx`.
 - [ ] **`.WAP` packages, what is left** (ADR-0165, all eight steps built; the addenda say what each step left)
-  - [ ] A manifest's `[service-sync]` and `[service-SYNC]` both pass and become two services named `SYNC`: refuse a name met twice after upper-casing (code review 2026-12-12).
   - [ ] The `serial` and `printer` grants, once Warpine has serial ports and printers (`sound` is enforced).
   - [ ] Drags from a package to other programs: the target must read a copy the package can no longer change (today a package's drags count as no drop over other programs' windows, and its messages reach none of them but DDE's).
   - [ ] CMD.EXE's `TYPE` and `COPY`, and the programs it starts by path, inside a package (scripts, REXX routines and `<` input are read through the drives).
@@ -139,7 +138,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
   - [ ] 🚧 `PMERR_CANNOT_SET_FOCUS`: its value is not settled (Open Watcom's `pmerr.h` gives 0x1037 to `PMERR_WIN_DEBUGMSG`, a Toolkit copy to `PMERR_CANNOT_SET_FOCUS`), nor when `WinSetFocus` fails with it.
 - [ ] **Hooks**
-  - [ ] `MSGF_TRACK`'s held message (`track_held`, by thread) is not dropped when the thread ends or its window is destroyed, so a reused thread id could replay a stale message (code review 2026-12-12).
   - [ ] `HK_JOURNALPLAYBACK` and the other hook types (stored, never called); hooks across processes (`HK_JOURNALRECORD` is called, within the process).
   - [ ] `WinSetMsgInterest` and `WinSetClassMsgInterest`: the PM Reference makes them work only while a message-control hook (`HK_MSGCONTROL`) is set, which Warpine stores and never calls, so they come with that hook type.
   - [ ] `BMSG_FRAMEONLY` reaching the client with the frame's handle.

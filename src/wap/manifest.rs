@@ -574,6 +574,12 @@ fn parse_services(doc: &Document, id: &str) -> Result<Vec<ServiceDecl>, Manifest
         };
         let (after, line) = array("after")?;
         let name = name.to_ascii_uppercase();
+        // Names are upper-cased (`<ID>:<NAME>`), so `[service-sync]` and
+        // `[service-SYNC]` would be two services of one name (code review
+        // 2026-12-12): the second is refused.
+        if services.iter().any(|s: &ServiceDecl| s.name == name) {
+            return err(first, format!("[{table}]: the service {name} is declared twice (names ignore case)"));
+        }
         let after: Vec<String> = after.into_iter().map(|a| a.to_ascii_uppercase()).collect();
         for a in &after {
             let own = doc.keys().any(|t| t.strip_prefix(SERVICE_TABLE_PREFIX).is_some_and(|n| n.eq_ignore_ascii_case(a)));
@@ -828,6 +834,7 @@ devices = ["sound"]
             ("[service-x]\nprogram = \"X.EXE\"\nrestart-limit = \"0\"\n", "restart-limit"),
             ("[service-x]\nprogram = \"X.EXE\"\nuser = \"root\"\n", "unknown key"),
             ("[service-]\nprogram = \"X.EXE\"\n", "unknown table"),
+            ("[service-sync]\nprogram = \"X.EXE\"\n[service-SYNC]\nprogram = \"Y.EXE\"\n", "declared twice"),
         ] {
             let e = parse(&base("3", rest)).unwrap_err();
             assert!(e.message.contains(why), "{rest}: {}", e.message);
