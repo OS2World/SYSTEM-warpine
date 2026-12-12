@@ -229,22 +229,9 @@ impl SemSignal {
     }
 }
 
-/// The kind of a semaphore handle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SemKind {
-    Event,
-    Mutex,
-    MuxWait,
-    /// An OS/2 1.x system semaphore (`\SEM\…`, 16-bit programs; `sem16.rs`).
-    Sys16,
-}
-
-/// One `SEMRECORD` of a muxwait list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MuxWaitRecord {
-    pub hsem: u32,
-    pub user: u32,
-}
+/// The kind of a semaphore handle and a muxwait list's record, decoded
+/// with the shared slots (`session_records.rs`).
+pub use super::session_records::{MuxWaitRecord, SemKind};
 
 pub struct MuxWaitSemaphore {
     pub records: Vec<MuxWaitRecord>,

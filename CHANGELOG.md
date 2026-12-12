@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **Shared semaphore slots fuzzed** (ADR-0112): the slot codec of the session's semaphore segment, which every process of the session writes, moved into `session_records.rs` (with the small types it records, re-exported where they were), so the `session_records` fuzz target decodes and round-trips slots too (5 minutes, 78 M runs, nothing found).
 - **The Task Bar's Warpine button** draws its label in IBM Plex Serif Bold Italic (ADR-0192 addendum); the README's desktop picture is retaken.
 
 ### Fixed

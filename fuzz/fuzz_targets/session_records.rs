@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The session's shared records (src/loader/session_records.rs), which
 //! other processes write: a named queue's request on the owner's socket, a
-//! thread directory's record, a `/proc/<pid>/stat` line. What parses must
+//! thread directory's record, a `/proc/<pid>/stat` line, a shared
+//! semaphore's slot (round four). What parses must
 //! encode back to bytes that parse to the same record, within its bounds.
 #![no_main]
 
@@ -26,4 +27,13 @@ fuzz_target!(|data: &[u8]| {
         assert!(r.pid != 0 && r.pid <= PID_MAX && r.threads <= MAX_THREADS && r.os2pid <= MAX_PROCESS_ID);
     }
     let _ = parse_stat(data);
+    // A slot: the segment's 4 KB, from whatever the input gives (zeros past it).
+    let mut slot = [0u8; SLOT_BYTES];
+    let n = data.len().min(SLOT_BYTES);
+    slot[..n].copy_from_slice(&data[..n]);
+    if let Some(s) = Slot::decode(&slot) {
+        assert_eq!(Slot::decode(&s.encode()), Some(s.clone()), "slot round trip");
+        assert!(!s.openers.is_empty() && s.openers.len() <= MAX_OPENERS);
+        if let Some(name) = &s.name { assert!(valid_name(name)); }
+    }
 });

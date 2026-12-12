@@ -93,12 +93,9 @@ const GUARDED_TABLES: [&str; 1] = [super::pmshapi::USER_PROFILE_TABLE];
 /// The end of the name of a session directory's guarded sibling.
 pub const GUARDED_SUFFIX: &str = ".guarded";
 
-/// A process: pid and start time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Identity {
-    pub pid: u32,
-    pub start: u64,
-}
+/// A process: pid and start time (`session_records.rs`, with the shared
+/// semaphore slots that record it).
+pub use super::session_records::Identity;
 
 /// Start time of live process `pid` (`None`: no such process, a zombie,
 /// or unreadable).
