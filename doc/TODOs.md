@@ -93,7 +93,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 ## Presentation Manager
 
-- [ ] **Fuzzing the rest of PM's parsers** (ADR-0112, ADR-0191 addendum P5): `pm_records` covers window positions, the profile path, font values and start options. These still read their structures from guest memory through the loader, so they need pure decoders over bytes first: DDE names and `DDESTRUCT` (`pm_dde.rs`), `DRAGINFO` / `DRAGITEM` / `DRAGTRANSFER` (`pm_drag.rs`), the font and file dialog structures (`pm_fontdlg.rs`, `pm_stddlg`), slider and value set control data, `WinSetSysColors`' table (`parse_sys_colors` takes words already read but uses the colour table's slots), and container record chains (`SWCNTRL` and a matrix's elements are `pm_structs.rs`'s since round three, fuzzed as `pm_structs`).
+- [ ] **Fuzzing the rest of PM's parsers** (ADR-0112, ADR-0191 addendum P5): `pm_records` covers window positions, the profile path, font values and start options. These still read their structures from guest memory through the loader, so they need pure decoders over bytes first: `DRAGTRANSFER` (`pm_drag.rs`), the font and file dialog structures (`pm_fontdlg.rs`, `pm_stddlg`), slider and value set control data, `WinSetSysColors`' table (`parse_sys_colors` takes words already read but uses the colour table's slots), and container record chains (`SWCNTRL`, a matrix's elements and since 2026-12-12 a `DRAGINFO`'s header and items are `pm_structs.rs`'s, fuzzed as `pm_structs`; DDE has nothing to decode: a `DDESTRUCT` is passed on by its pointer, `DDEINIT` is Warpine's own, and names are guest strings).
 
 **Controls**
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068)

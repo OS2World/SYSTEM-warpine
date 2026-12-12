@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Drags from other programs** (ADR-0112, ADR-0191): a `DRAGINFO` another program wrote is read through a decoder (`pm_structs`: its header and `DRAGITEM`s whole, fuzzed as `pm_structs`). `DM_DRAGERROR`'s `DME_IGNOREABORT` read the `USHORT` item count as 32 bits, taking the reserved word after it too, and walked items past the block; it ends the items the block was registered with.
 - **Workplace objects across threads** (ADR-0191 addendum on lifetime): a move and a populate of one object on two threads could leave it listed in two folders, and a populate asked a looked-up object, which another thread may have freed, for its folder; an object's folder and the folders' lists now change in one critical section (`wrp_wps_move_content`, used by `wpMoveObject` and the populate). A view whose object another thread freed (a folder view, a Settings notebook, its pages and their Help) asks nothing of it until its own thread has destroyed it (`wrp_wps_view_orphaned`). `wps_object_test`: 421 checks.
 
 ## [0.0.37] - 2026-12-12

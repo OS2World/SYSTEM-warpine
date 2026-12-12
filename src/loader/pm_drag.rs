@@ -66,31 +66,13 @@ use super::{ApiResult, Loader, MutexExt};
 use crate::desktop::client::{CallState, CallWaker};
 use crate::desktop::proto::{WinCall, WinReply, MAX_STR_TEXT, SERVER_ADDRESS};
 
-/// `DRAGINFO` field offsets and size (`<pmstddlg.h>`).
-pub const DI_CB_DRAGINFO: u32 = 0;
-pub const DI_CB_DRAGITEM: u32 = 4;
-pub const DI_OPERATION: u32 = 6;
-pub const DI_HWND_SOURCE: u32 = 8;
-pub const DI_X_DROP: u32 = 12;
-pub const DI_Y_DROP: u32 = 14;
-pub const DI_CDITEM: u32 = 16;
-pub const DRAGINFO_SIZE: u32 = 20;
-/// `DRAGITEM` field offsets and size.
-pub const DIT_HWND_ITEM: u32 = 0;
-pub const DIT_ITEM_ID: u32 = 4;
-pub const DIT_TYPE: u32 = 8;
-pub const DIT_RMF: u32 = 12;
-pub const DIT_CONTAINER: u32 = 16;
-pub const DIT_SOURCE: u32 = 20;
-pub const DIT_TARGET: u32 = 24;
-pub const DIT_FS_CONTROL: u32 = 32;
-pub const DIT_FS_SUPPORTED_OPS: u32 = 34;
-pub const DRAGITEM_SIZE: u32 = 36;
+// The DRAGINFO / DRAGITEM layout and its decoders are pm_structs' (fuzzed).
+pub use super::pm_structs::{DI_CB_DRAGINFO, DI_CB_DRAGITEM, DI_OPERATION, DI_HWND_SOURCE, DI_X_DROP, DI_Y_DROP,
+    DI_CDITEM, DRAGINFO_SIZE, DIT_HWND_ITEM, DIT_ITEM_ID, DIT_TYPE, DIT_RMF, DIT_CONTAINER, DIT_SOURCE, DIT_TARGET,
+    DIT_FS_CONTROL, DIT_FS_SUPPORTED_OPS, DRAGITEM_SIZE, MAX_DRAG_ITEMS, DragInfoHeader, DragItem};
 /// `DRAGTRANSFER` size.
 pub const DRAGTRANSFER_SIZE: u32 = 28;
 
-/// Most items a `DRAGINFO` holds (Warpine's bound).
-pub const MAX_DRAG_ITEMS: u32 = 4096;
 /// Most string handles a process holds (Warpine's bound).
 pub const MAX_STR_HANDLES: usize = 65536;
 /// Longest string a handle holds, in bytes.
@@ -744,8 +726,8 @@ impl Loader {
         let Some(size) = self.shared.with_arena_table(|t, _, _| {
             t.at(offset).filter(|b| b.holders.contains(&me)).map(|b| b.size)
         }).ok().flatten() else { return false };
-        let n = u32::from(self.guest_read::<u16>(pdinfo.wrapping_add(DI_CDITEM)).unwrap_or(0));
-        if n == 0 || n > MAX_DRAG_ITEMS || DRAGINFO_SIZE + n * DRAGITEM_SIZE > size { return false; }
+        // Another program wrote it: its count must fit the block it holds.
+        let Some(n) = self.drag_header(pdinfo).and_then(|h| h.items_within(size)) else { return false };
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if wm.drag.infos.len() >= MAX_DRAG_INFOS { return false; }
         wm.drag.infos.insert(pdinfo, DragInfoBlock { items: n });
@@ -1022,6 +1004,20 @@ impl Loader {
         self.shared.window_mgr.lock_or_recover().drag.infos.get(&pdinfo).map(|b| b.items)
     }
 
+    /// The header of the `DRAGINFO` at `pdinfo`, read whole and decoded
+    /// (`pm_structs`); `None` when it cannot be read.
+    fn drag_header(&self, pdinfo: u32) -> Option<DragInfoHeader> {
+        let b = self.guest_read_bytes(pdinfo, DRAGINFO_SIZE as usize)?;
+        Some(DragInfoHeader::from_bytes(b.as_slice().try_into().ok()?))
+    }
+
+    /// Item `i` of the `DRAGINFO` at `pdinfo`, read whole and decoded.
+    fn drag_item(&self, pdinfo: u32, i: u32) -> Option<DragItem> {
+        let at = i.checked_mul(DRAGITEM_SIZE)?.checked_add(DRAGINFO_SIZE)?;
+        let b = self.guest_read_bytes(pdinfo.checked_add(at)?, DRAGITEM_SIZE as usize)?;
+        Some(DragItem::from_bytes(b.as_slice().try_into().ok()?))
+    }
+
     /// `DrgSetDragitem(pdinfo, pditem, cbBuffer, iItem)` (`set`) and
     /// `DrgQueryDragitem(pdinfo, cbBuffer, pditem, iItem)`: copy an item
     /// (`cbBuffer` bytes at most) in or out.
@@ -1238,14 +1234,14 @@ impl Loader {
         let n = n.min(MAX_DRAG_ITEMS);
         let item = |i: u32| pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i * DRAGITEM_SIZE);
         let op = self.accepted_op(&accept, pdinfo);
-        let source = self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)).unwrap_or(0);
+        let source = self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source);
         let end = |id: u32, done: bool| if source != 0 {
             self.post_to_window(source, DM_ENDCONVERSATION, id, if done { DMFL_TARGETSUCCESSFUL } else { DMFL_TARGETFAIL });
         };
         let mut steps = Vec::new();
         for i in first..n {
             let it = item(i);
-            let id = self.guest_read::<u32>(it.wrapping_add(DIT_ITEM_ID)).unwrap_or(0);
+            let id = self.drag_item(pdinfo, i).map_or(0, |d| d.item_id);
             let Some(op) = op.filter(|_| self.accepts_item(&accept, it)) else { end(id, false); continue };
             let dir = self.hstr_text(self.item_hstr(it, DIT_CONTAINER));
             let name = self.hstr_text(self.item_hstr(it, DIT_SOURCE));
@@ -1289,17 +1285,20 @@ impl Loader {
     /// other value is the HSTR of a new name to try. A file that failed
     /// [`MAX_DROP_RETRIES`] times is given up.
     pub(crate) fn drop_file_answered(&self, chain: &CallChain, hwnd: u32, pdinfo: u32, item: u32, tries: u32) -> ChainEnd {
-        let id = self.guest_read::<u32>(pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(item.wrapping_mul(DRAGITEM_SIZE)).wrapping_add(DIT_ITEM_ID)).unwrap_or(0);
-        let source = self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)).unwrap_or(0);
+        let id = self.drag_item(pdinfo, item).map_or(0, |d| d.item_id);
+        let source = self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source);
         let fail = |id: u32| if source != 0 { self.post_to_window(source, DM_ENDCONVERSATION, id, DMFL_TARGETFAIL); };
         let answer = chain.last;
         let retry = match answer {
             _ if chain.stopped => None,
             0 | DME_IGNORECONTINUE => None,
             DME_IGNOREABORT => {
-                let n = self.guest_read::<u32>(pdinfo.wrapping_add(DI_CDITEM)).unwrap_or(0).min(MAX_DRAG_ITEMS);
+                // The items the block was registered with (cditem is a
+                // USHORT: reading 32 bits took the reserved word too and
+                // walked past the block).
+                let n = self.info_items(pdinfo).unwrap_or(0);
                 for i in item..n {
-                    fail(self.guest_read::<u32>(pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i.wrapping_mul(DRAGITEM_SIZE)).wrapping_add(DIT_ITEM_ID)).unwrap_or(0));
+                    fail(self.drag_item(pdinfo, i).map_or(0, |d| d.item_id));
                 }
                 return ChainEnd::Return(0);
             }
