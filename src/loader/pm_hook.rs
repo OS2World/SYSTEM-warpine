@@ -457,6 +457,19 @@ impl ChainThen {
             _ => None,
         }
     }
+
+    /// The window of a chain that holds something for it (a buffer, a
+    /// drag's items, a press waiting to be routed, a modal loop): when it
+    /// is gone, [`Loader::finish_chain`] lets go and ends the chain in a
+    /// defined way rather than each helper looking it up again (ADR-0191
+    /// addendum, round four).
+    pub(crate) fn holding_window(&self) -> Option<u32> {
+        match *self {
+            ChainThen::StdDialog { hwnd, .. } | ChainThen::DropFileError { hwnd, .. } | ChainThen::HitTest { hwnd, .. } => Some(hwnd),
+            ChainThen::ModalLoop { hwnd_dlg, .. } => Some(hwnd_dlg),
+            _ => None,
+        }
+    }
 }
 
 /// Guest calls an API makes before it returns (see the module comment).
@@ -564,6 +577,10 @@ impl Loader {
             // A sort asked to keep its answer keeps it (as its helper did).
             return ChainEnd::Return(match chain.then { ChainThen::ContainerSort { keep: true, ret, .. } => ret, _ => 0 });
         }
+        if let Some(hwnd) = chain.then.holding_window()
+            && !self.shared.window_mgr.lock_or_recover().is_window(hwnd) {
+            return self.finish_without_window(chain);
+        }
         match chain.then {
             ChainThen::Return(v) => ChainEnd::Return(v),
             ChainThen::ReturnLast => ChainEnd::Return(chain.last),
@@ -627,6 +644,38 @@ impl Loader {
                 let msg = (!chain.stopped).then(|| self.read_qmsg(pqmsg));
                 ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg }
             }
+        }
+    }
+
+    /// The end of a chain whose [`ChainThen::holding_window`] went away
+    /// while its calls ran: what it holds is let go, and it ends as it
+    /// would with nothing to act on.
+    fn finish_without_window(&self, chain: &CallChain) -> ChainEnd {
+        match chain.then {
+            // The dialog's buffer freed and its calls' tags forgotten; the
+            // call that started them returns what it would have.
+            ChainThen::StdDialog { hwnd, buf, ret } => {
+                // With no results, the helper only lets go.
+                self.std_chain_done(hwnd, buf, &[]);
+                ChainEnd::Return(ret)
+            }
+            // No target left to render the files: the source hears that
+            // this item and the rest failed.
+            ChainThen::DropFileError { pdinfo, item, .. } => {
+                self.fail_drop_items_from(pdinfo, item);
+                ChainEnd::Return(0)
+            }
+            // The press goes to whatever lies under the pointer now, as if
+            // the window had been transparent.
+            ChainThen::HitTest { hwnd, after } => {
+                let mut c = chain.clone();
+                c.results = vec![super::pm_input::HT_TRANSPARENT as u32];
+                c.last = super::pm_input::HT_TRANSPARENT as u32;
+                self.hit_test_done(hwnd, after, &c)
+            }
+            // The message is dropped; the loop sees its dialog gone and ends.
+            ChainThen::ModalLoop { dlg_proc, hwnd_dlg, hmq, .. } => ChainEnd::ModalLoop { dlg_proc, hwnd_dlg, hmq, msg: None },
+            _ => ChainEnd::Return(0),
         }
     }
 
@@ -821,6 +870,33 @@ pub const QMSG_PTL_Y: u32 = 24;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-0191 addendum (round four): a chain holding something for a
+    /// window that went away while its calls ran lets it go and ends in a
+    /// defined way: a standard dialog's buffer freed and its answer
+    /// returned, a drop with nothing to tell, a press routed on, a modal
+    /// loop's message dropped.
+    #[test]
+    fn a_chain_holding_a_window_that_is_gone_lets_go() {
+        let l = crate::loader::Loader::new_mock();
+        const GONE: u32 = 0xDEAD_0001;
+        let buf = l.shared.mem_mgr.lock_or_recover().alloc(64).unwrap();
+        let std = ChainThen::StdDialog { hwnd: GONE, buf, ret: 9 };
+        assert_eq!(std.holding_window(), Some(GONE));
+        assert!(matches!(l.finish_chain(&CallChain::new(0, Vec::new(), false, std)), ChainEnd::Return(9)));
+        assert_eq!(l.shared.mem_mgr.lock_or_recover().block_size(buf), None, "the dialog's buffer freed");
+        let drop = ChainThen::DropFileError { hwnd: GONE, pdinfo: 0, item: 0, tries: 0 };
+        assert!(matches!(l.finish_chain(&CallChain::new(0, Vec::new(), false, drop)), ChainEnd::Return(0)));
+        let hit = ChainThen::HitTest { hwnd: GONE, after: super::super::pm_remote::AfterSent::Rerun(5) };
+        assert!(matches!(l.finish_chain(&CallChain::new(0, Vec::new(), false, hit)), ChainEnd::Rerun(5)));
+        // A message the hooks let through is not dispatched to a dialog
+        // that is gone.
+        l.guest_write::<u32>(0x2000, GONE).unwrap();
+        let modal = ChainThen::ModalLoop { dlg_proc: 1, hwnd_dlg: GONE, hmq: 3, pqmsg: 0x2000 };
+        assert_eq!(l.finish_chain(&CallChain::new(0, Vec::new(), false, modal)),
+                   ChainEnd::ModalLoop { dlg_proc: 1, hwnd_dlg: GONE, hmq: 3, msg: None });
+        assert_eq!(ChainThen::Return(7).holding_window(), None);
+    }
 
     /// ADR-0191 rule 3 (round three): a chain acting on a window that is
     /// gone when its calls end ends with 0 for each such kind, its window's

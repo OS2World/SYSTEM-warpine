@@ -1284,6 +1284,18 @@ impl Loader {
     /// again, `DME_REPLACE` replaces the file at the destination, and any
     /// other value is the HSTR of a new name to try. A file that failed
     /// [`MAX_DROP_RETRIES`] times is given up.
+    /// Tell the source of the drag at `pdinfo` that its items from `item`
+    /// on failed (`DM_ENDCONVERSATION` with `DMFL_TARGETFAIL`).
+    pub(crate) fn fail_drop_items_from(&self, pdinfo: u32, item: u32) {
+        let source = self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source);
+        if source == 0 { return; }
+        let n = self.info_items(pdinfo).unwrap_or(0);
+        for i in item..n {
+            let id = self.drag_item(pdinfo, i).map_or(0, |d| d.item_id);
+            self.post_to_window(source, DM_ENDCONVERSATION, id, DMFL_TARGETFAIL);
+        }
+    }
+
     pub(crate) fn drop_file_answered(&self, chain: &CallChain, hwnd: u32, pdinfo: u32, item: u32, tries: u32) -> ChainEnd {
         let id = self.drag_item(pdinfo, item).map_or(0, |d| d.item_id);
         let source = self.drag_header(pdinfo).map_or(0, |h| h.hwnd_source);
@@ -1296,10 +1308,7 @@ impl Loader {
                 // The items the block was registered with (cditem is a
                 // USHORT: reading 32 bits took the reserved word too and
                 // walked past the block).
-                let n = self.info_items(pdinfo).unwrap_or(0);
-                for i in item..n {
-                    fail(self.drag_item(pdinfo, i).map_or(0, |d| d.item_id));
-                }
+                self.fail_drop_items_from(pdinfo, item);
                 return ChainEnd::Return(0);
             }
             DME_RETRY => Some(DropRetry::Again),
