@@ -721,6 +721,23 @@ impl SharedSems {
             .unwrap_or_else(|e| e)
     }
 
+    /// The whole generation of event `h` this process holds open (a
+    /// handle carries 15 bits of it): a post kept across calls (an
+    /// asynchronous I/O queue's event, ADR-0185 addendum 2026-12-13)
+    /// compares it, so a slot reused 32768 times cannot pass for the old
+    /// semaphore. `None` for no such event.
+    pub fn event_generation(&self, h: u32) -> Option<u32> {
+        self.with_mine(h, SemKind::Event, |s| s.generation_no).ok()
+    }
+
+    /// [`Self::post`], only while event `h` still has generation `gen`.
+    pub fn post_if_generation(&self, h: u32, gen_no: u32) -> u32 {
+        self.with_mine(h, SemKind::Event, |s| {
+            if s.generation_no != gen_no { return ERROR_INVALID_HANDLE; }
+            s.with_event(|e| e.post()).unwrap_or(ERROR_INVALID_HANDLE)
+        }).unwrap_or_else(|e| e)
+    }
+
     /// `DosResetEventSem`: the post count, or the error with count 0.
     pub fn reset(&self, h: u32) -> Result<Result<u32, u32>, u32> {
         self.with_mine(h, SemKind::Event, |s| s.with_event(|e| e.reset()).unwrap_or(Err(ERROR_INVALID_HANDLE)))
@@ -1288,6 +1305,13 @@ mod tests {
         let h2 = a.create_sem(None, DC_SEM_SHARED, State::Event { post_count: 1 }).unwrap();
         assert_ne!(h2, h, "a reused slot has a new generation");
         assert_eq!(b.open(SemKind::Event, None, h2), Ok(h2), "opened by handle");
+        // A post kept across calls names the whole generation.
+        let g = a.event_generation(h2).expect("its generation");
+        assert_eq!(a.event_generation(h), None, "the old handle names nothing");
+        assert_eq!(a.post_if_generation(h2, g.wrapping_add(0x8000)), ERROR_INVALID_HANDLE,
+                   "another generation with the same 15 bits is refused");
+        assert_eq!(a.reset(h2), Ok(Ok(1)));
+        assert_eq!(a.post_if_generation(h2, g), NO_ERROR);
     }
 
     #[test]
@@ -1455,6 +1479,21 @@ mod tests {
         });
         assert!(other.ofd_lock(libc::F_UNLCK as libc::c_short));
         assert_eq!(l.dos_wait_mux_wait_sem(1, any, 0, ph + 40), ERROR_TIMEOUT, "free again, nothing posted");
+    }
+
+    #[test]
+    fn an_io_queue_takes_only_a_live_shared_event() {
+        // ADR-0185 addendum 2026-12-13: the queue records the event's whole
+        // generation, and a shared handle naming no event is refused.
+        let l = loader_with_sems();
+        let ph = DYNAMIC_ALLOC_BASE;
+        assert_eq!(l.dos_create_event_sem(0, ph, DC_SEM_SHARED, 0), NO_ERROR);
+        let hev = l.guest_read::<u32>(ph).unwrap();
+        assert_eq!(l.wrp_io_open_queue(ph + 4, 4, hev | 0x0FFF), ERROR_INVALID_HANDLE, "no such slot of this process");
+        assert_eq!(l.wrp_io_open_queue(ph + 4, 4, hev ^ 0x0001_0000), ERROR_INVALID_HANDLE, "another generation");
+        assert_eq!(l.wrp_io_open_queue(ph + 4, 4, hev), NO_ERROR);
+        let q = l.guest_read::<u32>(ph + 4).unwrap();
+        assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
     }
 
     #[test]

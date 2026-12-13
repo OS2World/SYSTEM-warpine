@@ -127,6 +127,10 @@ pub struct IoQueue {
     /// still names it (round four: a closed semaphore whose number was
     /// reused was posted). A shared one is posted while it is an event.
     own_event: Option<std::sync::Weak<(Mutex<super::ipc::EventSemaphore>, Condvar)>>,
+    /// A shared event's whole generation when the queue was opened: it is
+    /// posted only while its slot still has it (a handle carries 15 bits;
+    /// ADR-0185 addendum 2026-12-13).
+    shared_gen: Option<u32>,
     state: Mutex<QueueState>,
     cond: Condvar,
     /// Closed: what is in flight stops, its completions are dropped.
@@ -165,6 +169,13 @@ impl super::Loader {
         debug!("  WrpIoOpenQueue(depth={depth}, hev={hev:#x})");
         if phioq == 0 || depth == 0 || depth > MAX_QUEUE_DEPTH { return ERROR_INVALID_PARAMETER; }
         if hev != 0 && !self.is_event_sem(hev) { return ERROR_INVALID_HANDLE; }
+        let shared_gen = if hev != 0 && super::shared_sem::is_shared(hev) {
+            // A shared handle that names no event of this process is refused.
+            let Some(g) = self.shared.shared_sems.get().and_then(|s| s.event_generation(hev)) else {
+                return ERROR_INVALID_HANDLE;
+            };
+            Some(g)
+        } else { None };
         let own_event = (hev != 0 && !super::shared_sem::is_shared(hev))
             .then(|| self.shared.sem_mgr.lock_or_recover().get_event(hev).map(|e| Arc::downgrade(&e)))
             .flatten();
@@ -175,7 +186,7 @@ impl super::Loader {
         if self.guest_write::<u32>(phioq, handle).is_none() { return ERROR_INVALID_PARAMETER; }
         st.last_handle = handle;
         st.queues.insert(handle, Arc::new(IoQueue {
-            depth, hev, own_event, state: Mutex::new(QueueState::default()), cond: Condvar::new(), closed: AtomicBool::new(false),
+            depth, hev, own_event, shared_gen, state: Mutex::new(QueueState::default()), cond: Condvar::new(), closed: AtomicBool::new(false),
         }));
         NO_ERROR
     }
@@ -568,8 +579,9 @@ fn complete(shared: &super::SharedState, job: &Job, result: u32, count: u32) {
             if same { let _ = sems.post_event(q.hev); }
         }
     }
-    if q.hev != 0 && super::shared_sem::is_shared(q.hev) {
-        let _ = super::ipc::post_any(shared, q.hev);
+    if let Some(g) = q.shared_gen {
+        // ERROR_ALREADY_POSTED is fine; a closed or remade one is not posted.
+        let _ = super::ipc::post_shared_if_generation(shared, q.hev, g);
     }
     q.cond.notify_all();
 }

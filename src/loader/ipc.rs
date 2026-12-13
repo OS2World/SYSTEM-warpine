@@ -302,6 +302,16 @@ struct SemEntry {
 /// semaphore segment lock, which other processes hold (ADR-0193 rule 5,
 /// round three); the muxwait waiters of this process are woken as
 /// `SemaphoreManager::post_event` wakes them.
+/// Post shared event `h` only while its slot still has generation `gen_no`
+/// (an asynchronous I/O queue's event, ADR-0185 addendum 2026-12-13).
+pub fn post_shared_if_generation(shared: &super::SharedState, h: u32, gen_no: u32) -> u32 {
+    let Some(sems) = shared.shared_sems.get() else { return ERROR_INVALID_HANDLE };
+    let signal = Arc::clone(&shared.sem_mgr.lock_or_recover().signal);
+    let rc = sems.post_if_generation(h, gen_no);
+    if rc != ERROR_INVALID_HANDLE { signal.bump(); }
+    rc
+}
+
 pub fn post_any(shared: &super::SharedState, h: u32) -> u32 {
     if !shared_sem::is_shared(h) {
         return shared.sem_mgr.lock_or_recover().post_event(h);
