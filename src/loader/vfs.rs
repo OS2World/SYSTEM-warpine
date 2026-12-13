@@ -518,18 +518,69 @@ const PACKAGE_VIEW_BASE: u8 = 26;
 pub const MAX_PACKAGE_VIEWS: usize = 4;
 /// The largest `.WAP` read for a view (Warpine's own bound, unverified).
 pub const MAX_PACKAGE_VIEW_BYTES: u64 = 256 << 20;
+/// Most packages read for looks and kept with no handle on them (code
+/// review, round five; Warpine's own bounds, unverified): their number,
+/// and their bytes together, the newest kept whatever its size.
+const MAX_PACKAGE_LOOKS: usize = 4;
+const MAX_PACKAGE_LOOK_BYTES: u64 = 64 << 20;
 
 /// What tells a `.WAP` file from one put at its path since: device,
 /// inode, size and modification time.
 type FileIdentity = (u64, u64, u64, i64, i64);
 
 /// A `.WAP` file of a drive, read whole into a package's read-only backend.
+#[derive(Clone)]
 struct PackageView {
     drive: u8,
     /// The `.WAP`'s path on the drive, folded (`/` between parts).
     wap: String,
     identity: FileIdentity,
     backend: std::sync::Arc<dyn VfsBackend>,
+}
+
+impl PackageView {
+    /// Whether it is `.WAP` `key` of `drive` as it is now.
+    fn is(&self, drive: u8, key: &str, identity: FileIdentity) -> bool {
+        self.drive == drive && self.wap == key && self.identity == identity
+    }
+
+    /// The `.WAP`'s size (its identity's).
+    fn bytes(&self) -> u64 { self.identity.2 }
+}
+
+/// A `.WAP` a call is about to look into, opened beneath its drive's root
+/// under the drive manager's lock ([`DriveManager::package_to_ready`]), to
+/// be read and parsed after it ([`PackageLoad::load`]; ADR-0168: the lock
+/// guards the tables only).
+pub struct PackageLoad {
+    drive: u8,
+    wap: String,
+    identity: FileIdentity,
+    file: std::fs::File,
+}
+
+/// A package read for a look, to be kept ([`DriveManager::insert_ready`]).
+pub struct ReadyPackage(PackageView);
+
+impl PackageLoad {
+    /// The package read and parsed from the descriptor opened (what was
+    /// checked is what is read).
+    pub fn load(self) -> VfsResult<ReadyPackage> {
+        let backend = DriveManager::package_backend(self.file)?;
+        Ok(ReadyPackage(PackageView { drive: self.drive, wap: self.wap, identity: self.identity, backend }))
+    }
+}
+
+/// Make the package that `os2_path` looks into ready for a call, reading
+/// it with `dm`'s lock let go (code review, round five: up to 256 MB were
+/// read under it, again at each look). The call then finds it kept; if
+/// the file changed in between, the call reads it itself.
+pub fn ready_package(dm: &super::mutex_ext::Ordered<DriveManager>, os2_path: &str) {
+    use super::mutex_ext::MutexExt;
+    let need = dm.lock_or_recover().package_to_ready(os2_path);
+    if let Some(ready) = need.and_then(|n| n.load().ok()) {
+        dm.lock_or_recover().insert_ready(ready);
+    }
 }
 
 fn identity_of(meta: &std::fs::Metadata) -> FileIdentity {
@@ -602,6 +653,7 @@ impl IoTarget {
 /// only to look it up (ADR-0168, step 2).
 pub fn read_whole_file_unlocked(dm: &super::mutex_ext::Ordered<DriveManager>, os2_path: &str, max: usize) -> VfsResult<Vec<u8>> {
     use super::mutex_ext::MutexExt;
+    ready_package(dm, os2_path);
     let plan = dm.lock_or_recover().read_plan(os2_path, max);
     plan?.run()
 }
@@ -776,6 +828,10 @@ pub struct DriveManager {
     /// 2026-12-13): slot `i` is opened on as drive `PACKAGE_VIEW_BASE + i`,
     /// which no path names.
     views: [Option<PackageView>; MAX_PACKAGE_VIEWS],
+    /// Packages read for looks (path queries, whole-file reads) or let go
+    /// by their last handle, newest last, within `MAX_PACKAGE_LOOKS` and
+    /// `MAX_PACKAGE_LOOK_BYTES` (the newest always kept).
+    looks: std::sync::Mutex<Vec<PackageView>>,
     /// Drive configurations (host path mappings). Stored separately from
     /// backends so configuration can be set before backends are created.
     drive_configs: [Option<DriveConfig>; 26],
@@ -865,6 +921,7 @@ impl DriveManager {
         DriveManager {
             drives: std::array::from_fn(|_| None),
             views: std::array::from_fn(|_| None),
+            looks: std::sync::Mutex::new(Vec::new()),
             drive_configs: std::array::from_fn(|_| None),
             file_handles: HashMap::new(),
             file_refs: HashMap::new(),
@@ -1186,30 +1243,90 @@ impl DriveManager {
     fn package_view(&mut self, drive: u8, wap: &str) -> VfsResult<u8> {
         let (file, identity) = self.open_package(drive, wap)?;
         let key = wap.to_ascii_uppercase();
-        let same = |v: &PackageView| v.drive == drive && v.wap == key && v.identity == identity;
-        if let Some(i) = self.views.iter().position(|v| v.as_ref().is_some_and(same)) {
+        if let Some(i) = self.views.iter().position(|v| v.as_ref().is_some_and(|v| v.is(drive, &key, identity))) {
             return Ok(PACKAGE_VIEW_BASE + i as u8);
         }
         let in_use = |i: usize| self.file_refs.keys().any(|&(d, _)| d == PACKAGE_VIEW_BASE + i as u8);
         let slot = (0..MAX_PACKAGE_VIEWS).find(|&i| self.views[i].is_none())
             .or_else(|| (0..MAX_PACKAGE_VIEWS).find(|&i| !in_use(i)))
             .ok_or(Os2Error::TOO_MANY_OPEN_FILES)?;
-        let backend = Self::package_backend(file)?;
-        self.views[slot] = Some(PackageView { drive, wap: key, identity, backend });
+        // One read for a look already: taken, not read again.
+        let kept = self.take_look(drive, &key, identity);
+        let view = match kept {
+            Some(v) => v,
+            None => PackageView { drive, wap: key, identity, backend: Self::package_backend(file)? },
+        };
+        if let Some(old) = self.views[slot].replace(view) { self.keep_look(old); }
         Ok(PACKAGE_VIEW_BASE + slot as u8)
     }
 
-    /// The backend of `.WAP` `wap` of `drive` for one look: its kept view
-    /// while the file is the same, else read for this look only.
+    /// The backend of `.WAP` `wap` of `drive` for one look: a view or a
+    /// look kept while the file is the same, else read now and kept for
+    /// the next look (normally [`ready_package`] read it before, outside
+    /// the lock).
     fn package_look(&self, drive: u8, wap: &str) -> VfsResult<std::sync::Arc<dyn VfsBackend>> {
         let (file, identity) = self.open_package(drive, wap)?;
         let key = wap.to_ascii_uppercase();
-        let kept = self.views.iter().flatten()
-            .find(|v| v.drive == drive && v.wap == key && v.identity == identity);
-        match kept {
-            Some(v) => Ok(v.backend.clone()),
-            None => Self::package_backend(file),
+        if let Some(v) = self.views.iter().flatten().find(|v| v.is(drive, &key, identity)) {
+            return Ok(v.backend.clone());
         }
+        if let Some(v) = self.looks.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|v| v.is(drive, &key, identity)) {
+            return Ok(v.backend.clone());
+        }
+        let backend = Self::package_backend(file)?;
+        self.keep_look(PackageView { drive, wap: key, identity, backend: backend.clone() });
+        Ok(backend)
+    }
+
+    /// Keep package `v` for looks, newest last, dropping the oldest past
+    /// the bounds (the newest always kept).
+    fn keep_look(&self, v: PackageView) {
+        let mut looks = self.looks.lock().unwrap_or_else(|e| e.into_inner());
+        looks.retain(|l| !(l.drive == v.drive && l.wap == v.wap));
+        looks.push(v);
+        while looks.len() > 1 && (looks.len() > MAX_PACKAGE_LOOKS
+            || looks.iter().map(PackageView::bytes).sum::<u64>() > MAX_PACKAGE_LOOK_BYTES) {
+            looks.remove(0);
+        }
+    }
+
+    /// The look kept of `.WAP` `key` of `drive` as it is now, taken out.
+    fn take_look(&self, drive: u8, key: &str, identity: FileIdentity) -> Option<PackageView> {
+        let mut looks = self.looks.lock().unwrap_or_else(|e| e.into_inner());
+        let i = looks.iter().position(|v| v.is(drive, key, identity))?;
+        Some(looks.remove(i))
+    }
+
+    /// The `.WAP` that `os2_path` looks into when no view or look holds it
+    /// as it is now, opened for [`PackageLoad::load`] (outside the lock).
+    pub fn package_to_ready(&self, os2_path: &str) -> Option<PackageLoad> {
+        let (drive, rel) = self.resolve_path(os2_path).ok()?;
+        let (wap, _) = self.package_part(drive, &rel)?;
+        let (file, identity) = self.open_package(drive, &wap).ok()?;
+        let key = wap.to_ascii_uppercase();
+        let held = self.views.iter().flatten().any(|v| v.is(drive, &key, identity))
+            || self.looks.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|v| v.is(drive, &key, identity));
+        (!held).then_some(PackageLoad { drive, wap: key, identity, file })
+    }
+
+    /// Keep a package [`ready_package`] read, unless one of it is held
+    /// meanwhile.
+    pub fn insert_ready(&self, ready: ReadyPackage) {
+        let v = ready.0;
+        if self.views.iter().flatten().any(|h| h.is(v.drive, &v.wap, v.identity)) { return; }
+        self.keep_look(v);
+    }
+
+    /// How many packages are kept for looks (tests).
+    #[cfg(test)]
+    pub fn package_looks(&self) -> usize {
+        self.looks.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Whether package view slot `i` holds a package (tests).
+    #[cfg(test)]
+    pub fn package_view_held(&self, i: usize) -> bool {
+        self.views[i].is_some()
     }
 
     pub fn backend(&self, drive: u8) -> VfsResult<&dyn VfsBackend> {
@@ -1354,23 +1471,35 @@ impl DriveManager {
         }
 
         let (drive, rel_path) = self.resolve_path(os2_path)?;
-        // Writing, replacing or creating in a protected folder.
-        let changes = mode != OpenMode::ReadOnly || flags.exist_action == ExistAction::Replace
-            || (flags.new_action == NewAction::Create
-                && self.backend(drive).is_ok_and(|b| b.query_path_info(&rel_path, 1).is_err()));
+        // A file inside a `.WAP` of the drive, read through the package's
+        // file (ADR-0170 addendum 2026-12-13); nothing in it changes, and
+        // whether it exists is the package's to say (code review, round
+        // five: the drive was asked, so "create if new" refused a file the
+        // package has).
+        let inside = self.package_part(drive, &rel_path);
+        let exists = |dm: &Self, d: u8, p: &str| dm.slot(d).is_some_and(|b| b.query_path_info(p, 1).is_ok());
+        let (drive, rel_path, changes) = match inside {
+            Some((wap, inner)) => {
+                if self.open_handle_count() >= self.max_file_handles { return Err(Os2Error::TOO_MANY_OPEN_FILES); }
+                let view = self.package_view(drive, &wap)?;
+                let changes = mode != OpenMode::ReadOnly || flags.exist_action == ExistAction::Replace
+                    || (flags.new_action == NewAction::Create && !exists(self, view, &inner));
+                if changes { return Err(Os2Error::WRITE_PROTECT); }
+                (view, inner, false)
+            }
+            None => {
+                // Writing, replacing or creating in a protected folder.
+                let changes = mode != OpenMode::ReadOnly || flags.exist_action == ExistAction::Replace
+                    || (flags.new_action == NewAction::Create && !exists(self, drive, &rel_path));
+                (drive, rel_path, changes)
+            }
+        };
         if changes { self.check_guest_change_at(drive, &rel_path)?; }
         // The process's limit (code review 2026-12-03: it was reported but
         // not kept).
         if self.open_handle_count() >= self.max_file_handles {
             return Err(Os2Error::TOO_MANY_OPEN_FILES);
         }
-        // A file inside a `.WAP` of the drive, read through the package's
-        // file (ADR-0170 addendum 2026-12-13); nothing in it changes.
-        let (drive, rel_path) = match self.package_part(drive, &rel_path) {
-            Some(_) if changes => return Err(Os2Error::WRITE_PROTECT),
-            Some((wap, inner)) => (self.package_view(drive, &wap)?, inner),
-            None => (drive, rel_path),
-        };
         let backend = self.slot(drive).ok_or(Os2Error::INVALID_DRIVE)?;
         let (vfs_handle, action) = backend.open(&rel_path, mode, sharing, flags, attributes)?;
         let os2_handle = self.alloc_handle();
@@ -1463,7 +1592,16 @@ impl DriveManager {
         }
         self.file_refs.remove(&key);
         let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
-        backend.close(entry.vfs_handle)
+        let closed = backend.close(entry.vfs_handle);
+        // A package view no handle uses any more goes back among the looks,
+        // within their bounds (code review, round five: kept views pinned
+        // up to 4 × 256 MB).
+        if let Some(i) = entry.drive.checked_sub(PACKAGE_VIEW_BASE).map(usize::from)
+            && !self.file_refs.keys().any(|&(d, _)| d == entry.drive)
+            && let Some(v) = self.views.get_mut(i).and_then(Option::take) {
+            self.keep_look(v);
+        }
+        closed
     }
 
     /// A host duplicate of open file `handle` (see

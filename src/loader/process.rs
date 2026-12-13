@@ -125,6 +125,9 @@ impl super::Loader {
         use std::process::Stdio;
         use super::key_relay::{KBD_RELAY_ENV, KBD_RELAY_STDIN};
         let mut relay = None;
+        // Whether the child gets key records, a relay of its own or this
+        // process's own records passed through.
+        let mut gets_keys = false;
         cmd.env_remove(KBD_RELAY_ENV);
         cmd.env_remove(super::key_relay::KBD_RELAY_NOECHO_ENV);
         match self.child_stdio(0) {
@@ -137,10 +140,14 @@ impl super::Loader {
                 if let Some((read, r)) = super::key_relay::start(&self.shared) {
                     cmd.stdin(Stdio::from(read)).env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
                     relay = Some(r);
+                    gets_keys = true;
                 }
             }
             ChildStdio::Console => {
-                if self.shared.console_mgr.lock_or_recover().key_relay { cmd.env(KBD_RELAY_ENV, KBD_RELAY_STDIN); }
+                if self.shared.console_mgr.lock_or_recover().key_relay {
+                    cmd.env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
+                    gets_keys = true;
+                }
             }
         }
         match self.child_stdio(STDOUT_HANDLE) {
@@ -149,8 +156,12 @@ impl super::Loader {
             ChildStdio::Console => { cmd.stdout(Stdio::piped()); }
         }
         // A child given the keys echoes them into its output only when
-        // that output is shown in this window (round five).
-        if relay.is_some() && !matches!(self.child_stdio(STDOUT_HANDLE), ChildStdio::Console) {
+        // that output is shown in this window (round five): not into a
+        // pipe or file, nor through a console of this process that is
+        // not shown itself (code review, round five: the records passed
+        // through went without the flag).
+        let own_quiet = std::env::var_os(super::key_relay::KBD_RELAY_NOECHO_ENV).is_some();
+        if child_echo_off(gets_keys, matches!(self.child_stdio(STDOUT_HANDLE), ChildStdio::Console), own_quiet) {
             cmd.env(super::key_relay::KBD_RELAY_NOECHO_ENV, "1");
         }
         match self.child_stdio(2) {
@@ -659,8 +670,27 @@ pub(crate) fn start_session_process(shared: &Arc<super::SharedState>, os2_path: 
     Some(alive)
 }
 
+/// Whether a child that `gets_keys` is to echo nothing (round five): its
+/// output is not this process's console (`to_console`), or this process
+/// echoes nothing itself (`own_quiet`: its console is not shown).
+fn child_echo_off(gets_keys: bool, to_console: bool, own_quiet: bool) -> bool {
+    gets_keys && (!to_console || own_quiet)
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// Code review, round five: a child given this process's own key
+    /// records is told not to echo when its output is not shown, as one
+    /// with a relay of its own is.
+    #[test]
+    fn a_child_echoes_keys_only_into_a_shown_console() {
+        use super::child_echo_off;
+        assert!(!child_echo_off(false, false, false), "no keys, nothing to echo");
+        assert!(!child_echo_off(true, true, false), "a shown console echoes");
+        assert!(child_echo_off(true, false, false), "a pipe or file does not");
+        assert!(child_echo_off(true, true, true), "nor a console of a quiet process");
+    }
     use super::{split_package_name, ChildStdio, ProgramFile};
     use super::super::managers::ProcessManager;
     use super::super::Loader;

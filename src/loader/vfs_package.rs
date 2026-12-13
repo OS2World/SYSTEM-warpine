@@ -45,6 +45,10 @@ pub struct PackageBackend {
     /// Folded path (no leading or trailing `/`; "" the root) → node.
     nodes: BTreeMap<String, Node>,
     files: Mutex<HashMap<u64, OpenFile>>,
+    /// Each entry's inflated bytes while an open file holds them, shared
+    /// by every open of it (code review, round five: each open inflated
+    /// its own copy, and a guest can write a `.WAP` to its drive).
+    inflated: Mutex<HashMap<usize, std::sync::Weak<Vec<u8>>>>,
     finds: Mutex<HashMap<u64, (Vec<DirEntry>, usize)>>,
     next: Mutex<u64>,
 }
@@ -84,7 +88,7 @@ impl PackageBackend {
             // be told apart: the reader refused duplicates already.
             nodes.insert(zip::fold(path), node);
         }
-        Ok(PackageBackend { data, entries, nodes, files: Mutex::default(), finds: Mutex::default(), next: Mutex::new(1) })
+        Ok(PackageBackend { data, entries, nodes, files: Mutex::default(), inflated: Mutex::default(), finds: Mutex::default(), next: Mutex::new(1) })
     }
 
     fn next_id(&self) -> u64 {
@@ -106,6 +110,32 @@ impl PackageBackend {
     }
 }
 
+/// Most bytes a package's open files hold inflated at once, every entry
+/// counted once however often it is open (Warpine's own bound, unverified;
+/// code review, round five).
+pub const MAX_INFLATED_BYTES: u64 = 256 << 20;
+
+impl PackageBackend {
+    /// Entry `i` (`size` bytes inflated) for an open file: the bytes
+    /// another open of it holds, else inflated now, within
+    /// [`MAX_INFLATED_BYTES`] (`NOT_ENOUGH_MEMORY` past it).
+    fn inflate(&self, i: usize, size: u64) -> VfsResult<Arc<Vec<u8>>> {
+        self.inflate_within(i, size, MAX_INFLATED_BYTES)
+    }
+
+    /// [`Self::inflate`] within `cap` bytes.
+    fn inflate_within(&self, i: usize, size: u64, cap: u64) -> VfsResult<Arc<Vec<u8>>> {
+        let mut held = self.inflated.lock_or_recover();
+        held.retain(|_, w| w.strong_count() > 0);
+        if let Some(data) = held.get(&i).and_then(std::sync::Weak::upgrade) { return Ok(data); }
+        let in_use: u64 = held.values().filter_map(std::sync::Weak::upgrade).map(|d| d.len() as u64).sum();
+        if in_use.saturating_add(size) > cap { return Err(Os2Error::NOT_ENOUGH_MEMORY); }
+        let data = Arc::new(zip::read_entry(&self.data, &self.entries[i]).map_err(|_| Os2Error::OPEN_FAILED)?);
+        held.insert(i, Arc::downgrade(&data));
+        Ok(data)
+    }
+}
+
 impl VfsBackend for PackageBackend {
     fn open(&self, path: &str, mode: OpenMode, _sharing: SharingMode, flags: OpenFlags, _attributes: FileAttribute)
         -> VfsResult<(VfsFileHandle, OpenAction)> {
@@ -122,9 +152,9 @@ impl VfsBackend for PackageBackend {
             ExistAction::Open => {}
         }
         if mode != OpenMode::ReadOnly { return Err(Os2Error::WRITE_PROTECT); }
-        let data = zip::read_entry(&self.data, &self.entries[i]).map_err(|_| Os2Error::OPEN_FAILED)?;
+        let data = self.inflate(i, node.size)?;
         let id = self.next_id();
-        self.files.lock_or_recover().insert(id, OpenFile { data: Arc::new(data), pos: 0 });
+        self.files.lock_or_recover().insert(id, OpenFile { data, pos: 0 });
         Ok((VfsFileHandle(id), OpenAction::Existed))
     }
 
@@ -988,6 +1018,67 @@ mod tests {
     /// entry, a junk `.WAP` and a folder named `.WAP` are no package; a
     /// `.WAP` replaced since is read again; a view no handle uses is given
     /// to another package once all are kept.
+    #[test]
+    fn the_opens_of_an_entry_share_its_inflated_bytes_within_a_bound() {
+        // Code review, round five: every open inflated its own copy.
+        let p = PackageBackend::new(package()).unwrap();
+        let (m, s, f, a) = read_only();
+        let (h1, _) = p.open("LIB/GREET.DLL", m, s, f, a).unwrap();
+        let (h2, _) = p.open("lib/greet.dll", m, s, f, a).unwrap();
+        {
+            let files = p.files.lock_or_recover();
+            assert!(Arc::ptr_eq(&files[&h1.0].data, &files[&h2.0].data), "one inflated copy for both opens");
+        }
+        // Within a bound counting each entry once: GREET.DLL's 300 bytes
+        // held, an 8-byte entry more does not fit in 305.
+        let i = p.node("BIN/Hello.EXE").and_then(|n| n.entry).unwrap();
+        assert_eq!(p.inflate_within(i, 8, 305).unwrap_err(), Os2Error::NOT_ENOUGH_MEMORY);
+        let g = p.node("LIB/GREET.DLL").and_then(|n| n.entry).unwrap();
+        assert!(p.inflate_within(g, 300, 305).is_ok(), "the one held is shared, not counted twice");
+        p.close(h1).unwrap();
+        p.close(h2).unwrap();
+        assert!(p.inflate_within(i, 8, 305).is_ok(), "freed with its last open");
+    }
+
+    #[test]
+    fn packages_are_read_once_and_their_views_let_go() {
+        // Code review, round five: read under the drive manager's lock at
+        // every look, and views kept after their last handle.
+        use crate::loader::vfs::{DriveManager, NewAction, SharingMode};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("APPS")).unwrap();
+        std::fs::write(dir.path().join("APPS/X.WAP"), package()).unwrap();
+        let dm = super::super::mutex_ext::Ordered::new({
+            let mut dm = DriveManager::new();
+            dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+            dm
+        }, super::super::LOCK_LEVEL_DRIVE_MGR, "drive_mgr");
+        use super::super::mutex_ext::MutexExt;
+        let path = "C:\\APPS\\X.WAP\\LIB\\GREET.DLL";
+        assert!(dm.lock_or_recover().package_to_ready(path).is_some(), "not read yet");
+        super::super::vfs::ready_package(&dm, path);
+        assert_eq!(dm.lock_or_recover().package_looks(), 1, "read once, with the lock let go");
+        assert!(dm.lock_or_recover().package_to_ready(path).is_none(), "kept: nothing more to read");
+        assert_eq!(dm.lock_or_recover().query_path_info(path, 1).unwrap().file_size, 300);
+        assert_eq!(super::super::vfs::read_whole_file_unlocked(&dm, path, 1000).unwrap().len(), 300);
+        assert_eq!(dm.lock_or_recover().package_looks(), 1, "the looks share it");
+        // A view for a handle takes the look, and gives it back at its close.
+        let (m, s, f, a) = read_only();
+        let h = dm.lock_or_recover().open_file(path, m, s, f, a).unwrap().0;
+        assert!(dm.lock_or_recover().package_view_held(0));
+        assert_eq!(dm.lock_or_recover().package_looks(), 0, "moved into the view, not read again");
+        dm.lock_or_recover().close_file(h).unwrap();
+        assert!(!dm.lock_or_recover().package_view_held(0), "let go with its last handle");
+        assert_eq!(dm.lock_or_recover().package_looks(), 1);
+        // "Create if new" on a file the package has opens it (code review,
+        // round five); on one it lacks, nothing is made.
+        let create = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Create };
+        let h = dm.lock_or_recover().open_file(path, OpenMode::ReadOnly, SharingMode::DenyNone, create, a).unwrap().0;
+        dm.lock_or_recover().close_file(h).unwrap();
+        assert_eq!(dm.lock_or_recover().open_file("C:\\APPS\\X.WAP\\NEW.TXT", OpenMode::ReadOnly, SharingMode::DenyNone, create, a)
+                   .unwrap_err(), Os2Error::WRITE_PROTECT);
+    }
+
     #[test]
     fn files_inside_a_wap_of_a_drive_are_read_through_it() {
         use crate::loader::vfs::{DriveManager, NewAction, SharingMode, MAX_PACKAGE_VIEWS};

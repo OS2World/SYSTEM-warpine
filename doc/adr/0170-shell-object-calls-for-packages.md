@@ -107,3 +107,14 @@ Tests: `wps_shell_test buspkg` (6 more checks: a program object of `BIN\TOOL.EXE
 - **Warpine's own (unverified):** the view bounds; every `WinLoadFileIcon` pointer a private copy whatever `fPrivate` asks; the library pictures for the kinds (`folder`, `application-x-executable`, `text-x-generic`); a program known by its extension (`.EXE`, `.COM`, `.CMD`, `.BAT`).
 - **Tests:** `vfs_package.rs`'s `files_inside_a_wap_of_a_drive_are_read_through_it` (reads, case, whole-file reads, a missing entry, a junk `.WAP`, a folder named `.WAP`, writes refused, a replaced `.WAP` read again, the views' bound and reuse); `pm_pointer.rs`'s `file_icons_come_from_icon_files_inside_packages_too`; `wps_shell_test buspkg` (58 checks: a program object with an icon file of its own, none from outside the package or not in it).
 
+## Addendum (2026-12-13): packages read once, outside the lock, within bounds (code review, round five)
+
+- **The findings:** every open of a file inside a `.WAP` inflated its own copy of it, with no shared bound, and a guest can write a `.WAP` to its drive (a 1 GB entry of zeros in an 11 MB file, opened eight times). Packages were read and parsed, up to 256 MB, under the drive manager's lock (ADR-0168: it guards the tables only), again at each path query or whole-file read. Views were kept after their last handle closed (up to 4 × 256 MB). And "create if new" asked the drive, not the package, whether a file inside exists.
+- **The decisions:**
+  - The opens of an entry share one inflated copy; a package holds at most 256 MB inflated at once (`MAX_INFLATED_BYTES`), each entry counted once; an open past it fails with `NOT_ENOUGH_MEMORY`.
+  - A call reaching into a `.WAP` (`DosOpen`, `DosQueryPathInfo`, `WinLoadFileIcon`, whole-file reads) first reads and parses the package with the lock let go (`vfs::ready_package`: opened beneath the drive's root under the lock, read from that descriptor after it, kept if no one kept it meanwhile). Path queries and whole-file reads use the packages kept for looks (at most 4, 64 MB together, the newest always kept), which a view takes instead of reading again; other callers that find none read it under the lock and keep it.
+  - A view whose last handle closes goes back among the looks, within their bounds.
+  - Whether a file inside exists, for "create if new", is the package's to say.
+- **Warpine's own (unverified):** the 256 MB inflated bound, the 4 looks and 64 MB.
+- **Tests:** `vfs_package.rs`'s `the_opens_of_an_entry_share_its_inflated_bytes_within_a_bound` and `packages_are_read_once_and_their_views_let_go`.
+

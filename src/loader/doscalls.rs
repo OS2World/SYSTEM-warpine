@@ -210,6 +210,8 @@ impl super::Loader {
             Ok(m) => m,
             Err(e) => return e.0,
         };
+        // A file inside a `.WAP`: the package read with the lock let go.
+        super::vfs::ready_package(&self.shared.drive_mgr, &name);
         if let Some(device) = super::vfs::DriveManager::check_device_name(&name) {
             return self.open_device(device, mode, fs_open_mode, phf_ptr, pul_action_ptr);
         }
@@ -964,6 +966,8 @@ impl super::Loader {
 
     pub fn dos_query_path_info(&self, psz_path_ptr: u32, level: u32, buf_ptr: u32, buf_len: u32) -> u32 {
         let name = self.read_guest_string(psz_path_ptr);
+        // A path inside a `.WAP`: the package read with the lock let go.
+        super::vfs::ready_package(&self.shared.drive_mgr, &name);
         if level == FIL_QUERYEASFROMLIST || level == FIL_QUERYEASFROMLISTL {
             return match self.ea_path(&name) {
                 Ok(target) => self.query_eas(Some(target), buf_ptr, buf_len),

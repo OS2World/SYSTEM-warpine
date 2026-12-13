@@ -129,16 +129,12 @@ pub fn send_switch_notes(shared: &super::SharedState) {
     if notes.is_empty() && retitles.is_empty() { return; }
     let Some(link) = shared.desktop_link.get() else { return };
     for n in notes { link.notify(SERVER_ADDRESS, n); }
-    // A frame's entry retitled after its add is through: found by its
-    // window, read, and changed with its new title (round five P2).
-    let pid = shared.window_mgr.lock_or_recover().switch_list.own_process;
-    for (frame, title) in retitles {
-        let Some(WinReply::Value(handle)) = link.call(SERVER_ADDRESS, WinCall::SwitchHandle { hwnds: vec![frame], pid }) else { continue };
-        let Some(WinReply::Switches(mut es)) = link.call(SERVER_ADDRESS, WinCall::SwitchQuery { handle }) else { continue };
-        let Some(mut entry) = es.pop() else { continue };
-        if entry.hwnd != frame || entry.title == title { continue; }
-        entry.title = title;
-        link.notify(SERVER_ADDRESS, WinCall::SwitchChange { entry });
+    // A frame's entry retitled after its add, which the server resolves by
+    // the frame (protocol 25): notified, never waited for, as this runs on
+    // the desktop link's reader thread and the GUI thread too (code
+    // review, round five: two calls waited out their timeout there).
+    for (hwnd, title) in retitles {
+        link.notify(SERVER_ADDRESS, WinCall::SwitchRetitle { hwnd, title });
     }
 }
 

@@ -208,6 +208,16 @@ impl Services {
                 if self.switches.len() != before { self.switch_gen += 1; }
                 WinReply::Value(1)
             }
+            // Only the caller's own FCF_TASKLIST entry of that frame
+            // (protocol 25).
+            WinCall::SwitchRetitle { hwnd, title } => {
+                let mut changed = false;
+                for o in self.switches.values_mut().filter(|o| o.owner == caller && o.auto && o.entry.hwnd == *hwnd) {
+                    if o.entry.title != *title { o.entry.title = title.clone(); changed = true; }
+                }
+                if changed { self.switch_gen += 1; }
+                WinReply::Value(1)
+            }
             WinCall::AtomAdd { name } => value(self.atoms.add(&AtomName::from_bytes(name.as_bytes()))),
             WinCall::AtomFind { name } => value(self.atoms.find(&AtomName::from_bytes(name.as_bytes()))),
             WinCall::AtomDelete { atom } => value(self.atoms.delete(*atom).map(|()| 0)),
@@ -359,6 +369,23 @@ mod tests {
         assert_eq!(left.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), vec!["added", "another's"]);
         s.client_gone(1);
         assert_eq!(s.switch_count(), 1);
+    }
+
+    /// Code review, round five: a frame's entry is retitled by a notify
+    /// the server resolves by the frame (protocol 25), only the caller's
+    /// own FCF_TASKLIST entry of it.
+    #[test]
+    fn a_frames_entry_is_retitled_by_its_frame() {
+        let mut s = Services::new();
+        s.answer(1, &WinCall::SwitchAdd { entry: entry(0x20_1000, 7, "auto"), auto: true });
+        s.answer(1, &WinCall::SwitchAdd { entry: entry(0x20_1000, 7, "added"), auto: false });
+        s.answer(2, &WinCall::SwitchAdd { entry: entry(0x30_1000, 8, "another's"), auto: true });
+        let before = s.switch_generation();
+        s.answer(1, &WinCall::SwitchRetitle { hwnd: 0x20_1000, title: "Renamed".into() });
+        s.answer(1, &WinCall::SwitchRetitle { hwnd: 0x30_1000, title: "not mine".into() });
+        let WinReply::Switches(all) = s.answer(1, &WinCall::SwitchList) else { panic!() };
+        assert_eq!(all.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), vec!["Renamed", "added", "another's"]);
+        assert_eq!(s.switch_generation(), before + 1, "the clients are told once");
     }
 
     #[test]

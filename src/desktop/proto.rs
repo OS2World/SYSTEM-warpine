@@ -20,7 +20,7 @@
 /// the Workplace Shell's desktop frame, ADR-0190; 21 `Update::taskbar`, its
 /// Task Bar, ADR-0192; 23 `Item::shadow`, ADR-0195; 24 `Input::Compose`,
 /// an input method's composition, ADR-0197).
-pub const PROTOCOL_VERSION: u32 = 24;
+pub const PROTOCOL_VERSION: u32 = 25;
 /// `Item::shadow`: no shadow (ADR-0195).
 pub const SHADOW_NONE: u8 = 0;
 /// `Item::shadow`: one shadow under the item's whole box (a frame, a
@@ -264,6 +264,10 @@ pub enum WinCall {
     SwitchHandle { hwnds: Vec<u32>, pid: u32 },
     /// Windows destroyed: their `FCF_TASKLIST` entries go (not answered).
     SwitchForget { hwnds: Vec<u32> },
+    /// The caller's `FCF_TASKLIST` entry of frame `hwnd` takes title
+    /// `title` (`WinSetWindowText`; not answered, so it is sent from any
+    /// thread without waiting; protocol 25).
+    SwitchRetitle { hwnd: u32, title: String },
     /// The system atom table: `WinAddAtom`, `WinFindAtom` (names as text).
     AtomAdd { name: String },
     AtomFind { name: String },
@@ -604,6 +608,7 @@ impl Writer {
                 self.u8(tag::CALL_SWITCH_HANDLE); self.handles_max(hwnds, MAX_RAISED); self.u32(*pid);
             }
             WinCall::SwitchForget { hwnds } => { self.u8(tag::CALL_SWITCH_FORGET); self.handles_max(hwnds, MAX_HANDLES); }
+            WinCall::SwitchRetitle { hwnd, title } => { self.u8(tag::CALL_SWITCH_RETITLE); self.u32(*hwnd); self.text_max(title, MAX_NAME); }
             WinCall::AtomAdd { name } => { self.u8(tag::CALL_ATOM_ADD); self.text_max(name, MAX_NAME); }
             WinCall::AtomFind { name } => { self.u8(tag::CALL_ATOM_FIND); self.text_max(name, MAX_NAME); }
             WinCall::AtomDelete { atom } => { self.u8(tag::CALL_ATOM_DELETE); self.u32(*atom); }
@@ -777,6 +782,7 @@ impl<'a> Reader<'a> {
             tag::CALL_SWITCH_LIST => WinCall::SwitchList,
             tag::CALL_SWITCH_HANDLE => WinCall::SwitchHandle { hwnds: self.handles_max(MAX_RAISED)?, pid: self.u32()? },
             tag::CALL_SWITCH_FORGET => WinCall::SwitchForget { hwnds: self.handles_max(MAX_HANDLES)? },
+            tag::CALL_SWITCH_RETITLE => WinCall::SwitchRetitle { hwnd: self.u32()?, title: self.text_max(MAX_NAME)? },
             tag::CALL_ATOM_ADD => WinCall::AtomAdd { name: self.text_max(MAX_NAME)? },
             tag::CALL_ATOM_FIND => WinCall::AtomFind { name: self.text_max(MAX_NAME)? },
             tag::CALL_ATOM_DELETE => WinCall::AtomDelete { atom: self.u32()? },
@@ -912,6 +918,7 @@ mod tag {
     pub const CALL_SWITCH_LIST: u8 = 24;
     pub const CALL_SWITCH_HANDLE: u8 = 25;
     pub const CALL_SWITCH_FORGET: u8 = 26;
+    pub const CALL_SWITCH_RETITLE: u8 = 27;
     pub const CALL_ATOM_ADD: u8 = 30;
     pub const CALL_ATOM_FIND: u8 = 31;
     pub const CALL_ATOM_DELETE: u8 = 32;
@@ -1251,6 +1258,7 @@ mod tests {
             ClientMsg::Call { id: 17, hwnd: SERVER_ADDRESS, call: WinCall::SwitchQuery { handle: 5 } },
             ClientMsg::Call { id: 18, hwnd: SERVER_ADDRESS, call: WinCall::SwitchList },
             ClientMsg::Call { id: 19, hwnd: SERVER_ADDRESS, call: WinCall::SwitchHandle { hwnds: vec![1, 2], pid: 3 } },
+            ClientMsg::Call { id: 0, hwnd: SERVER_ADDRESS, call: WinCall::SwitchRetitle { hwnd: 0x20_1000, title: "Größe".into() } },
             ClientMsg::Call { id: 20, hwnd: SERVER_ADDRESS, call: WinCall::SwitchForget { hwnds: vec![4] } },
             ClientMsg::Call { id: 21, hwnd: SERVER_ADDRESS, call: WinCall::AtomAdd { name: "Größe".into() } },
             ClientMsg::Call { id: 22, hwnd: SERVER_ADDRESS, call: WinCall::AtomFind { name: "x".into() } },

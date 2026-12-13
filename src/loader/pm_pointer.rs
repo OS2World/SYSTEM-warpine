@@ -438,6 +438,8 @@ impl super::Loader {
     /// `PMERR_RESOURCE_NOT_FOUND` for a file that is not there.
     pub(super) fn win_load_file_icon(&self, tid: u32, psz: u32, _private: u32) -> ApiResult {
         let name = self.read_guest_string(psz);
+        // A file inside a `.WAP`: the package read with the lock let go.
+        super::vfs::ready_package(&self.shared.drive_mgr, &name);
         let status = self.shared.drive_mgr.lock_or_recover().query_path_info(&name, 1);
         let Ok(status) = status else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
         let image = self.file_icon_ea(&name)
