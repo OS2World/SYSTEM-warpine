@@ -99,11 +99,8 @@ thread_local! {
     static RUNNING: RefCell<Vec<(Vec<Init16>, super::ne_signal16::Saved)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// How a 16-bit import names its entry.
-pub(crate) enum Import16<'a> {
-    Ordinal(u16),
-    Name(&'a str),
-}
+/// How a 16-bit import names its entry (`ne_fixup.rs`).
+pub(crate) use super::ne_fixup::Import16;
 
 impl super::Loader {
     /// The far address (offset, selector) a 16-bit import refers to:
@@ -474,32 +471,8 @@ fn code_tile_selector(addr: u32) -> u16 {
     if tile < NUM_CODE_TILES { ((TILED_CODE_START_INDEX + tile) * 8) as u16 | 3 } else { ldt_selector(addr) }
 }
 
-/// NE segment `seg`'s bytes from `file` (shift `shift`): as stored, at
-/// most a tile, or expanded from iterated data (`SEG_ITERATED`, ADR-0176)
-/// to its allocation size; before, iterated segments loaded as their
-/// records.
-/// The bytes of segment `seg` in memory, as [`ne_segment_bytes`] loads
-/// them: an iterated segment's expanded size (its allocation), else its
-/// length in the file (code review 2026-12-09: a resource in an iterated
-/// segment reported its packed size).
-pub(crate) fn ne_loaded_length(seg: &crate::ne::header::NeSegmentEntry) -> u32 {
-    let len = if seg.is_iterated() { seg.actual_min_alloc() } else { seg.actual_data_length() };
-    len.min(TILE_SIZE)
-}
-
-pub(crate) fn ne_segment_bytes<R: std::io::Read + std::io::Seek + ?Sized>(file: &mut R, seg: &crate::ne::header::NeSegmentEntry, shift: u16) -> std::io::Result<Vec<u8>> {
-    use std::io::SeekFrom;
-    let len = (seg.actual_data_length() as usize).min(TILE_SIZE as usize);
-    if len == 0 || seg.data_offset == 0 { return Ok(Vec::new()); }
-    file.seek(SeekFrom::Start(seg.file_offset(shift)))?;
-    let mut data = vec![0u8; len];
-    file.read_exact(&mut data)?;
-    if !seg.is_iterated() { return Ok(data); }
-    let mut out = vec![0u8; (seg.actual_min_alloc() as usize).min(TILE_SIZE as usize)];
-    crate::lx::exepack::unpack_iterated(&data, &mut out)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("iterated segment: {e}")))?;
-    Ok(out)
-}
+/// NE segments' bytes as loaded (`ne_fixup.rs`, fuzzed as `loader_image`).
+pub(crate) use super::ne_fixup::{ne_loaded_length, ne_segment_bytes};
 
 #[cfg(test)]
 mod tests {

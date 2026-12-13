@@ -57,6 +57,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "loader_image"
+path = "fuzz_targets/loader_image.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "ne_parse"
 path = "fuzz_targets/ne_parse.rs"
 test = false

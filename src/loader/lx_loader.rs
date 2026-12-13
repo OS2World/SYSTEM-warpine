@@ -7,7 +7,7 @@ use crate::lx::LxFile;
 use crate::lx::header::FixupTarget;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek};
 use std::path::Path;
 use std::sync::Arc;
 use log::{debug, info, warn};
@@ -133,45 +133,10 @@ fn far32_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: 
     (target_addr, if obj.flags & super::vmem::LX_OBJECT_EXEC != 0 { flat_code } else { flat_data })
 }
 
-/// The bytes an object takes in memory, for finding the module and object
-/// an address lies in: its virtual size or its pages, whichever is more,
-/// rounded up to whole pages, and at least one page (code review
-/// 2026-12-08: its virtual size alone missed the tail of its last page and
-/// pages past it).
-fn object_extent(o: &crate::lx::header::ObjectTableEntry) -> u32 {
-    let bytes = o.size.max(o.page_count.saturating_mul(PAGE_SIZE)).max(PAGE_SIZE);
-    bytes.checked_next_multiple_of(PAGE_SIZE).unwrap_or(bytes)
-}
-
-/// Where a page of the page map comes from: the file as it is stored,
-/// zeros (a zero-filled or invalid page), or the file expanded (an
-/// iterated or compressed page, EXEPACK, ADR-0176; before it they were
-/// refused, and before the code review of 2026-12-03 loaded as garbage).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PageSource { Stored, Zero, Packed(u16) }
-
-fn page_source(flags: u16) -> Result<PageSource, String> {
-    use crate::lx::header::{PAGE_COMPRESSED, PAGE_INVALID, PAGE_ITERATED, PAGE_LEGAL, PAGE_ZEROED};
-    match flags {
-        PAGE_LEGAL => Ok(PageSource::Stored),
-        PAGE_ZEROED | PAGE_INVALID => Ok(PageSource::Zero),
-        PAGE_ITERATED | PAGE_COMPRESSED => Ok(PageSource::Packed(flags)),
-        other => Err(format!("unknown page flags {other}")),
-    }
-}
-
-/// Expand the packed page `src` (page flags `flags`) into a whole page.
-fn unpack_page(flags: u16, src: &[u8]) -> Result<Vec<u8>, String> {
-    use crate::lx::exepack::{unpack_compressed, unpack_iterated, PAGE_ITERATED};
-    let mut page = vec![0u8; PAGE_SIZE as usize];
-    if flags == PAGE_ITERATED { unpack_iterated(src, &mut page) } else { unpack_compressed(src, &mut page) }
-        .map_err(|e| e.to_string())?;
-    Ok(page)
-}
-
-/// The least stack top a program may start with: room for its start-up
-/// frame (five 32-bit words, or a WE program's return address, aligned).
-const MIN_ENTRY_STACK: u32 = 32;
+// The pure parts of loading (pages, extents, checks): `lx_image.rs`,
+// fuzzed as `loader_image`.
+use super::lx_image::{object_extent, page_bytes, object_pages, check_program_entry};
+pub(crate) use super::lx_image::{check_exe_objects, is_plain_module_name};
 
 impl super::Loader {
     /// Load page `pm` of `lx_file` from `file` to `target`: as stored (at
@@ -179,26 +144,8 @@ impl super::Loader {
     /// object's memory starts zeroed).
     fn load_page<R: Read + Seek + ?Sized>(&self, file: &mut R, lx_file: &LxFile, pm: &crate::lx::header::ObjectPageMapEntry,
                                           target: u32) -> Result<(), String> {
-        let source = page_source(pm.flags)?;
-        if source == PageSource::Zero || pm.data_size == 0 { return Ok(()); }
-        let page_off = lx_file.header.data_pages_offset as u64 + ((pm.data_offset as u64) << lx_file.header.page_offset_shift);
-        file.seek(SeekFrom::Start(page_off)).map_err(|e| format!("page seek error: {e}"))?;
-        match source {
-            PageSource::Packed(flags) => {
-                let mut src = vec![0u8; usize::from(pm.data_size)];
-                file.read_exact(&mut src).map_err(|e| format!("page read error: {e}"))?;
-                let page = unpack_page(flags, &src)?;
-                self.guest_write_bytes(target, &page)
-                    .ok_or_else(|| format!("page 0x{target:08X} lies outside guest memory"))
-            }
-            _ => {
-                // At most a page (code review 2026-12-03: a DLL's 16-bit
-                // size overwrote what followed its object).
-                let mut slice = self.guest_slice_mut(target, usize::from(pm.data_size).min(PAGE_SIZE as usize))
-                    .ok_or_else(|| format!("page 0x{target:08X} lies outside guest memory"))?;
-                slice.read_exact_from(file).map_err(|e| format!("page read error: {e}"))
-            }
-        }
+        let Some(page) = page_bytes(file, lx_file, pm)? else { return Ok(()) };
+        self.guest_write_bytes(target, &page).ok_or_else(|| format!("page 0x{target:08X} lies outside guest memory"))
     }
 }
 
@@ -314,13 +261,7 @@ impl super::Loader {
         // A program starts in its entry object, on its stack object: both
         // must be objects of the file (the parser lets 0 through, which a
         // DLL may have), or `setup_guest` could not index them.
-        let objects = lx_file.object_table.len() as u32;
-        for (what, object) in [("entry", lx_file.header.eip_object), ("stack", lx_file.header.esp_object)] {
-            if !(1..=objects).contains(&object) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData,
-                    format!("the program's {what} object {object} is not one of its {objects} objects")));
-            }
-        }
+        check_program_entry(lx_file).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         // And the entry point and the stack's top inside them, with room
         // for the start-up frame below the top (code review 2026-12-10: a
         // stack top outside its object reached a write that panicked).
@@ -331,15 +272,7 @@ impl super::Loader {
             return Err(io::Error::new(io::ErrorKind::Unsupported,
                 format!("the program needs x86-64-v{}, this computer gives x86-64-v{}", we.cpu_level, self.vm.we_cpu_level())));
         }
-        let extent = |n: u32| object_extent(&lx_file.object_table[n as usize - 1]);
-        if lx_file.header.eip >= extent(lx_file.header.eip_object) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData,
-                format!("the program's entry point {:#x} lies past its entry object", lx_file.header.eip)));
-        }
-        if !(MIN_ENTRY_STACK..=extent(lx_file.header.esp_object)).contains(&lx_file.header.esp) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData,
-                format!("the program's stack top {:#x} lies outside its stack object", lx_file.header.esp)));
-        }
+
         // Every object inside the program area, none over another
         // (ADR-0094): Warpine's own structures and the allocator's memory
         // lie outside it, so a program can neither be loaded over them nor
@@ -385,17 +318,11 @@ impl super::Loader {
             dlls.exe_name = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
         }
 
-        for (i, obj) in lx_file.object_table.iter().enumerate() {
+        for (i, &base) in object_bases.iter().enumerate() {
             debug!("  Mapping Object {}...", i + 1);
-            let base = object_bases[i];
-            let obj_page_start = (obj.page_map_index as usize).saturating_sub(1);
-            for p in 0..obj.page_count as usize {
-                let page_idx = obj_page_start + p;
-                if page_idx >= lx_file.page_map.len() { break; }
-                let pm = &lx_file.page_map[page_idx];
-                let target = base + p as u32 * PAGE_SIZE;
-                self.load_page(&mut *file, lx_file, pm, target).map_err(|e| io::Error::new(
-                    io::ErrorKind::InvalidData, format!("object {} page {p}: {e}", i + 1)))?;
+            for (at, pm) in object_pages(lx_file, i) {
+                self.load_page(&mut *file, lx_file, pm, base.wrapping_add(at)).map_err(|e| io::Error::new(
+                    io::ErrorKind::InvalidData, format!("object {} page {}: {e}", i + 1, at / PAGE_SIZE)))?;
             }
         }
 
@@ -431,10 +358,9 @@ impl super::Loader {
     /// yet (and theirs, recursively), for module `owner`; `loading` guards
     /// against cycles.
     fn load_dependencies(&self, owner: &str, imported: &[String], loading: &mut HashSet<String>) {
-        for dep_name in imported {
-            let dep_upper = dep_name.to_ascii_uppercase();
-            // Built-in emulated modules are handled by the thunk mechanism.
-            if is_builtin_module(&dep_upper) { continue; }
+        // Built-in emulated modules are handled by the thunk mechanism;
+        // each other one once (lx_image.rs, fuzzed as loader_image).
+        for dep_upper in super::lx_image::modules_to_load(imported, is_builtin_module) {
             // Already loaded — no further action needed (fixups will resolve via dll_mgr).
             {
                 let dll_mgr = self.shared.dll_mgr.lock_or_recover();
@@ -483,15 +409,9 @@ impl super::Loader {
     /// `object_bases`.
     fn load_dll_pages(&self, lx_file: &LxFile, object_bases: &[u32], file: &mut dyn ModuleReader,
                       dll_path: &ModuleFile) -> Result<(), String> {
-        for (i, obj) in lx_file.object_table.iter().enumerate() {
-            let base = object_bases[i];
-            let obj_page_start = (obj.page_map_index as usize).saturating_sub(1);
-            for p in 0..obj.page_count as usize {
-                let page_idx = obj_page_start + p;
-                if page_idx >= lx_file.page_map.len() { break; }
-                let pm = &lx_file.page_map[page_idx];
-                let target = base + p as u32 * PAGE_SIZE;
-                self.load_page(&mut *file, lx_file, pm, target).map_err(|e| format!("{dll_path}: {e}"))?;
+        for (i, &base) in object_bases.iter().enumerate().take(lx_file.object_table.len()) {
+            for (at, pm) in object_pages(lx_file, i) {
+                self.load_page(&mut *file, lx_file, pm, base.wrapping_add(at)).map_err(|e| format!("{dll_path}: {e}"))?;
             }
         }
         Ok(())
@@ -777,40 +697,9 @@ impl super::Loader {
     }
 }
 
-/// `OBJRSRC`: the object holds resources (LX object flags).
-pub(crate) const OBJ_RESOURCE: u32 = 0x0008;
+pub(crate) use super::lx_image::OBJ_RESOURCE;
 /// The largest resource object Warpine allocates.
 const MAX_RESOURCE_OBJECT: u32 = 64 * 1024 * 1024;
-
-/// Check an EXE's objects, `(base, virtual size, pages)` each: every
-/// object, its pages included, lies wholly in [`EXE_AREA_START`] ..
-/// [`EXE_AREA_END`], and no two overlap (ADR-0094). The error names the
-/// first object that does not fit.
-pub(crate) fn check_exe_objects(objects: &[(u32, u32, u32)]) -> Result<(), String> {
-    let mut spans: Vec<(u64, u64, usize)> = Vec::with_capacity(objects.len());
-    for (i, &(base, size, pages)) in objects.iter().enumerate() {
-        let len = u64::from(size).max(u64::from(pages) * u64::from(PAGE_SIZE));
-        let start = u64::from(base);
-        let end = (start + len).next_multiple_of(u64::from(PAGE_SIZE));
-        if start < u64::from(EXE_AREA_START) || end > u64::from(EXE_AREA_END) {
-            return Err(format!(
-                "object {} (0x{start:08X}-0x{end:08X}) lies outside the program area 0x{EXE_AREA_START:08X}-0x{EXE_AREA_END:08X}",
-                i + 1));
-        }
-        if let Some(&(_, _, j)) = spans.iter().find(|&&(s, e, _)| start < e && s < end) {
-            return Err(format!("object {} overlaps object {}", i + 1, j + 1));
-        }
-        spans.push((start, end, i));
-    }
-    Ok(())
-}
-
-/// Whether `name` names a module without a path: not empty, no `/`, `\`
-/// or `:`, not `.` or `..`, no control characters, at most 255 bytes.
-pub(crate) fn is_plain_module_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 255 && name != "." && name != ".."
-        && !name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
-}
 
 /// The host directory of the executable `exe` (as given on the command
 /// line): its parent, or the current directory for a bare file name such as
@@ -882,16 +771,16 @@ mod tests {
     /// that keeps a source in its object.
     #[test]
     fn page_flags_and_fixup_widths() {
-        use super::PageSource;
+        use super::super::lx_image::{PageSource, page_source, unpack_page};
         use crate::lx::header::{PAGE_COMPRESSED, PAGE_INVALID, PAGE_ITERATED, PAGE_LEGAL, PAGE_ZEROED};
-        assert_eq!(super::page_source(PAGE_LEGAL), Ok(PageSource::Stored));
-        assert_eq!(super::page_source(PAGE_ZEROED), Ok(PageSource::Zero));
-        assert_eq!(super::page_source(PAGE_INVALID), Ok(PageSource::Zero));
-        assert_eq!(super::page_source(PAGE_ITERATED), Ok(PageSource::Packed(PAGE_ITERATED)));
-        assert_eq!(super::page_source(PAGE_COMPRESSED), Ok(PageSource::Packed(PAGE_COMPRESSED)));
-        assert!(super::page_source(9).is_err());
-        assert_eq!(super::unpack_page(PAGE_ITERATED, &[2, 0, 1, 0, 0x41]).unwrap()[..3], [0x41, 0x41, 0]);
-        assert!(super::unpack_page(PAGE_COMPRESSED, &[0, 0xFF, 1].repeat(17)).is_err(), "past the page");
+        assert_eq!(page_source(PAGE_LEGAL), Ok(PageSource::Stored));
+        assert_eq!(page_source(PAGE_ZEROED), Ok(PageSource::Zero));
+        assert_eq!(page_source(PAGE_INVALID), Ok(PageSource::Zero));
+        assert_eq!(page_source(PAGE_ITERATED), Ok(PageSource::Packed(PAGE_ITERATED)));
+        assert_eq!(page_source(PAGE_COMPRESSED), Ok(PageSource::Packed(PAGE_COMPRESSED)));
+        assert!(page_source(9).is_err());
+        assert_eq!(unpack_page(PAGE_ITERATED, &[2, 0, 1, 0, 0x41]).unwrap()[..3], [0x41, 0x41, 0]);
+        assert!(unpack_page(PAGE_COMPRESSED, &[0, 0xFF, 1].repeat(17)).is_err(), "past the page");
         assert_eq!((super::super::lx_fixup::fixup_source_width(0x07), super::super::lx_fixup::fixup_source_width(0x06), super::super::lx_fixup::fixup_source_width(0x05)), (4, 6, 2));
     }
 

@@ -3,7 +3,7 @@
 use super::constants::*;
 use super::MutexExt;
 use crate::ne::NeFile;
-use crate::ne::header::{NeHeader, NeSegmentEntry};
+use crate::ne::header::NeHeader;
 use std::io;
 use std::sync::atomic::Ordering;
 use super::vm_backend::{VcpuBackend, GuestSegment};
@@ -36,32 +36,13 @@ pub(crate) fn thunk_offset_16(module: &str, ordinal: u16) -> Option<u16> {
     u16::try_from(base + u32::from(ordinal)).ok()
 }
 
-/// The size of NE segment `seg_num` (1-based) in memory, 1 to 65536 bytes:
-/// its minimum allocation, and for the automatic data segment also the
-/// header's initial local heap and, when the stack is in it (SS is that
-/// segment), the initial stack — the NE header's `heap` and `stack` sizes
-/// are added to the automatic data segment (unverified: Warpine's reading
-/// of the NE format). 0 for a segment number past the table.
-pub(crate) fn ne_segment_size(h: &NeHeader, segments: &[NeSegmentEntry], seg_num: usize) -> u32 {
-    let Some(seg) = seg_num.checked_sub(1).and_then(|i| segments.get(i)) else { return 0 };
-    let mut size = seg.actual_min_alloc();
-    if seg_num == usize::from(h.auto_data_segment) {
-        size += u32::from(h.initial_heap_size);
-        if usize::from(h.stack_ss()) == seg_num {
-            size += u32::from(h.initial_stack_size);
-        }
-    }
-    size.clamp(1, TILE_SIZE)
-}
+/// The size of NE segment `seg_num` (1-based) in memory (`ne_fixup.rs`).
+pub(crate) use super::ne_fixup::ne_segment_size;
 
 /// The most segments an NE program has: its tiles from `NE_SEGMENT_BASE`
 /// must end below the 16-bit thunk tile (code review 2026-12-03: a 255-
 /// segment file reached the thunks and `MAGIC_API_BASE`).
 pub const MAX_NE_SEGMENTS: usize = ((NE_THUNK_BASE - NE_SEGMENT_BASE) / TILE_SIZE) as usize;
-
-/// The most links one NE relocation chain follows: one per word of a
-/// 64 KB segment (a longer chain loops).
-const MAX_CHAIN_LINKS: usize = 0x8000;
 
 /// The LDT tile selector of NE segment `seg_num` (1-based): each segment
 /// has a tile of its own from `NE_SEGMENT_BASE` (ADR-0134).
@@ -134,124 +115,19 @@ impl super::Loader {
     /// (ne_dll16.rs; `ldt_ready`: their descriptors can be set at once).
     /// The error and the module name when an import cannot be resolved.
     pub(crate) fn apply_ne_fixups(&self, ne_file: &NeFile, bases: &[u32], ldt_ready: bool) -> Result<(), (u32, String)> {
-        use crate::ne::header::*;
-        use super::ne_dll16::Import16;
-
-        let seg_base = |seg_num: u8| bases.get(usize::from(seg_num).wrapping_sub(1)).copied();
-        let module_name = |index: u16| ne_file.imported_modules
-            .get(usize::from(index).wrapping_sub(1)).map(String::as_str).unwrap_or("?");
-
-        for (seg_idx, relocs) in ne_file.relocations_by_segment.iter().enumerate() {
-            let Some(&seg_guest_base) = bases.get(seg_idx) else { continue };
-            let seg_size = ne_segment_size(&ne_file.header, &ne_file.segment_table, seg_idx + 1);
-
-            for reloc in relocs {
-                // Resolve the target value
-                let (target_offset, target_selector) = match &reloc.target {
-                    // A movable segment's reference (segment byte 0xFF)
-                    // names an entry-table ordinal in its offset field.
-                    NeRelocationTarget::InternalRef { segment_num: ENTRY_MOVABLE, offset } => {
-                        let Some((segment, offset)) = ne_file.entries.iter()
-                            .find(|e| e.ordinal == *offset).map(|e| (e.segment_num, e.offset)) else {
-                            warn!("NE fixup to movable entry {} not in the entry table", offset);
-                            continue;
-                        };
-                        let Some(base) = seg_base(segment) else { continue };
-                        (offset, ldt_selector(base))
-                    }
-                    NeRelocationTarget::InternalRef { segment_num, offset } => {
-                        let Some(base) = seg_base(*segment_num) else {
-                            warn!("NE fixup to segment {} past the table", segment_num);
-                            continue;
-                        };
-                        (*offset, ldt_selector(base))
-                    }
-                    NeRelocationTarget::ImportOrdinal { module_index, ordinal } => {
-                        // CALL FAR needs a code descriptor: the thunk tile's is.
-                        self.ne_import_target(module_name(*module_index), Import16::Ordinal(*ordinal), ldt_ready)?
-                    }
-                    NeRelocationTarget::ImportName { module_index, name_offset } => {
-                        let name = ne_file.get_imported_name(*name_offset).unwrap_or_default();
-                        self.ne_import_target(module_name(*module_index), Import16::Name(&name), ldt_ready)?
-                    }
-                    NeRelocationTarget::OsFixup { fixup_type } => {
-                        debug!("  NE OS fixup type {}", fixup_type);
-                        // OS fixup type 1 = floating-point fixup (NOP on 386+)
-                        continue;
-                    }
-                };
-
-                let is_additive = reloc.flags & RELFLAG_ADDITIVE != 0;
-
-                // Apply the fixup, following the chain for non-additive
-                // fixups; a chain that loops is a broken file (code review
-                // 2026-12-03: it hung the loader).
-                let mut offset = reloc.source_offset;
-                let mut links = 0;
-                loop {
-                    links += 1;
-                    if links > MAX_CHAIN_LINKS {
-                        return Err((super::ne_dll16::ERROR_BAD_EXE_FORMAT, "a relocation chain that loops".to_string()));
-                    }
-                    // The patched bytes lie inside the segment (code review
-                    // 2026-12-04: a source at 0xFFFD wrote into the next tile).
-                    let width = match reloc.source_type {
-                        RELOC_FAR_POINTER => 4,
-                        RELOC_LOBYTE => 1,
-                        _ => 2,
-                    };
-                    if u32::from(offset) + width > seg_size {
-                        return Err((super::ne_dll16::ERROR_BAD_EXE_FORMAT, "a relocation past its segment".to_string()));
-                    }
-                    let patch_addr = seg_guest_base + offset as u32;
-                    // Read the next chain offset BEFORE writing (non-additive fixups store chain pointers)
-                    let next_offset = if !is_additive {
-                        self.guest_read::<u16>(patch_addr).unwrap_or(0xFFFF)
-                    } else {
-                        0xFFFF
-                    };
-                    // An additive fixup adds the target's offset to what is
-                    // there (code review 2026-12-04: it was overwritten, so
-                    // `&data + 4` lost its displacement); a selector is
-                    // written either way.
-                    let old_offset = if is_additive { self.guest_read::<u16>(patch_addr).unwrap_or(0) } else { 0 };
-                    let offset_value = old_offset.wrapping_add(target_offset);
-
-                    // Into the segment the loader has just mapped, before the
-                    // program runs: write_out logs a fixup the file placed
-                    // off it.
-                    match reloc.source_type {
-                        RELOC_FAR_POINTER => {
-                            // Write offset:selector (4 bytes)
-                            self.write_out::<u16>(patch_addr, offset_value);
-                            self.write_out::<u16>(patch_addr.wrapping_add(2), target_selector);
-                        }
-                        RELOC_SELECTOR => {
-                            // Write just the selector (2 bytes)
-                            self.write_out::<u16>(patch_addr, target_selector);
-                        }
-                        RELOC_OFFSET => {
-                            // Write just the offset (2 bytes)
-                            self.write_out::<u16>(patch_addr, offset_value);
-                        }
-                        RELOC_LOBYTE => {
-                            // Write low byte of offset
-                            self.write_out::<u8>(patch_addr, offset_value as u8);
-                        }
-                        _ => {
-                            warn!("Unknown NE relocation source type: {}", reloc.source_type);
-                        }
-                    }
-
-                    // Follow chain (non-additive: each location stores pointer to next)
-                    if is_additive || next_offset == 0xFFFF {
-                        break;
-                    }
-                    offset = next_offset;
-                }
+        /// The loader as the pure relocation code's host (ne_fixup.rs,
+        /// fuzzed as loader_image).
+        struct Host<'a> { loader: &'a super::Loader, ldt_ready: bool }
+        impl super::ne_fixup::NeFixupHost for Host<'_> {
+            fn import(&self, module: &str, import: super::ne_fixup::Import16) -> Result<(u16, u16), (u32, String)> {
+                self.loader.ne_import_target(module, import, self.ldt_ready)
             }
+            fn read_u16(&self, at: u32) -> Option<u16> { self.loader.guest_read::<u16>(at) }
+            // Into the segment the loader has just mapped, before the
+            // program runs: write_out logs a fixup the file placed off it.
+            fn write(&self, at: u32, bytes: &[u8]) { self.loader.write_out_bytes(at, bytes); }
         }
-        Ok(())
+        super::ne_fixup::apply_ne_fixups(ne_file, bases, &Host { loader: self, ldt_ready })
     }
 
     /// Set up guest memory for an NE executable and return (entry_cs_sel,

@@ -78,6 +78,8 @@ mod kvm_backend;
 mod guest_mem;
 pub(crate) mod lx_loader;
 pub(crate) mod lx_fixup;
+pub(crate) mod lx_image;
+pub(crate) mod ne_fixup;
 mod ne_exec;
 mod descriptors;
 mod ring;

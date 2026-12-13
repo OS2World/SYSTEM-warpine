@@ -21,7 +21,7 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
 - [ ] **Fuzzing** (ADR-0112)
   - [ ] Font readers, once Warpine reads guest-supplied fonts (none today).
   - [ ] The `ipf_file` target grows with the INF / HLP reader (ADR-0132).
-  - [ ] A libFuzzer target for the whole loader (page loading, DLL dependencies, NE fixups): LX fixup application is fuzzed (`lx_fixup`, `src/loader/lx_fixup.rs`, code review 2026-12-08); the rest still needs Warpine split into a library and a binary (an ADR first). Meanwhile `damaged_modules_load_or_fail_without_a_panic` loads 3000 damaged copies each of a DLL and a program (LX only).
+  - [ ] The loader's remaining steps under a fuzzer: what a module does once it runs (its DLLs' initialisation, `DosLoadModule` at run time) and resource objects' allocation; everything before its first instruction (pages, EXEPACK, NE segments, fixups, NE relocations, the program's checks, the modules it imports) is fuzzed as `loader_image` since round six (ADR-0112 addendum 2026-12-13).
 - [ ] **Guest ASLR**, opt-in (`WARPINE_ASLR`): a random start of each process's allocator region, when Warpine hosts network servers (ADR-0125's revisit condition).
 
 ## SOM / Workplace Shell
