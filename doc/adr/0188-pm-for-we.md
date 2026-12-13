@@ -1,6 +1,6 @@
 # ADR-0188: PM for WE programs, stage 1
 
-- **Status:** Accepted (2026-12-11); stage 1 implemented (2026-12-11); addendum (2026-12-11): dialogs, menus and controls; addendum 2 (2026-12-11): message parameters of 64 bits; addendum 3 (2026-12-11): calls of up to 16 arguments.
+- **Status:** Accepted (2026-12-11); stage 1 implemented (2026-12-11); addendum (2026-12-11): dialogs, menus and controls; addendum 2 (2026-12-11): message parameters of 64 bits; addendum 3 (2026-12-11): calls of up to 16 arguments; addendum 6 (2026-12-13): `MLE_SEARCHDATA` and a sign-extended help-table resource.
 - **Deciders:** the maintainer, with Claude.
 - **Amends:** ADR-0180 (WE's calls), ADR-0109 addendum (pointer-sized `MPARAM` / `MRESULT`).
 
@@ -106,3 +106,12 @@ Both limits are 16 now, as the rows' bit masks are `u16`. `WinCreateWindow` is t
 - **Warpine's own (unverified):** a broadcast's built-in targets getting a non-pointer wide value's low half.
 - **Tests:** `pm_message.rs`'s `message_parameters_past_32_bits_reach_the_programs_own_window_whole` (the cross-thread send's step carrying them whole) and `a_broadcast_within_the_program_carries_whole_parameters` (posted and sent whole, refused to other programs); `vcpu.rs`'s `a_steps_whole_message_parameters_reach_a_we_procedure`; `samples/we_pm_controls` (19 checks, GCC and clang): a broadcast to the frame's descendants and a send to a second thread's object window carry a 64-bit integer and a pointer above 4 GB whole, the second thread reading through the pointer.
 
+## Addendum 6 (2026-12-13): `MLE_SEARCHDATA` and a sign-extended help-table resource
+
+Building Warpine's own Text Editor as a WE program (ADR-0148 addendum) found two structures that a 64-bit program laid out differently from what Warpine read:
+
+- **`MLM_SEARCH`'s `MLE_SEARCHDATA`:** the SDK's `pmctl.h` packs it to 4 with 8-byte pointers in 64-bit code (36 bytes: `pchFind` at 4, `pchReplace` at 12, `cchFind` / `cchReplace` at 20, `iptStart` 24, `iptStop` 28, `cchFound` 32). The MLE read it at the 32-bit places, so a WE program's search found nothing and Change all changed nothing. `pm_mle.rs` now reads a WE program's at its own places (`SEARCH_64`), its pointers lowered (ADR-0187), and writes `iptStart` and `cchFound` back there. A message's structure is read by the control itself, so this is done in the control, as `help_table` does for a help table's entries (addendum 4).
+- **`HELPINIT.phtHelpTable` as `(PHELPTABLE)MAKELONG(id, 0xFFFF)`,** the PM Reference's way to name a help table resource: `MAKELONG` is a signed `LONG`, so 64-bit code sign-extends it to `0xFFFFFFFFFFFFxxxx`, which is no address; the conversion refused the call. A new member kind, `Member::PointerOrResource`, takes such a mark, zero- or sign-extended, as its 32 bits (`resource_mark`) and lowers anything else as a pointer. Only `HELPINIT`'s help table uses it.
+- **Seen on the way, left open:** a WE call whose arguments are refused returns `ERROR_INVALID_PARAMETER` (87) whatever its module, so a refused PM call (whose failure is 0) looks to the program like a handle or TRUE. `doc/TODOs.md` lists it.
+- **Warpine's own (unverified):** a sign-extended resource mark taken as one.
+- **Tests:** `pm_mle.rs`'s `a_we_programs_search_data_is_read_at_its_64_bit_places`; `we_exec.rs`'s `the_dialog_and_help_structures_narrow_and_widen` (a sign-extended mark, and a value that is neither mark nor address refused); `text_editor_built_as_we_by_gcc_and_clang_edits_and_saves` (Find, Replace all, Replace, and F1's help panel, against the 32-bit build's goldens).

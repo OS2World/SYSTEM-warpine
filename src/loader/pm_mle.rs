@@ -110,15 +110,28 @@ use super::pm_types::OS2Window;
 use super::pm_presparam::{PP_BACKGROUNDCOLOR, PP_BACKGROUNDCOLORINDEX, PP_FONTNAMESIZE, PP_FOREGROUNDCOLOR,
                            PP_FOREGROUNDCOLORINDEX};
 
-/// `MLE_SEARCHDATA` (natural alignment, as in the Toolkit's `pmwin.h`):
-/// cb, pchFind, pchReplace, cchFind, cchReplace, iptStart, iptStop,
-/// cchFound (cchReplace is the two bytes after cchFind).
-const SEARCH_FIND: u32 = 4;
-const SEARCH_REPLACE: u32 = 8;
-const SEARCH_CCH_FIND: u32 = 12;
-const SEARCH_START: u32 = 16;
-const SEARCH_STOP: u32 = 20;
-const SEARCH_CCH_FOUND: u32 = 24;
+/// Where `MLE_SEARCHDATA`'s members are: cb, pchFind, pchReplace,
+/// cchFind, cchReplace, iptStart, iptStop, cchFound (cchReplace is the two
+/// bytes after cchFind).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SearchLayout {
+    find: u32,
+    replace: u32,
+    cch_find: u32,
+    start: u32,
+    stop: u32,
+    cch_found: u32,
+    /// The bytes of each of its two pointers.
+    pointer: u32,
+}
+
+/// The 32-bit layout (natural alignment, as in the Toolkit's `pmwin.h`).
+const SEARCH_32: SearchLayout =
+    SearchLayout { find: 4, replace: 8, cch_find: 12, start: 16, stop: 20, cch_found: 24, pointer: 4 };
+/// A WE program's (ADR-0148 addendum): the SDK's `pmctl.h` packs it to 4
+/// with 8-byte pointers, so everything after pchFind moves.
+const SEARCH_64: SearchLayout =
+    SearchLayout { find: 4, replace: 12, cch_find: 20, start: 24, stop: 28, cch_found: 32, pointer: 8 };
 /// The largest transfer buffer (the PM Reference: 64 KB).
 pub const MAX_TRANSFER: u32 = 64 * 1024;
 /// The tab interval in pels an MLE starts with (Warpine's own).
@@ -911,13 +924,22 @@ impl super::Loader {
 
     /// `MLM_SEARCH`: see the module comment.
     fn mle_search(&self, hwnd: u32, flags: u32, pdata: u32) -> u32 {
+        let layout = if self.is_we() { SEARCH_64 } else { SEARCH_32 };
         let read = |off: u32| self.guest_read_bytes(pdata.wrapping_add(off), 4);
-        let (Some(find_p), Some(cch)) = (read(SEARCH_FIND), read(SEARCH_CCH_FIND)) else { return 0 };
-        let find_p = u32::from_le_bytes(find_p.try_into().unwrap_or([0; 4]));
+        // One of its pointers: a WE program's lowered (ADR-0187), None when
+        // it cannot be.
+        let pointer = |off: u32| -> Option<u32> {
+            if layout.pointer == 8 {
+                self.we_lower(self.guest_read::<u64>(pdata.wrapping_add(off))?)
+            } else {
+                self.guest_read::<u32>(pdata.wrapping_add(off))
+            }
+        };
+        let (Some(find_p), Some(cch)) = (pointer(layout.find), read(layout.cch_find)) else { return 0 };
         let cch_find = i16::from_le_bytes([cch[0], cch[1]]);
         let cch_replace = i16::from_le_bytes([cch[2], cch[3]]);
         let word = |off: u32| read(off).map_or(0, |b| i32::from_le_bytes(b.try_into().unwrap_or([0; 4])));
-        let (start, stop) = (word(SEARCH_START).max(0) as usize, word(SEARCH_STOP));
+        let (start, stop) = (word(layout.start).max(0) as usize, word(layout.stop));
         let cp = self.window_codepage(hwnd);
         let Some(pat) = self.search_string(find_p, cch_find, cp) else { return 0 };
         let chars: Vec<char> = {
@@ -927,7 +949,7 @@ impl super::Loader {
         let stop = if stop < 0 { chars.len() } else { stop as usize };
         let case = flags & MLFSEARCH_CASESENSITIVE != 0;
         if flags & MLFSEARCH_CHANGEALL != 0 {
-            let replace_p = word(SEARCH_REPLACE) as u32;
+            let Some(replace_p) = pointer(layout.replace) else { return 0 };
             let Some(with) = self.search_string(replace_p, cch_replace, cp) else { return 0 };
             let limit = {
                 let wm = self.shared.window_mgr.lock_or_recover();
@@ -940,12 +962,12 @@ impl super::Loader {
             return self.mle_replace(hwnd, 0, chars.len(), &new, (len.min(start), len.min(start)), false) as u32;
         }
         // Where it was found goes into the MLE_SEARCHDATA (ADR-0193 rule 6).
-        let found_ok = self.guest_output_ok(pdata.wrapping_add(SEARCH_START), 4)
-            && self.guest_output_ok(pdata.wrapping_add(SEARCH_CCH_FOUND), 2);
+        let found_ok = self.guest_output_ok(pdata.wrapping_add(layout.start), 4)
+            && self.guest_output_ok(pdata.wrapping_add(layout.cch_found), 2);
         if !found_ok { return 0; }
         let Some(at) = find(&chars, &pat, start, stop, case) else { return 0 };
-        self.write_out_bytes(pdata.wrapping_add(SEARCH_START), &(at as i32).to_le_bytes());
-        self.write_out_bytes(pdata.wrapping_add(SEARCH_CCH_FOUND), &(pat.len() as u16).to_le_bytes());
+        self.write_out_bytes(pdata.wrapping_add(layout.start), &(at as i32).to_le_bytes());
+        self.write_out_bytes(pdata.wrapping_add(layout.cch_found), &(pat.len() as u16).to_le_bytes());
         if flags & MLFSEARCH_SELECTMATCH != 0 {
             self.edit_set_selection(hwnd, true, at, at + pat.len());
         }
@@ -1193,6 +1215,44 @@ mod tests {
         let (new, n) = replace_all(&c("AaA"), &c("a"), &c("."), 0, 3, false, usize::MAX).unwrap();
         assert!(replace_all(&c("aaaa"), &c("a"), &c("xyz"), 0, 4, false, 10).is_none(), "past the limit");
         assert_eq!((new.iter().collect::<String>(), n), ("...".to_string(), 3));
+    }
+
+    /// MLM_SEARCH of a WE program reads its MLE_SEARCHDATA at the 64-bit
+    /// places (pointers of 8 bytes, packed to 4): found, iptStart and
+    /// cchFound written there; then MLFSEARCH_CHANGEALL through pchReplace.
+    /// A 32-bit program's layout is left as it was.
+    #[test]
+    fn a_we_programs_search_data_is_read_at_its_64_bit_places() {
+        const DATA: u32 = 0x0003_0000;
+        const FIND: u32 = 0x0003_0100;
+        const WITH: u32 = 0x0003_0200;
+        let l = super::super::Loader::new_mock();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        let h = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let h = wm.create_window(super::super::pm_controls::CLASS_MLE.into(), HWND_DESKTOP, 0);
+            wm.get_window_mut(h).unwrap().text = "a cat and a Cat".into();
+            h
+        };
+        l.guest_write_bytes(FIND, b"cat\0").unwrap();
+        l.guest_write_bytes(WITH, b"dog\0").unwrap();
+        let mut b = [0u8; 36];
+        b[0..2].copy_from_slice(&36u16.to_le_bytes());
+        b[4..12].copy_from_slice(&u64::from(FIND).to_le_bytes());
+        b[12..20].copy_from_slice(&u64::from(WITH).to_le_bytes());
+        b[20..22].copy_from_slice(&(-1i16).to_le_bytes());
+        b[22..24].copy_from_slice(&(-1i16).to_le_bytes());
+        b[24..28].copy_from_slice(&3i32.to_le_bytes());
+        b[28..32].copy_from_slice(&(-1i32).to_le_bytes());
+        l.guest_write_bytes(DATA, &b).unwrap();
+        assert_eq!(l.mle_search(h, 0, DATA), 1, "found past iptStart");
+        assert_eq!(l.guest_read::<i32>(DATA + 24), Some(12), "iptStart at 24");
+        assert_eq!(l.guest_read::<u16>(DATA + 32), Some(3), "cchFound at 32");
+        l.guest_write_bytes(DATA + 24, &0i32.to_le_bytes()).unwrap();
+        assert_eq!(l.mle_search(h, MLFSEARCH_CHANGEALL, DATA), 1);
+        let text = l.shared.window_mgr.lock_or_recover().get_window(h).unwrap().text.clone();
+        assert_eq!(text, "a dog and a dog", "pchReplace through its 8-byte place");
+        assert_eq!((SEARCH_32.replace, SEARCH_32.cch_found), (8, 24), "the 32-bit layout");
     }
 
     #[test]

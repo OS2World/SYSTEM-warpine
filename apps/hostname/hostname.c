@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <types.h>
 #include <netdb.h>
+/* WE programs find gethostname in <unistd.h> (TCPIP64, ADR-0181). */
+#include <unistd.h>
 
 int main(void)
 {

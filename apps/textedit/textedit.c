@@ -132,7 +132,7 @@ static HPOINTER menu_icons[N_MENU_PICS];
 
 static BOOL changed( void )
 {
-    return( (BOOL)WinSendMsg( mle, MLM_QUERYCHANGED, 0, 0 ) );
+    return( (BOOL)LONGFROMMR( WinSendMsg( mle, MLM_QUERYCHANGED, 0, 0 ) ) );
 }
 
 /* The title: "name - Text Editor", "*" before it while changed. */
@@ -164,8 +164,8 @@ static HWND tool_button( USHORT id )
 static void update_undo( void )
 {
     HWND menu = WinWindowFromID( frame, FID_MENU );
-    BOOL can_undo = (BOOL)WinSendMsg( mle, MLM_QUERYUNDO, 0, 0 );
-    BOOL can_redo = (BOOL)WinSendMsg( mle, MLM_WRPQUERYREDO, 0, 0 );
+    BOOL can_undo = (BOOL)LONGFROMMR( WinSendMsg( mle, MLM_QUERYUNDO, 0, 0 ) );
+    BOOL can_redo = (BOOL)LONGFROMMR( WinSendMsg( mle, MLM_WRPQUERYREDO, 0, 0 ) );
     WinEnableMenuItem( menu, IDM_UNDO, can_undo );
     WinEnableMenuItem( menu, IDM_REDO, can_redo );
     if( tool_button( IDM_UNDO ) ) WinEnableWindow( tool_button( IDM_UNDO ), can_undo );
@@ -725,8 +725,8 @@ static BOOL search( LONG from, ULONG flags, LONG *at )
     sd.cchReplace = -1;
     sd.iptStart = from;
     sd.iptStop = -1;
-    found = (BOOL)WinSendMsg( mle, MLM_SEARCH, MPFROMLONG( flags | ( find_case ? MLFSEARCH_CASESENSITIVE : 0 ) ),
-                              MPFROMP( &sd ) );
+    found = (BOOL)LONGFROMMR( WinSendMsg( mle, MLM_SEARCH, MPFROMLONG( flags | ( find_case ? MLFSEARCH_CASESENSITIVE : 0 ) ),
+                              MPFROMP( &sd ) ) );
     if( at ) *at = found ? sd.iptStart : -1;
     return( found );
 }
@@ -736,7 +736,7 @@ static BOOL search( LONG from, ULONG flags, LONG *at )
 static BOOL select_next( HWND owner )
 {
     if( !*find_text ) return( FALSE );
-    if( search( (LONG)WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MAXSEL ), 0 ), MLFSEARCH_SELECTMATCH, NULL ) )
+    if( search( (LONG)LONGFROMMR( WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MAXSEL ), 0 ) ), MLFSEARCH_SELECTMATCH, NULL ) )
         return( TRUE );
     WinMessageBox( HWND_DESKTOP, owner, (PSZ)"The text was not found.", (PSZ)APP_TITLE, 0,
                    MB_OK | MB_INFORMATION | MB_MOVEABLE );
@@ -753,8 +753,8 @@ static void find_next( void )
 static BOOL selection_matches( void )
 {
     char  sel[sizeof( find_text )];
-    LONG  a = (LONG)WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MINSEL ), 0 );
-    LONG  b = (LONG)WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MAXSEL ), 0 );
+    LONG  a = (LONG)LONGFROMMR( WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MINSEL ), 0 ) );
+    LONG  b = (LONG)LONGFROMMR( WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MAXSEL ), 0 ) );
     LONG  at;
     if( !*find_text || b - a != (LONG)strlen( find_text ) || b - a >= (LONG)sizeof( sel ) ) return( FALSE );
     /* A match found from the selection's start begins there. */
@@ -791,7 +791,7 @@ static void read_replace_fields( HWND hwnd )
 {
     WinQueryDlgItemText( hwnd, IDD_REPL_FIND, sizeof( find_text ), find_text );
     WinQueryDlgItemText( hwnd, IDD_REPL_WITH, sizeof( replace_text ), replace_text );
-    find_case = (BOOL)WinSendDlgItemMsg( hwnd, IDD_REPL_CASE, BM_QUERYCHECK, 0, 0 );
+    find_case = (BOOL)LONGFROMMR( WinSendDlgItemMsg( hwnd, IDD_REPL_CASE, BM_QUERYCHECK, 0, 0 ) );
 }
 
 static MRESULT EXPENTRY ReplaceDlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
@@ -827,7 +827,7 @@ static MRESULT EXPENTRY FindDlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
     case WM_COMMAND:
         if( SHORT1FROMMP( mp1 ) == DID_OK ) {
             WinQueryDlgItemText( hwnd, IDD_FIND_TEXT, sizeof( find_text ), find_text );
-            find_case = (BOOL)WinSendDlgItemMsg( hwnd, IDD_FIND_CASE, BM_QUERYCHECK, 0, 0 );
+            find_case = (BOOL)LONGFROMMR( WinSendDlgItemMsg( hwnd, IDD_FIND_CASE, BM_QUERYCHECK, 0, 0 ) );
         }
         WinDismissDlg( hwnd, SHORT1FROMMP( mp1 ) );
         return( 0 );
@@ -840,7 +840,7 @@ static MRESULT EXPENTRY FindDlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
 static void toggle_wrap( void )
 {
     HWND menu = WinWindowFromID( frame, FID_MENU );
-    BOOL wrap = !(BOOL)WinSendMsg( mle, MLM_QUERYWRAP, 0, 0 );
+    BOOL wrap = !(BOOL)LONGFROMMR( WinSendMsg( mle, MLM_QUERYWRAP, 0, 0 ) );
     WinSendMsg( mle, MLM_SETWRAP, MPFROMSHORT( wrap ), 0 );
     WinCheckMenuItem( menu, IDM_WRAP, wrap );
 }
@@ -905,7 +905,7 @@ static void command( USHORT id )
     case IDM_PASTE:  WinSendMsg( mle, MLM_PASTE, 0, 0 ); break;
     case IDM_DELETE: WinSendMsg( mle, MLM_CLEAR, 0, 0 ); break;
     case IDM_SELECTALL:
-        WinSendMsg( mle, MLM_SETSEL, 0, MPFROMLONG( (LONG)WinSendMsg( mle, MLM_QUERYTEXTLENGTH, 0, 0 ) ) );
+        WinSendMsg( mle, MLM_SETSEL, 0, MPFROMLONG( (LONG)LONGFROMMR( WinSendMsg( mle, MLM_QUERYTEXTLENGTH, 0, 0 ) ) ) );
         break;
     case IDM_FIND:
         if( WinDlgBox( HWND_DESKTOP, frame, FindDlgProc, NULLHANDLE, ID_FIND, NULL ) == DID_OK ) find_next();

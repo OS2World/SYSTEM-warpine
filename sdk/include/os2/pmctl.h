@@ -1221,9 +1221,9 @@ typedef struct _BTNCDATA {
 
 /* Button and dialog helpers. */
 #define WinCheckButton(hwndDlg, id, usCheckState) \
-    ((ULONG)WinSendDlgItemMsg(hwndDlg, id, BM_SETCHECK, MPFROMSHORT(usCheckState), (MPARAM)NULL))
+    ((ULONG)LONGFROMMR(WinSendDlgItemMsg(hwndDlg, id, BM_SETCHECK, MPFROMSHORT(usCheckState), (MPARAM)NULL)))
 #define WinQueryButtonCheckstate(hwndDlg, id) \
-    ((ULONG)WinSendDlgItemMsg(hwndDlg, id, BM_QUERYCHECK, (MPARAM)NULL, (MPARAM)NULL))
+    ((ULONG)LONGFROMMR(WinSendDlgItemMsg(hwndDlg, id, BM_QUERYCHECK, (MPARAM)NULL, (MPARAM)NULL)))
 #define WinEnableControl(hwndDlg, id, fEnable) WinEnableWindow(WinWindowFromID(hwndDlg, id), fEnable)
 #define WinIsControlEnabled(hwndDlg, id) ((BOOL)WinIsWindowEnabled(WinWindowFromID(hwndDlg, id)))
 

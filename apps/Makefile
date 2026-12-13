@@ -7,6 +7,17 @@ APPS = textedit ping hostname host find sort more wpshell
 all:
 	@for a in $(APPS); do $(MAKE) -C $$a || exit 1; done
 
+# Each application (but the Workplace Shell) as a WE program too
+# (64-bit, ADR-0148 addendum): `make we` builds <name>_we.exe beside it.
+WE_APPS = textedit ping hostname host find sort more
+
+we:
+	@for a in $(WE_APPS); do $(MAKE) -C $$a we || exit 1; done
+
+# The WE programs onto drive C in the 32-bit ones' places.
+install-we:
+	@for a in $(WE_APPS); do $(MAKE) -C $$a install-we || exit 1; done
+
 # Onto Warpine's drive C (ADR-0150): C:\WARPINE\APPS\<NAME>; DRIVE_C=...
 # names another.
 install:
@@ -28,4 +39,4 @@ install-package:
 clean:
 	@for a in $(APPS); do $(MAKE) -C $$a clean; done
 
-.PHONY: all clean install package install-package
+.PHONY: all clean install package install-package we install-we

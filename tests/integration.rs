@@ -5355,18 +5355,37 @@ fn the_bus_works_with_a_session_directory_elsewhere() {
 /// picture `textedit_help`).
 #[test]
 fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
+    text_editor_session(false);
+}
+
+/// The Text Editor built as a WE program (`make we`, ADR-0148 addendum),
+/// by GCC and clang: the same sessions as the 32-bit build's, the same
+/// files saved and the same golden pictures (the help panel through the
+/// 64-bit HELPINIT, the owner-drawn Edit menu); installed by
+/// `make install-we`. The package step stays 32-bit's.
+#[test]
+fn text_editor_built_as_we_by_gcc_and_clang_edits_and_saves() {
+    text_editor_session(true);
+}
+
+/// The Text Editor's sessions, for its 32-bit build or (`we`) its WE one.
+fn text_editor_session(we: bool) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    let (target, program, install) = if we { ("we", "textedit_we.exe", "install-we") }
+                                     else { ("all", "textedit.exe", "install") };
     for compiler in ["gcc", "clang"] {
         if !compiler_available(compiler) {
             eprintln!("skipping textedit with {compiler}: not installed");
             continue;
         }
+        let compiler_name = compiler;
+        let compiler = &*if we { format!("{compiler_name} (WE)") } else { compiler_name.to_owned() };
         let dir = tempfile::tempdir().expect("tempdir");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+        let vars = [format!("CC={compiler_name}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
                     format!("BUILD={}", dir.path().display()),
                     format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                     format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
-        let out = Command::new("make").args(["-s", "-C", "apps/textedit"]).args(&vars).output().expect("run make");
+        let out = Command::new("make").args(["-s", "-C", "apps/textedit", target]).args(&vars).output().expect("run make");
         assert!(out.status.success(), "make ({compiler}):\n{}{}",
                 String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let home = dir.path().join("home");
@@ -5376,7 +5395,7 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
         let run_with = |args: &[&str], steps: &str| {
             let script = dir.path().join("session.script");
             std::fs::write(&script, steps).unwrap();
-            let status = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("textedit.exe"))
+            let status = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(program))
                 .args(args)
                 .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
                 .envs(PINNED_ENV.iter().copied())
@@ -5465,21 +5484,23 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
         assert_eq!(std::fs::read(drive_c.join("W1252.TXT")).unwrap(), b"caf\x82\r\n", "{compiler}: left as it was");
         // ADR-0150: installed on drive C with its help library, F1 on the
         // text shows the help table's panel for it (Editing text).
-        let out = Command::new("make").args(["-s", "-C", "apps/textedit", "install"]).args(&vars)
+        let out = Command::new("make").args(["-s", "-C", "apps/textedit", install]).args(&vars)
             .arg(format!("DRIVE_C={}", drive_c.display())).output().expect("run make install");
         assert!(out.status.success(), "make install ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
         let installed = drive_c.join("WARPINE/APPS/TEXTEDIT");
         assert!(installed.join("TEXTEDIT.HLP").is_file(), "{compiler}: the help library beside the program");
         let exe = installed.join("TEXTEDIT.EXE");
         let home = home.to_str().unwrap();
+        let writes = compiler == "gcc";
         check_gui_golden_with("textedit_help", exe.to_str().unwrap(), "1500 key f1\n3000 dump {dump}\n3100 quit\n",
-                              &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], compiler == "gcc");
+                              &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], writes);
         // The Edit menu drawn by the editor: each command's picture, the
         // mnemonics underlined, Undo and Redo greyed, Paste highlighted.
         check_gui_golden_with("textedit_edit_menu", exe.to_str().unwrap(),
                               "1200 key f10\n1400 key right\n1600 key down\n1800 key down\n1900 key down\n\
                                2400 dump {dump}\n2500 quit\n",
-                              &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], compiler == "gcc");
+                              &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], writes);
+        if we { continue; }
         // ADR-0165, step 8: built as a package, run in place, the same help
         // panel from the help library inside it.
         let out = Command::new("make").args(["-s", "-C", "apps/textedit", "package"]).args(&vars)
@@ -5622,22 +5643,38 @@ fn rxsock_talks_over_the_loopback_address_through_cmd() {
 /// and an unknown name ends with 1.
 #[test]
 fn hostname_and_host_built_by_gcc_and_clang() {
+    hostname_and_host(false);
+}
+
+/// HOSTNAME.EXE and HOST.EXE built as WE programs (`make install-we`, ADR-0148
+/// addendum): the same lines as the 32-bit builds'; HOST asks getaddrinfo
+/// and getnameinfo for IPv4 too.
+#[test]
+fn hostname_and_host_built_as_we_by_gcc_and_clang() {
+    hostname_and_host(true);
+}
+
+/// The test's sessions, for the 32-bit builds or (`we`) the WE ones.
+fn hostname_and_host(we: bool) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
     let mut buf = [0u8; 256];
     // SAFETY: `buf` is a live buffer whose length is passed.
     assert_eq!(unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) }, 0);
     let me = String::from_utf8_lossy(&buf[..buf.iter().position(|&b| b == 0).unwrap_or(0)]).into_owned();
+    let install = if we { "install-we" } else { "install" };
     for compiler in ["gcc", "clang"] {
         if !compiler_available(compiler) { continue; }
+        let compiler_name = compiler;
+        let compiler = &*if we { format!("{compiler_name} (WE)") } else { compiler_name.to_owned() };
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().join("home");
         let drive_c = home.join("warpine").join("drive_c");
         for tool in ["hostname", "host"] {
-            let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+            let vars = [format!("CC={compiler_name}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
                         format!("BUILD={}", dir.path().display()),
                         format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                         format!("DRIVE_C={}", drive_c.display())];
-            let out = Command::new("make").args(["-s", "-C", &format!("apps/{tool}"), "install"]).args(&vars)
+            let out = Command::new("make").args(["-s", "-C", &format!("apps/{tool}"), install]).args(&vars)
                 .output().expect("make");
             assert!(out.status.success(), "make {tool} ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
         }
@@ -5670,19 +5707,34 @@ fn hostname_and_host_built_by_gcc_and_clang() {
 /// screenful at "-- More --" (here the piped keyboard then ends).
 #[test]
 fn find_sort_and_more_built_by_gcc_and_clang() {
+    find_sort_and_more(false);
+}
+
+/// FIND.EXE, SORT.EXE and MORE.EXE built as WE programs (`make install-we`,
+/// ADR-0148 addendum): the same inputs and lines as the 32-bit builds'.
+#[test]
+fn find_sort_and_more_built_as_we_by_gcc_and_clang() {
+    find_sort_and_more(true);
+}
+
+/// The test's sessions, for the 32-bit builds or (`we`) the WE ones.
+fn find_sort_and_more(we: bool) {
     use std::io::Write;
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    let install = if we { "install-we" } else { "install" };
     for compiler in ["gcc", "clang"] {
         if !compiler_available(compiler) { continue; }
+        let compiler_name = compiler;
+        let compiler = &*if we { format!("{compiler_name} (WE)") } else { compiler_name.to_owned() };
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().join("home");
         let drive_c = home.join("warpine").join("drive_c");
         for tool in ["find", "sort", "more"] {
-            let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+            let vars = [format!("CC={compiler_name}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
                         format!("BUILD={}", dir.path().display()),
                         format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                         format!("DRIVE_C={}", drive_c.display())];
-            let out = Command::new("make").args(["-s", "-C", &format!("apps/{tool}"), "install"]).args(&vars)
+            let out = Command::new("make").args(["-s", "-C", &format!("apps/{tool}"), install]).args(&vars)
                 .output().expect("make");
             assert!(out.status.success(), "make {tool} ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
         }
@@ -5719,7 +5771,7 @@ fn find_sort_and_more_built_by_gcc_and_clang() {
         // the 25; the piped keyboard is the same input, read to its end, so
         // the wait for a key ends the program.
         let numbers: String = (1..=30).map(|n| format!("{n}\n")).collect();
-        let mut child = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("more.exe"))
+        let mut child = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join(if we { "more_we.exe" } else { "more.exe" }))
             .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
             .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
             .envs(PINNED_ENV.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped())
@@ -5753,21 +5805,36 @@ fn icmp_allowed() -> bool {
 /// host ends it with 2. Skipped where the host allows no ICMP sockets.
 #[test]
 fn ping_built_by_gcc_and_clang_pings_the_loopback_address() {
+    ping_session(false);
+}
+
+/// PING.EXE built as a WE program (`make install-we`, ADR-0148 addendum):
+/// the same pings as the 32-bit build's.
+#[test]
+fn ping_built_as_we_by_gcc_and_clang_pings_the_loopback_address() {
+    ping_session(true);
+}
+
+/// The test's sessions, for the 32-bit builds or (`we`) the WE ones.
+fn ping_session(we: bool) {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
     if !icmp_allowed() {
         eprintln!("skipping ping: this host allows no ICMP sockets (net.ipv4.ping_group_range)");
         return;
     }
+    let install = if we { "install-we" } else { "install" };
     for compiler in ["gcc", "clang"] {
         if !compiler_available(compiler) { continue; }
+        let compiler_name = compiler;
+        let compiler = &*if we { format!("{compiler_name} (WE)") } else { compiler_name.to_owned() };
         let dir = tempfile::tempdir().expect("tempdir");
         let home = dir.path().join("home");
         let drive_c = home.join("warpine").join("drive_c");
-        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+        let vars = [format!("CC={compiler_name}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
                     format!("BUILD={}", dir.path().display()),
                     format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
                     format!("DRIVE_C={}", drive_c.display())];
-        let out = Command::new("make").args(["-s", "-C", "apps/ping", "install"]).args(&vars).output().expect("make");
+        let out = Command::new("make").args(["-s", "-C", "apps/ping", install]).args(&vars).output().expect("make");
         assert!(out.status.success(), "make ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
         assert!(drive_c.join("WARPINE/BIN/PING.EXE").is_file());
         let cmd = |line: &str| Command::new("timeout").arg("30").arg(warpine()).arg("CMD.EXE").arg("/C").arg(line)

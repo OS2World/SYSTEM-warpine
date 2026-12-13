@@ -60,7 +60,32 @@ WATCOM_ROOT = $(CURDIR)/../../vendor/watcom
 help:
 	WATCOM=$(WATCOM_ROOT) WIPFC=$(WATCOM_ROOT)/wipfc $(WATCOM_ROOT)/binl64/wipfc -q textedit.ipf -o textedit.hlp
 
+# The same program as a WE program (Warpine Executable, 64-bit; ADR-0148
+# addendum): `make we` builds $(BUILD)/textedit_we.exe with the SDK's C runtime
+# built as x86-64 code (`make -C ../../sdk we`).
+WE_CFLAGS = $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra
+
+ifeq ($(wildcard $(LX_LINK)),)
+we:
+	@echo "textedit: WE build skipped, lx-link not built (cargo build --bin lx_link)"
+else
+we: $(BUILD)/textedit_we.exe
+endif
+
+$(BUILD)/textedit_we.o: textedit.c textedit.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+	$(CC) $(WE_CFLAGS) -c $< -o $@
+
+$(BUILD)/textedit_we.exe: $(BUILD)/textedit_we.o $(BUILD)/textedit.res $(OS2_WE_CRT0) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $< $(BUILD)/textedit.res $(OS2_WE_LIBC) -o $@
+
+# `make install-we`: the WE program installed in its place, under the
+# same name, with its help library.
+install-we: $(BUILD)/textedit_we.exe textedit.hlp
+	mkdir -p "$(INSTALL_DIR)"
+	cp $(BUILD)/textedit_we.exe "$(INSTALL_DIR)/TEXTEDIT.EXE"
+	cp textedit.hlp "$(INSTALL_DIR)/TEXTEDIT.HLP"
+
 clean:
 	rm -rf *.o *.res *.exe *.wap wap-pkg
 
-.PHONY: all clean install help package install-package
+.PHONY: all clean install help package install-package we install-we

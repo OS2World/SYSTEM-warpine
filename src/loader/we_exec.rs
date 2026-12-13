@@ -142,6 +142,11 @@ pub(crate) fn user_segments(template: &super::vm_backend::GuestSegment) -> (supe
 enum Member {
     /// A pointer: 8 bytes, below 4 GB, becoming 4.
     Pointer { at64: u32, at32: u32 },
+    /// A pointer or a resource's mark, `MAKELONG(id, 0xFFFF)` (`HELPINIT`'s
+    /// help table): the mark becomes its 32 bits, also when 64-bit code
+    /// sign-extended it (`MAKELONG` is a signed `LONG`); anything else as a
+    /// `Pointer`.
+    PointerOrResource { at64: u32, at32: u32 },
     /// Bytes laid out alike: copied as they are, both ways.
     Bytes { at64: u32, at32: u32, len: u32 },
     /// The structure's own `ULONG` length (`PROGDETAILS.Length`, which a
@@ -165,7 +170,7 @@ impl Member {
     /// Its offsets and lengths: `(at64, at32, len64, len32)`.
     fn extent(self) -> (u32, u32, u32, u32) {
         match self {
-            Member::Pointer { at64, at32 } => (at64, at32, 8, 4),
+            Member::Pointer { at64, at32 } | Member::PointerOrResource { at64, at32 } => (at64, at32, 8, 4),
             Member::Bytes { at64, at32, len } => (at64, at32, len, len),
             Member::Length { at64, at32 } => (at64, at32, 4, 4),
             Member::Length16 { at64, at32 } => (at64, at32, 2, 2),
@@ -295,11 +300,12 @@ static FONTDLG: Layout = Layout { size64: 188, size32: 168, members: &[
 
 /// `HELPINIT` (`os2/pmhelp.h`, 2-byte packed; round six W2): its length,
 /// the return code, the tutorial's name, the help table (a pointer, or a
-/// resource's `MAKELONG(id, 0xFFFF)`, which lowers as it is), the modules'
+/// resource's `MAKELONG(id, 0xFFFF)`, kept as its 32 bits even
+/// sign-extended), the modules'
 /// and ids' words, the window's title, `fShowPanelId`, the libraries.
 static HELPINIT: Layout = Layout { size64: 60, size32: 44, members: &[
     Member::Length { at64: 0, at32: 0 }, Member::Bytes { at64: 4, at32: 4, len: 4 },
-    Member::Pointer { at64: 8, at32: 8 }, Member::Pointer { at64: 16, at32: 12 },
+    Member::Pointer { at64: 8, at32: 8 }, Member::PointerOrResource { at64: 16, at32: 12 },
     Member::Bytes { at64: 24, at32: 16, len: 16 }, Member::Pointer { at64: 40, at32: 32 },
     Member::Bytes { at64: 48, at32: 36, len: 4 }, Member::Pointer { at64: 52, at32: 40 },
 ] };
@@ -520,6 +526,15 @@ fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, lower: &dyn Fn(u64) -> O
                     let p = u64::from_le_bytes(from[at64 as usize..at64 as usize + 8].try_into().ok()?);
                     to[at32 as usize..at32 as usize + 4].copy_from_slice(&(if p == 0 { 0 } else { lower(p)? }).to_le_bytes());
                 }
+                Member::PointerOrResource { at64, at32 } => {
+                    let p = u64::from_le_bytes(from[at64 as usize..at64 as usize + 8].try_into().ok()?);
+                    let v = match resource_mark(p) {
+                        Some(mark) => mark,
+                        None if p == 0 => 0,
+                        None => lower(p)?,
+                    };
+                    to[at32 as usize..at32 as usize + 4].copy_from_slice(&v.to_le_bytes());
+                }
                 Member::Bytes { at64, at32, len } => {
                     to[at32 as usize..(at32 + len) as usize].copy_from_slice(&from[at64 as usize..(at64 + len) as usize]);
                 }
@@ -540,6 +555,13 @@ fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, lower: &dyn Fn(u64) -> O
         }
     }
     Some(out)
+}
+
+/// A resource's mark in a pointer's place, `MAKELONG(id, 0xFFFF)`, as its
+/// 32 bits: zero-extended or sign-extended to 64 (from a signed `LONG`).
+fn resource_mark(p: u64) -> Option<u32> {
+    let low = p as u32;
+    (low >> 16 == 0xFFFF && matches!(p >> 32, 0 | 0xFFFF_FFFF)).then_some(low)
 }
 
 /// The 32-bit structures `narrow32` copied back over the 64-bit ones
@@ -2096,6 +2118,15 @@ mod tests {
         let n = narrow(&read, &low, &HELPINIT, 0, 1).expect("narrowed");
         assert_eq!(&n[0..4], &44u32.to_le_bytes(), "the length narrowed");
         assert_eq!(&n[12..16], &0xFFFF_0005u32.to_le_bytes(), "a resource mark as it is");
+        // `(PHELPTABLE)MAKELONG(id, 0xFFFF)` in 64-bit code: a signed LONG,
+        // sign-extended; the same mark. Any other such value is refused.
+        hi[16..24].copy_from_slice(&0xFFFF_FFFF_FFFF_0005u64.to_le_bytes());
+        let read = |_: u32, len: usize| Some(hi[..len].to_vec());
+        let n = narrow(&read, &low, &HELPINIT, 0, 1).expect("narrowed");
+        assert_eq!(&n[12..16], &0xFFFF_0005u32.to_le_bytes(), "a sign-extended resource mark");
+        hi[16..24].copy_from_slice(&0xFFFF_FFFF_8000_0005u64.to_le_bytes());
+        let read = |_: u32, len: usize| Some(hi[..len].to_vec());
+        assert!(narrow(&read, &low, &HELPINIT, 0, 1).is_none(), "no mark, no address");
         assert_eq!(&n[40..44], &0x0005_0000u32.to_le_bytes());
     }
 
@@ -2185,7 +2216,7 @@ mod tests {
                 let pointer = matches!(*f, "fpGEA2List" | "fpFEA2List" | "pszUserName" | "pszSysName" | "pBuffer")
                     || f.starts_with("psz") || matches!(*f, "ext_data_addr" | "pBuf");
                 let inside = l.members.iter().any(|m| match *m {
-                    Member::Pointer { at64, .. } => at == at64 && len == 8,
+                    Member::Pointer { at64, .. } | Member::PointerOrResource { at64, .. } => at == at64 && len == 8,
                     Member::Bytes { at64, len: n, .. } => !pointer && at >= at64 && at + len <= at64 + n,
                     Member::Length { at64, .. } => !pointer && at == at64 && len == 4,
                     Member::Length16 { at64, .. } => !pointer && at == at64 && len == 2,

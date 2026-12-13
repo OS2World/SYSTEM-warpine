@@ -733,19 +733,19 @@ typedef struct _MB2INFO {
 #define MS_CONDITIONALCASCADE  0x00000040L
 
 #define WinCheckMenuItem(hwndMenu, id, fcheck) \
-    ((BOOL)WinSendMsg(hwndMenu, MM_SETITEMATTR, MPFROM2SHORT(id, TRUE), \
-    MPFROM2SHORT(MIA_CHECKED, (USHORT)(fcheck) ? MIA_CHECKED : 0)))
+    ((BOOL)LONGFROMMR(WinSendMsg(hwndMenu, MM_SETITEMATTR, MPFROM2SHORT(id, TRUE), \
+    MPFROM2SHORT(MIA_CHECKED, (USHORT)(fcheck) ? MIA_CHECKED : 0))))
 #define WinIsMenuItemChecked(hwndMenu, id) \
-    ((BOOL)WinSendMsg(hwndMenu, MM_QUERYITEMATTR, MPFROM2SHORT(id, TRUE), MPFROMLONG(MIA_CHECKED)))
+    ((BOOL)LONGFROMMR(WinSendMsg(hwndMenu, MM_QUERYITEMATTR, MPFROM2SHORT(id, TRUE), MPFROMLONG(MIA_CHECKED))))
 #define WinEnableMenuItem(hwndMenu, id, fEnable) \
-    ((BOOL)WinSendMsg(hwndMenu, MM_SETITEMATTR, MPFROM2SHORT(id, TRUE), \
-    MPFROM2SHORT(MIA_DISABLED, (USHORT)(fEnable) ? 0 : MIA_DISABLED)))
+    ((BOOL)LONGFROMMR(WinSendMsg(hwndMenu, MM_SETITEMATTR, MPFROM2SHORT(id, TRUE), \
+    MPFROM2SHORT(MIA_DISABLED, (USHORT)(fEnable) ? 0 : MIA_DISABLED))))
 #define WinIsMenuItemEnabled(hwndMenu, id) \
-    (!(BOOL)WinSendMsg(hwndMenu, MM_QUERYITEMATTR, MPFROM2SHORT(id, TRUE), MPFROMLONG(MIA_DISABLED)))
+    (!(BOOL)LONGFROMMR(WinSendMsg(hwndMenu, MM_QUERYITEMATTR, MPFROM2SHORT(id, TRUE), MPFROMLONG(MIA_DISABLED))))
 #define WinSetMenuItemText(hwndMenu, id, psz) \
-    ((BOOL)WinSendMsg(hwndMenu, MM_SETITEMTEXT, MPFROMLONG(id), MPFROMP(psz)))
+    ((BOOL)LONGFROMMR(WinSendMsg(hwndMenu, MM_SETITEMTEXT, MPFROMLONG(id), MPFROMP(psz))))
 #define WinIsMenuItemValid(hwndMenu, id) \
-    ((BOOL)WinSendMsg(hwndMenu, MM_ISITEMVALID, MPFROM2SHORT(id, TRUE), MPFROMLONG(FALSE)))
+    ((BOOL)LONGFROMMR(WinSendMsg(hwndMenu, MM_ISITEMVALID, MPFROM2SHORT(id, TRUE), MPFROMLONG(FALSE))))
 #define MIS_TEXT             0x0001
 #define MIS_BITMAP           0x0002
 #define MIS_SEPARATOR        0x0004

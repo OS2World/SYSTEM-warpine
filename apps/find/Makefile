@@ -30,7 +30,31 @@ install: $(BUILD)/find.exe
 	mkdir -p "$(INSTALL_DIR)"
 	cp $(BUILD)/find.exe "$(INSTALL_DIR)/FIND.EXE"
 
+# The same program as a WE program (Warpine Executable, 64-bit; ADR-0148
+# addendum): `make we` builds $(BUILD)/find_we.exe with the SDK's C runtime
+# built as x86-64 code (`make -C ../../sdk we`).
+WE_CFLAGS = $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -I../common
+
+ifeq ($(wildcard $(LX_LINK)),)
+we:
+	@echo "find: WE build skipped, lx-link not built (cargo build --bin lx_link)"
+else
+we: $(BUILD)/find_we.exe
+endif
+
+$(BUILD)/find_we.o: find.c ../common/lines.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+	$(CC) $(WE_CFLAGS) -c $< -o $@
+
+$(BUILD)/find_we.exe: $(BUILD)/find_we.o $(OS2_WE_CRT0) $(OS2_WE_LIBC)
+	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $< $(OS2_WE_LIBC) -o $@
+
+# `make install-we`: the WE program installed in its place, under the
+# same name.
+install-we: $(BUILD)/find_we.exe
+	mkdir -p "$(INSTALL_DIR)"
+	cp $(BUILD)/find_we.exe "$(INSTALL_DIR)/FIND.EXE"
+
 clean:
 	rm -f *.o *.exe
 
-.PHONY: all clean install
+.PHONY: all clean install we install-we

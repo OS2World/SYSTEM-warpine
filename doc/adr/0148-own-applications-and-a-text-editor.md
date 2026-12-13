@@ -124,3 +124,14 @@ Pull-downs now size to their items, an owner-drawn item to the width its owner m
 - **Test.** `text_editor_built_by_gcc_and_clang_edits_and_saves` chooses Edit > Select all and Edit > Cut by their mnemonics. The `textedit_edit_menu` golden shows the open Edit menu.
 - **Warpine's own (unverified):** the row height, the picture's and the text's places, the pictures chosen.
 
+## Addendum (2026-12-13): the applications as WE programs
+
+WE (ADR-0179, ADR-0180) is meant for new native programs, Warpine's own first. So the Text Editor and the command-line tools are built as WE programs too:
+
+- **Build.** `make -C apps we` builds each application but the Workplace Shell as `<name>_we.exe` beside its 32-bit program (`$(OS2_WE_CFLAGS)`, `lx-link --we`, `$(OS2_WE_CRT0)`, `$(OS2_WE_LIBC)`; the Text Editor's resources through `os2rc` as before), with GCC or clang (`CC=clang`). `make -C apps install-we` installs them in their 32-bit programs' places on drive C, under the same names. The 32-bit programs stay the default: `make -C apps`, `install` and the package are unchanged.
+- **One source for both widths.** What 64-bit code needed:
+  - `MRESULT`s read as integers through `LONGFROMMR` (the editor's `(BOOL)WinSendMsg(...)`), and the SDK's own macros that cast one to an integer (`WinCheckButton`, `WinQueryButtonCheckstate` in `pmctl.h`; `WinCheckMenuItem`, `WinIsMenuItemChecked`, `WinEnableMenuItem`, `WinIsMenuItemEnabled`, `WinSetMenuItemText`, `WinIsMenuItemValid` in `pm.h`), the same values for 32-bit code;
+  - the network tools: a WE program's sockets are TCPIP64's POSIX ones, without TCP/IP 4.0's `gethostbyname`, `inet_addr`, `inet_ntoa` and `soclose` (ADR-0181). `apps/common/net.h` closes a socket and types an address's length alike at both widths; PING resolves through `inet_pton` / `getaddrinfo` and prints through `inet_ntop` at both (TCP32DLL has them too); HOSTNAME finds `gethostname` in `<unistd.h>`; HOST keeps TCP/IP 4.0's calls at 32 bits (for the aliases) and asks `getaddrinfo` / `getnameinfo` as a WE program, each address once.
+- **Warpine's side:** two structures a WE program lays out at 64 bits were read at 32-bit places (ADR-0188 addendum 6): `MLE_SEARCHDATA` (Find and Replace) and a help table named by `MAKELONG(id, 0xFFFF)` (F1).
+- **Warpine's own (unverified):** the `_we.exe` names and `install-we` replacing the 32-bit programs; a WE HOST naming no aliases.
+- **Tests.** `text_editor_built_as_we_by_gcc_and_clang_edits_and_saves` runs the 32-bit test's sessions on the WE build from GCC and clang, against the same golden pictures (`textedit_help`, `textedit_edit_menu`); `hostname_and_host_built_as_we_by_gcc_and_clang`, `find_sort_and_more_built_as_we_by_gcc_and_clang` and `ping_built_as_we_by_gcc_and_clang_pings_the_loopback_address` give the WE tools the 32-bit tests' inputs and check the same lines.

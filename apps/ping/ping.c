@@ -26,6 +26,7 @@
 #include <netinet/icmp6.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include "net.h"
 
 #define DEFAULT_COUNT   4
 #define DEFAULT_SIZE    56
@@ -95,7 +96,7 @@ static int ping6(const char *host, int count, int size, int wait_s, u_short iden
         /* The kernel fills in ICMPv6's checksum (RFC 3542 §3.1). */
         if (sendto(s, (char *)out, (int)sizeof(*req) + size, 0, (struct sockaddr *)&to, sizeof(to)) < 0) {
             printf("ping: sendto failed (error %d)\n", sock_errno());
-            soclose(s);
+            close_socket(s);
             return 2;
         }
         sent++;
@@ -104,7 +105,8 @@ static int ping6(const char *host, int count, int size, int wait_s, u_short iden
             struct timeval tv;
             fd_set rd;
             struct sockaddr_in6 from;
-            int fromlen = sizeof(from), n;
+            app_socklen_t fromlen = sizeof(from);
+            int n;
             double left = deadline - now_us();
             const struct icmp6_hdr *rep = (const struct icmp6_hdr *)in;
 
@@ -114,7 +116,7 @@ static int ping6(const char *host, int count, int size, int wait_s, u_short iden
             FD_ZERO(&rd);
             FD_SET(s, &rd);
             if (select(s + 1, &rd, NULL, NULL, &tv) <= 0) break;
-            n = recvfrom(s, (char *)in, sizeof(in), 0, (struct sockaddr *)&from, &fromlen);
+            n = (int)recvfrom(s, (char *)in, sizeof(in), 0, (struct sockaddr *)&from, &fromlen);
             if (n < (int)sizeof(*rep) || rep->icmp6_type != ICMP6_ECHO_REPLY
                 || ntohs(rep->icmp6_id) != ident || ntohs(rep->icmp6_seq) != (u_short)i)
                 continue;
@@ -135,7 +137,7 @@ static int ping6(const char *host, int count, int size, int wait_s, u_short iden
             if (rest > 0) DosSleep((ULONG)rest);
         }
     }
-    soclose(s);
+    close_socket(s);
     printf("\n--- %s ping statistics ---\n", host);
     printf("%d packets transmitted, %d packets received, %d%% packet loss\n",
            sent, received, sent ? (sent - received) * 100 / sent : 0);
@@ -149,7 +151,7 @@ int main(int argc, char **argv)
     int count = DEFAULT_COUNT, size = DEFAULT_SIZE, wait_s = DEFAULT_WAIT, v6 = 0;
     const char *host = NULL;
     struct sockaddr_in to;
-    struct hostent *he;
+    char text[INET_ADDRSTRLEN];
     int s, i, sent = 0, received = 0;
     double tmin = 0, tmax = 0, tsum = 0;
     u_short ident;
@@ -184,16 +186,23 @@ int main(int argc, char **argv)
 
     memset(&to, 0, sizeof(to));
     to.sin_family = AF_INET;
-    to.sin_addr.s_addr = inet_addr((char *)host);
-    if (to.sin_addr.s_addr == INADDR_NONE) {
-        he = gethostbyname((char *)host);
-        if (!he) { printf("ping: unknown host %s\n", host); return 2; }
-        memcpy(&to.sin_addr, he->h_addr, sizeof(to.sin_addr));
+    /* An address as it is, else the name's first IPv4 address
+     * (getaddrinfo at both widths: TCP32DLL's and TCPIP64's). */
+    if (inet_pton(AF_INET, host, &to.sin_addr) != 1) {
+        struct addrinfo hints, *res = NULL;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_RAW;
+        hints.ai_protocol = IPPROTO_ICMP;
+        if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) { printf("ping: unknown host %s\n", host); return 2; }
+        memcpy(&to.sin_addr, &((const struct sockaddr_in *)res->ai_addr)->sin_addr, sizeof(to.sin_addr));
+        freeaddrinfo(res);
     }
     s = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
     if (s < 0) { printf("ping: cannot open an ICMP socket (error %d)\n", sock_errno()); return 2; }
 
-    printf("PING %s (%s): %d data bytes\n", host, inet_ntoa(to.sin_addr), size);
+    inet_ntop(AF_INET, &to.sin_addr, text, sizeof(text));
+    printf("PING %s (%s): %d data bytes\n", host, text, size);
     for (i = 0; count == 0 || i < count; i++) {
         struct icmp *req = (struct icmp *)out;
         double start, deadline;
@@ -208,7 +217,7 @@ int main(int argc, char **argv)
         start = now_us();
         if (sendto(s, (char *)out, ICMP_MINLEN + size, 0, (struct sockaddr *)&to, sizeof(to)) < 0) {
             printf("ping: sendto failed (error %d)\n", sock_errno());
-            soclose(s);
+            close_socket(s);
             return 2;
         }
         sent++;
@@ -217,7 +226,8 @@ int main(int argc, char **argv)
             struct timeval tv;
             fd_set rd;
             struct sockaddr_in from;
-            int fromlen = sizeof(from), n, hl;
+            app_socklen_t fromlen = sizeof(from);
+            int n, hl;
             double left = deadline - now_us();
             struct ip *ip = (struct ip *)in;
             struct icmp *rep;
@@ -228,7 +238,7 @@ int main(int argc, char **argv)
             FD_ZERO(&rd);
             FD_SET(s, &rd);
             if (select(s + 1, &rd, NULL, NULL, &tv) <= 0) break;
-            n = recvfrom(s, (char *)in, sizeof(in), 0, (struct sockaddr *)&from, &fromlen);
+            n = (int)recvfrom(s, (char *)in, sizeof(in), 0, (struct sockaddr *)&from, &fromlen);
             if (n < (int)sizeof(struct ip)) continue;
             hl = ip->ip_hl * 4;
             if (n < hl + ICMP_MINLEN) continue;
@@ -237,8 +247,9 @@ int main(int argc, char **argv)
                 continue;
             {
                 double ms = (now_us() - start) / 1000.0;
+                inet_ntop(AF_INET, &from.sin_addr, text, sizeof(text));
                 printf("%d bytes from %s: icmp_seq=%d ttl=%d time=%.3f ms\n",
-                       n - hl, inet_ntoa(from.sin_addr), i, ip->ip_ttl, ms);
+                       n - hl, text, i, ip->ip_ttl, ms);
                 if (!received || ms < tmin) tmin = ms;
                 if (ms > tmax) tmax = ms;
                 tsum += ms;
@@ -252,7 +263,7 @@ int main(int argc, char **argv)
             if (rest > 0) DosSleep((ULONG)rest);
         }
     }
-    soclose(s);
+    close_socket(s);
     printf("\n--- %s ping statistics ---\n", host);
     printf("%d packets transmitted, %d packets received, %d%% packet loss\n",
            sent, received, sent ? (sent - received) * 100 / sent : 0);
