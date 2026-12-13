@@ -130,7 +130,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Windows and colours**
   - [ ] The session's system colours saved between sessions (with the configuration program; ADR-0154).
   - [ ] Direct messages to subclassed controls passing their subclass.
-  - [ ] `WM_SETFOCUS` sent by focus changes Warpine makes itself (clicks, dialogs, Tab), which still post it (`WinSetFocus` sends it to every window with a procedure, another thread's too since round four).
   - [ ] Dialogs under a client placed frame-relative.
 - [ ] **Presentation parameters**
   - [ ] Title and menu bars, and pop-up menus' rows, growing with a larger `PP_FONTNAMESIZE` (their fonts are fitted to the bars' and rows' heights).

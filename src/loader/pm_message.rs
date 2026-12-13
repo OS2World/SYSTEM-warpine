@@ -445,6 +445,38 @@ mod tests {
                 "the next send calls the hooks again");
     }
 
+    /// Round five P1: a focus change Warpine makes itself (a click, a
+    /// dialog's Tab) during an API call is not posted: the call returns
+    /// through a chain that sends `WM_SETFOCUS` first, then gives back the
+    /// call's own value. Outside a call it is posted, as before.
+    #[test]
+    fn warpines_own_focus_changes_are_sent_before_the_call_returns() {
+        let (loader, _, _, client) = setup();
+        let queued = |l: &Loader| -> Vec<u32> {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let mq = wm.find_hmq_for_hwnd(client).and_then(|q| wm.get_mq(q)).unwrap();
+            let msgs: Vec<u32> = mq.lock_or_recover().messages.drain(..).map(|m| m.msg).collect();
+            msgs
+        };
+        loader.shared.window_mgr.lock_or_recover().set_focus(0);
+        queued(&loader);
+        // vCPU TID (0) is thread 1's.
+        super::super::interrupt::begin_call(super::super::threads::MAIN_TID, false);
+        loader.set_focus_window(client);
+        assert!(!queued(&loader).contains(&WM_SETFOCUS), "not posted during the call");
+        let c = chain(loader.send_deferred_focus(TID, ApiResult::Normal(7)));
+        let sends: Vec<(u32, u32)> = c.steps.iter().filter_map(|s| match s {
+            CallStep::Guest { args, .. } => Some((args[0], args[1])),
+            _ => None,
+        }).collect();
+        assert!(sends.contains(&(client, WM_SETFOCUS)), "{sends:?}");
+        assert_eq!(loader.finish_chain(&c), ChainEnd::Return(7), "the call's own value");
+        assert!(matches!(loader.send_deferred_focus(TID, ApiResult::Normal(3)), ApiResult::Normal(3)), "nothing owed now");
+        super::super::interrupt::end_call();
+        loader.set_focus_window(0);
+        assert!(queued(&loader).contains(&WM_SETFOCUS), "outside a call: posted");
+    }
+
     /// WinSetFocus from another thread sends `WM_SETFOCUS` to the window
     /// that gains the focus, a send across threads (round four: it was
     /// posted), not a post left in its queue.

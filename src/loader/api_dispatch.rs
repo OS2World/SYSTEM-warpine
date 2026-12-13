@@ -102,6 +102,9 @@ impl super::Loader {
             }
         };
 
+        // WM_SETFOCUS owed for focus changes this call made (round five P1).
+        let result = self.send_deferred_focus(vcpu_id, result);
+
         let ret_val = match &result {
             ApiResult::Normal(v)               => { debug!(ret = v, "return"); *v }
             ApiResult::ExitThread(rc)          => { debug!(rc, "exit_thread"); *rc }

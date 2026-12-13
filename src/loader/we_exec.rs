@@ -1253,6 +1253,8 @@ impl super::Loader {
                 }
             }
         };
+        // WM_SETFOCUS owed for focus changes this call made (round five P1).
+        let result = self.send_deferred_focus(vcpu_id, result);
         match result {
             ApiResult::Normal(v) => self.we_return_raw(vcpu, vcpu_id, ordinal, result_kind.rax(self, v)),
             r => self.we_return(vcpu, vcpu_id, ordinal, r),

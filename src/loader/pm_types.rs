@@ -61,6 +61,14 @@ pub struct OS2Message {
     pub wide: Option<[u64; 2]>,
 }
 
+/// How many `WM_SETFOCUS` notes are deferred in the process, so an API
+/// call that owes none returns without taking the window manager's lock.
+pub static DEFERRED_FOCUS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The most notes one thread's call defers (a call that moves the focus
+/// back and forth); the rest are posted (Warpine's own bound).
+pub const MAX_DEFERRED_FOCUS: usize = 64;
+
 /// A `WM_SETFOCUS` a focus change owes window `hwnd` (procedure `pfn`):
 /// `other` the window that gained or lost the focus, `gained` whether
 /// `hwnd` gained it.
@@ -852,6 +860,10 @@ pub struct WindowManager {
     /// API threads draw into it directly; the compositor reads it. See
     /// `gui::surface` for the locking rule.
     pub surfaces: HashMap<u32, SharedSurface>,
+    /// `WM_SETFOCUS` notes owed to windows with a procedure, by the thread
+    /// whose API call changed the focus: sent when that call returns
+    /// (`Loader::send_deferred_focus`, round five P1), not posted.
+    deferred_focus: HashMap<u32, Vec<FocusNote>>,
     /// Bitmaps (`GpiCreateBitmap`, `GpiLoadBitmap`) by handle; made with
     /// `create_bitmap`, gone with `remove_bitmap`.
     pub bitmaps: HashMap<u32, Bitmap>,
@@ -1101,6 +1113,7 @@ impl WindowManager {
             text_caret: None,
             dirty: HashSet::new(),
             surfaces: HashMap::new(),
+            deferred_focus: HashMap::new(),
             bitmaps: HashMap::new(),
             bitmap_pels: 0,
             bitmap_host_px: 0,
@@ -1344,6 +1357,9 @@ impl WindowManager {
     /// 2026-12-12: they were forgotten, and so never freed). The drag it
     /// was running is returned, to be ended outside this lock.
     pub fn forget_thread(&mut self, vcpu: u32) -> Option<super::pm_drag::DragSession> {
+        if let Some(notes) = self.deferred_focus.remove(&vcpu) {
+            DEFERRED_FOCUS.fetch_sub(notes.len(), std::sync::atomic::Ordering::Relaxed);
+        }
         self.track_held.remove(&vcpu);
         let ended: Vec<u32> = self.error_infos.iter().filter(|&(_, &t)| t == vcpu).map(|(&a, _)| a).collect();
         for a in &ended { self.error_infos.remove(a); }
@@ -1972,10 +1988,30 @@ impl WindowManager {
     /// previous focus window.
     pub fn set_focus(&mut self, hwnd: u32) -> u32 {
         let (old, notes) = self.change_focus(hwnd);
+        // On an API call's thread the notes for windows with a procedure
+        // are sent when the call returns (round five P1: the PM Reference
+        // has WM_SETFOCUS sent, so the window knows of the change before
+        // the call that made it returns); elsewhere, and past the bound,
+        // posted as before.
+        let tid = super::interrupt::current_vcpu();
         for n in notes {
-            self.post_msg(n.hwnd, super::constants::WM_SETFOCUS, n.other, n.gained as u32);
+            let room = self.deferred_focus.get(&tid.unwrap_or(0)).map_or(0, Vec::len) < MAX_DEFERRED_FOCUS;
+            match tid {
+                Some(t) if n.pfn != 0 && room => {
+                    self.deferred_focus.entry(t).or_default().push(n);
+                    DEFERRED_FOCUS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                _ => { self.post_msg(n.hwnd, super::constants::WM_SETFOCUS, n.other, n.gained as u32); }
+            }
         }
         old
+    }
+
+    /// The `WM_SETFOCUS` notes thread `tid`'s call owes, taken.
+    pub fn take_deferred_focus(&mut self, tid: u32) -> Vec<FocusNote> {
+        let notes = self.deferred_focus.remove(&tid).unwrap_or_default();
+        DEFERRED_FOCUS.fetch_sub(notes.len(), std::sync::atomic::Ordering::Relaxed);
+        notes
     }
 
     /// [`Self::set_focus`] without telling the windows with a procedure of
@@ -3026,7 +3062,7 @@ mod tests {
             windows: _, frame_to_client: _, ps_map: _, timers: _, clipboard_owner: _, clipboard_viewer: _,
             capture_hwnd: _, tracks: _, track_held: _, window_accel: _, frame_flash: _, z_order: _,
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
-            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, dcs: _, hit_ask: _,
+            menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,
             desktop_frame: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
             enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _,

@@ -483,6 +483,13 @@ impl Loader {
             self.repaint_control(old);
             self.repaint_control(hwnd);
         }
+        self.send_focus_notes(tid, notes, own, 1)
+    }
+
+    /// Send `notes` (`WM_SETFOCUS`, the loser first) to their windows, a
+    /// send to another thread's window as a cross-thread send, then return
+    /// `ret`; a window without a queue (being made or gone) is posted to.
+    fn send_focus_notes(&self, tid: u32, notes: Vec<super::pm_types::FocusNote>, own: Option<u32>, ret: u32) -> ApiResult {
         let mut steps = Vec::new();
         let mut across = false;
         for n in notes {
@@ -495,10 +502,32 @@ impl Loader {
                 self.shared.window_mgr.lock_or_recover().post_msg(n.hwnd, WM_SETFOCUS, n.other, n.gained as u32);
             }
         }
-        if steps.is_empty() { return ApiResult::Normal(1); }
-        let mut chain = super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::Return(1));
+        if steps.is_empty() { return ApiResult::Normal(ret); }
+        let mut chain = super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::Return(ret));
         chain.inter_thread_send = across;
         self.start_chain(chain)
+    }
+
+    /// The `WM_SETFOCUS` notes thread `tid`'s API call deferred (a focus
+    /// change Warpine made itself: a click, a dialog's Tab or mnemonic, a
+    /// frame's activation), sent before the call returns `result` (round
+    /// five P1). A call that returns otherwise than with a value (a chain
+    /// of its own, a thread's end) posts them, as before.
+    pub(crate) fn send_deferred_focus(&self, tid: u32, result: ApiResult) -> ApiResult {
+        if super::pm_types::DEFERRED_FOCUS.load(std::sync::atomic::Ordering::Relaxed) == 0 { return result; }
+        let (notes, own) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            (wm.take_deferred_focus(tid), wm.thread_queue(tid))
+        };
+        if notes.is_empty() { return result; }
+        match result {
+            ApiResult::Normal(v) => self.send_focus_notes(tid, notes, own, v),
+            other => {
+                let wm = self.shared.window_mgr.lock_or_recover();
+                for n in notes { wm.post_msg(n.hwnd, WM_SETFOCUS, n.other, n.gained as u32); }
+                other
+            }
+        }
     }
 
     pub(crate) fn set_focus_window(&self, hwnd: u32) -> u32 {
