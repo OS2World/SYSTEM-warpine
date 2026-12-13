@@ -16,6 +16,8 @@ const DETACHED_POLL: Duration = Duration::from_millis(200);
 /// a signal, or after a trap): Warpine's choice, unverified (ADR-0077).
 const RC_PROGRAM_KILLED: u32 = 255;
 
+use crate::loader::process::ProgramFile;
+
 impl CmdShell {
     // ── External execution ────────────────────────────────────────────────────
 
@@ -49,13 +51,18 @@ impl CmdShell {
     /// found where only its drive reaches it (a package's folder, ADR-0165
     /// addendum): its host path is then empty, and it is read by its OS/2
     /// path.
-    pub(super) fn find_program(&self, name: &str) -> Option<(std::path::PathBuf, bool)> {
-        self.find_program_with_name(name).map(|(path, script, _)| (path, script))
+    pub(super) fn find_program(&self, name: &str) -> Option<(ProgramFile, bool)> {
+        self.find_program_with_name(name).map(|(program, script, _)| (program, script))
     }
 
     /// `find_program`, with the OS/2 path it was found at (fully
     /// qualified: `C:\BIN\TOOL.CMD`).
-    pub(super) fn find_program_with_name(&self, name: &str) -> Option<(std::path::PathBuf, bool, String)> {
+    ///
+    /// A program inside a `.WAP`, named by its path through the package
+    /// (`C:\WARPINE\APPS\X.WAP\BIN\TOOL.EXE`), is found as `DosExecPgm`
+    /// finds it (`process::program_in_package_at`, its file's identity
+    /// checked; round six).
+    pub(super) fn find_program_with_name(&self, name: &str) -> Option<(ProgramFile, bool, String)> {
         let has_dir = name.contains(['\\', '/', ':']);
         let file = name.rsplit(['\\', '/', ':']).next().unwrap_or(name);
         let candidates: Vec<String> = if file.contains('.') {
@@ -71,16 +78,24 @@ impl CmdShell {
                 .map(|d| if d.ends_with(['\\', '/']) { d.to_string() } else { format!("{d}\\") }));
         }
         let current = self.current_path();
-        let dm = self.shared.drive_mgr.lock_or_recover();
         // A `.CMD` file: the last part's own extension.
         let script = |os2_path: &str| os2_path.rsplit(['\\', '/', ':']).next()
             .and_then(|file| file.rsplit_once('.')).is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("cmd"));
-        dirs.iter().flat_map(|dir| candidates.iter().map(move |c| format!("{dir}{c}")))
-            .find_map(|os2_path| match dm.resolve_to_host_path(&os2_path).filter(|p| p.is_file()) {
-                Some(p) => Some((p, os2_path)),
-                None if script(&os2_path) && dm.is_file_path(&os2_path) => Some((std::path::PathBuf::new(), os2_path)),
+        let paths: Vec<String> = dirs.iter().flat_map(|dir| candidates.iter().map(move |c| format!("{dir}{c}"))).collect();
+        let on_drive = {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            paths.iter().find_map(|os2_path| match dm.resolve_to_host_path(os2_path).filter(|p| p.is_file()) {
+                Some(p) => Some((ProgramFile::Host(p), os2_path.clone())),
+                None if script(os2_path) && dm.is_file_path(os2_path) => Some((ProgramFile::Host(std::path::PathBuf::new()), os2_path.clone())),
                 None => None,
             })
+        };
+        // A program inside a package, named through its `.WAP` (looked up
+        // with the drive manager's lock let go: it takes it itself).
+        let found = on_drive.or_else(|| paths.iter().filter(|p| !script(p)).find_map(|os2_path| {
+            crate::loader::process::program_in_package_at(&self.shared, os2_path).map(|p| (p, os2_path.clone()))
+        }));
+        found
             .map(|(p, os2_path)| {
                 let is_script = script(&os2_path);
                 // A relative name is in the current directory.
@@ -95,7 +110,7 @@ impl CmdShell {
     /// Warpine process: the shell's environment and current directories,
     /// and an admission under the session's limits (nesting, children,
     /// THREADS=). `None`, with an error written, when it may not start.
-    fn child_command(&self, prog_path: &std::path::Path, args: &[&str])
+    fn child_command(&self, program: &ProgramFile, args: &[&str])
                      -> Option<(std::process::Command, crate::loader::inherit::Admission)> {
         let warpine_exe = match std::env::current_exe() {
             Ok(p) => p,
@@ -106,7 +121,7 @@ impl CmdShell {
         };
 
         let mut cmd = std::process::Command::new(&warpine_exe);
-        cmd.arg(prog_path);
+        program.command_arg(&mut cmd);
         for a in args { cmd.arg(a); }
         // What this process got from its own parent is not the child's;
         // the child's environment is the shell's.
@@ -127,6 +142,9 @@ impl CmdShell {
             }
         };
 
+        // A program of a package: its path in it, and the package file's
+        // identity, which admit_child took from the environment.
+        program.package_env(&mut cmd);
         // The shell's current drive and directories (OS/2 paths; the
         // host's working directory is not involved).
         let cwd = crate::loader::inherit::cwd_strings(&self.shared.drive_mgr.lock_or_recover(), None);
@@ -265,7 +283,7 @@ impl CmdShell {
             }
         };
         let tokens = tokenize(command);
-        let (path, args): (std::path::PathBuf, Vec<String>) = match program {
+        let (path, args): (ProgramFile, Vec<String>) = match program {
             Some(path) => (path, tokens.iter().skip(1).map(|t| t.to_string()).collect()),
             None => {
                 // CMD.EXE (the built-in, by name) with /C or /K.
@@ -274,7 +292,7 @@ impl CmdShell {
                     args.push(if keep == Some(true) { "/K".into() } else { "/C".into() });
                     args.push(command.to_string());
                 }
-                (std::path::PathBuf::from("CMD.EXE"), args)
+                (ProgramFile::Host(std::path::PathBuf::from("CMD.EXE")), args)
             }
         };
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -320,8 +338,8 @@ impl CmdShell {
     /// stdout through the current output sink. A pipe or `< file` before it
     /// is its standard input; else it shares the shell's. Returns its
     /// return code.
-    pub(super) fn spawn_external(&self, prog_path: &std::path::Path, args: &[&str]) -> u32 {
-        let Some((mut cmd, slot)) = self.child_command(prog_path, args) else { return RC_BUILTIN_FAILED };
+    pub(super) fn spawn_external(&self, program: &ProgramFile, args: &[&str]) -> u32 {
+        let Some((mut cmd, slot)) = self.child_command(program, args) else { return RC_BUILTIN_FAILED };
 
         cmd.stdout(std::process::Stdio::piped())
            .stderr(self.child_stderr());

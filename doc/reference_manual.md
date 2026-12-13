@@ -221,11 +221,11 @@ The prompt shows the current drive and directory: `[C:\path] `.
 | `CLS` | `CLS` | Clear the screen. |
 | `KEYB` | `KEYB [layout [subcountry]]` | Switch the keyboard layout `KbdXlate` uses, for CMD and the programs it starts afterwards (US, UK 166, GR, FR 189, SP, IT 141, SV, SG; ADR-0139); refused without a `DEVINFO=KBD` statement in CONFIG.SYS (Command Reference). Alone, it shows the layout and the keyboard codepage. Messages are Warpine's own. |
 | `VER` | `VER` | Print the shell's name and the version of the latest Warpine release (`Cargo.toml`'s version, which each release sets to its tag). |
-| `TYPE` | `TYPE <file>` | Print file contents to the console. |
+| `TYPE` | `TYPE <file>` | Print file contents to the console; a file inside a `.WAP` of a drive is read through it (up to 64 MB). |
 | `MD` | `MD <path>` | Create a directory (and any missing parent directories). |
 | `RD` | `RD <path>` | Remove an empty directory. |
 | `DEL` | `DEL <file>` | Delete a file. |
-| `COPY` | `COPY src[+src…] [dst] [/A] [/B] [/V]` | Copy files (wildcards allowed) into a directory (the current one without `dst`), to names made by `dst`'s wildcards (`COPY *.TXT *.BAK`), or to a file, replacing it; `+`, or several files into one file, join them. Never onto the file itself. Works across drives. The switches are ignored (binary copies). |
+| `COPY` | `COPY src[+src…] [dst] [/A] [/B] [/V]` | Copy files (wildcards allowed) into a directory (the current one without `dst`), to names made by `dst`'s wildcards (`COPY *.TXT *.BAK`), or to a file, replacing it; `+`, or several files into one file, join them. Never onto the file itself. Works across drives. The switches are ignored (binary copies).; out of a `.WAP` of a drive too, never into one |
 | `REN` | `REN <old> <new>` | Rename files (wildcards: `REN *.LOG *.OLD`) or a directory in place; `new` is a name, not a path. An existing name is not replaced (a change of case is allowed). Also `RENAME`. |
 | `PROMPT` | `PROMPT [text]` | Set the prompt's template; `PROMPT` alone restores the default `[$P] `. Codes (letters without case): `$P` drive and directory, `$N` drive, `$G` `>`, `$L` `<`, `$Q` `=`, `$A` `&`, `$B` `\|`, `$C` `(`, `$F` `)`, `$S` blank, `$_` new line, `$$` `$`, `$H` backspace, `$E` ESC (ANSI colours), `$D` date, `$T` time, `$V` version, `$R` last return code. Date and time come from the session clock. |
 | `PATH` | `PATH [dirs \| ;]` | Show the program search path (`No Path.` when unset), set it, or clear it with `;`. |

@@ -693,6 +693,8 @@ pub fn read_whole_file_unlocked(dm: &super::mutex_ext::Ordered<DriveManager>, os
 /// (ADR-0168, step 2).
 pub fn copy_file_unlocked(dm: &super::mutex_ext::Ordered<DriveManager>, src_path: &str, dst_path: &str) -> VfsResult<()> {
     use super::mutex_ext::MutexExt;
+    // A source inside a package, read with the lock let go (round six).
+    ready_package(dm, src_path);
     let plan = dm.lock_or_recover().copy_plan(src_path, dst_path);
     plan?.run()
 }
@@ -2004,7 +2006,17 @@ impl DriveManager {
     pub fn copy_plan(&self, src_path: &str, dst_path: &str) -> VfsResult<CopyPlan> {
         let (drive_src, rel_src) = self.resolve_path(src_path)?;
         let (drive_dst, rel_dst) = self.resolve_path(dst_path)?;
+        // Nothing is written inside a package (ADR-0170 addendum).
+        if self.package_part(drive_dst, &rel_dst).is_some() { return Err(Os2Error::WRITE_PROTECT); }
         self.check_guest_change_at(drive_dst, &rel_dst)?;
+        // A source inside a `.WAP` of its drive is read through the
+        // package's view, streamed into the target (round six: CMD.EXE's
+        // COPY out of a package).
+        if let Some((wap, inner)) = self.package_part(drive_src, &rel_src) {
+            let src = self.package_look(drive_src, &wap)?;
+            let dst = self.drives[drive_dst as usize].clone().ok_or(Os2Error::INVALID_DRIVE)?;
+            return Ok(CopyPlan { src, dst, rel_src: inner, rel_dst, across: true });
+        }
         let src = self.drives[drive_src as usize].clone().ok_or(Os2Error::INVALID_DRIVE)?;
         let dst = self.drives[drive_dst as usize].clone().ok_or(Os2Error::INVALID_DRIVE)?;
         let src_host = src.to_host_path(&rel_src);

@@ -406,27 +406,7 @@ impl super::Loader {
     /// (`C:\WARPINE\APPS\X.WAP\BIN\TOOL.EXE`). The package runs it
     /// under its own manifest, as it runs its main program.
     fn program_in_package(&self, prog_name: &str) -> Option<ProgramFile> {
-        let os2 = self.shared.drive_mgr.lock_or_recover().qualified_name(prog_name).ok()?;
-        let (wap, program) = split_package_name(&os2)?;
-        let (host, opened) = {
-            let dm = self.shared.drive_mgr.lock_or_recover();
-            (dm.resolve_to_host_path(wap)?, dm.open_host_file(wap, super::vfs::HostOpen::Read).ok()?)
-        };
-        if !host.is_file() { return None; }
-        let package = std::fs::canonicalize(host).ok()?;
-        // The path the child is given must name the file opened beneath the
-        // drive's root (the same device and inode): a link swapped in after
-        // the check leads nowhere (ADR-0009 addendum 2026-12-10).
-        use std::os::unix::fs::MetadataExt;
-        let (a, b) = (opened.metadata().ok()?, std::fs::metadata(&package).ok()?);
-        if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
-            log::warn!("SECURITY: {wap}: its host path does not name the file checked; not started");
-            return None;
-        }
-        let program = super::vfs_package::program_in_package(&package, program)?;
-        // The child opens the path again: it runs it only if it is this
-        // file (ADR-0009 addendum 2026-12-13).
-        Some(ProgramFile::InPackage { package, program, identity: (a.dev(), a.ino()) })
+        program_in_package_at(&self.shared, prog_name)
     }
 
     /// DosWaitChild (ordinal 280): wait for a child process.
@@ -1019,6 +999,34 @@ pub(crate) fn split_package_name(os2: &str) -> Option<(&str, &str)> {
     }).map(|i| (&os2[..i], &os2[i + 1..])).filter(|(_, rest)| !rest.is_empty())
 }
 
+/// A program inside a `.WAP` file, named from outside the package by its
+/// path through the `.WAP` (ADR-0170 addendum): the package's host file
+/// (checked beneath its drive's root) and the program's path in it. Used
+/// by `DosExecPgm` and CMD.EXE alike.
+pub(crate) fn program_in_package_at(shared: &super::SharedState, prog_name: &str) -> Option<ProgramFile> {
+    let os2 = shared.drive_mgr.lock_or_recover().qualified_name(prog_name).ok()?;
+    let (wap, program) = split_package_name(&os2)?;
+    let (host, opened) = {
+        let dm = shared.drive_mgr.lock_or_recover();
+        (dm.resolve_to_host_path(wap)?, dm.open_host_file(wap, super::vfs::HostOpen::Read).ok()?)
+    };
+    if !host.is_file() { return None; }
+    let package = std::fs::canonicalize(host).ok()?;
+    // The path the child is given must name the file opened beneath the
+    // drive's root (the same device and inode): a link swapped in after
+    // the check leads nowhere (ADR-0009 addendum 2026-12-10).
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (opened.metadata().ok()?, std::fs::metadata(&package).ok()?);
+    if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+        log::warn!("SECURITY: {wap}: its host path does not name the file checked; not started");
+        return None;
+    }
+    let program = super::vfs_package::program_in_package(&package, program)?;
+    // The child opens the path again: it runs it only if it is this
+    // file (ADR-0009 addendum 2026-12-13).
+    Some(ProgramFile::InPackage { package, program, identity: (a.dev(), a.ino()) })
+}
+
 /// A program's file, as `resolve_program` finds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProgramFile {
@@ -1056,8 +1064,22 @@ impl ProgramFile {
                 cmd.arg(package);
                 cmd.env(super::inherit::PACKAGE_PROGRAM_ENV, program);
             }
-            ProgramFile::InPackage { package, program, identity } => {
+            ProgramFile::InPackage { package, .. } => {
                 cmd.arg(package);
+                self.package_env(cmd);
+            }
+        }
+    }
+
+    /// The environment a program of a package is started with (its path
+    /// in the package; for one named from outside it, the package file's
+    /// identity), set again after `inherit::admit_child`, which takes
+    /// them from every child's environment.
+    pub(crate) fn package_env(&self, cmd: &mut Command) {
+        match self {
+            ProgramFile::Host(_) => {}
+            ProgramFile::Packaged { program, .. } => { cmd.env(super::inherit::PACKAGE_PROGRAM_ENV, program); }
+            ProgramFile::InPackage { program, identity, .. } => {
                 cmd.env(super::inherit::PACKAGE_PROGRAM_ENV, program);
                 cmd.env(super::inherit::PACKAGE_IDENTITY_ENV, super::inherit::package_identity_value(*identity));
             }

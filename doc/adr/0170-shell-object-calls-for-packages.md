@@ -127,4 +127,12 @@ Tests: `wps_shell_test buspkg` (6 more checks: a program object of `BIN\TOOL.EXE
 - **Tests:** `pm_pointer.rs`'s `module_icons_are_read_from_modules_inside_packages`; `vfs_package.rs`'s `a_search_inside_a_wap_lists_the_package`; `wps_shell_test buspkg` (60 checks: an icon resource of the package's own module accepted, one of a module outside it, a missing one or no id refused).
 
 **Code review, round six (mid-round).** `ready_package` let every thread that missed the cache read its own copy of a `.WAP` outside the drive manager's lock at the same time, up to 256 MB each, without bound: the reads in flight are now reserved by drive, path and identity within `MAX_PACKAGE_BYTES_IN_FLIGHT` (512 MB), a package already being read, or one past that budget, being read by its call under the lock instead (one at a time), and each reservation is given back by a guard however the read ends. An open that failed inside a package (a missing entry, a change refused, the handle limit) left its view pinned until the slot was reused: it is let go when nothing else uses it. Tests: `vfs_package.rs`'s `reads_in_flight_are_bounded_and_failed_opens_keep_no_view`.
+## Addendum (2026-12-13, round six): CMD.EXE inside a `.WAP`
 
+- **The gap:** CMD.EXE's `TYPE` opened a host file beneath the drive, `COPY` copied host files, and programs were found only as host files, so none reached inside a `.WAP` named by its path through a drive.
+- **The decision:**
+  - `TYPE` reads a file only the drive reaches (inside a package) through it, whole, up to 64 MB (`TYPE_DRIVE_MAX`, Warpine's own).
+  - `COPY` copies out of a package: `DriveManager::copy_plan` reads the source from the package's view, streamed to the target. A target inside a package is refused (`ERROR_WRITE_PROTECT`); `copy_file_unlocked` makes the package ready outside the lock first.
+  - `DIR` lists inside a package through round six's listings, the package made ready outside the lock.
+  - A program named by its path through a `.WAP` is found as `DosExecPgm` finds it: `process::program_in_package_at` (shared by both), its file's identity checked. CMD starts it through `ProgramFile` (`command_arg`, and `package_env` set again after `inherit::admit_child`).
+- **Tests:** `cmd.rs`'s `type_copy_dir_and_programs_inside_a_wap_file`.

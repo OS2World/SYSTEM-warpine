@@ -1024,6 +1024,43 @@ mod tests {
         assert_eq!(shell.last_rc.get(), 0, "{out}");
     }
 
+    /// Round six: CMD.EXE reaches inside a `.WAP` file of a drive through
+    /// the drives: TYPE reads a file there, COPY copies one out (and is
+    /// refused one in), DIR lists the package, and a program named by its
+    /// path through the `.WAP` is found as DosExecPgm finds it.
+    #[test]
+    fn type_copy_dir_and_programs_inside_a_wap_file() {
+        let (loader, drive) = loader_with_drive_c();
+        let files: Vec<(String, Vec<u8>)> = vec![
+            ("WAP.TOML".into(), b"[package]\nid = \"org.example.k\"\nname = \"K\"\nversion = \"1\"\nprogram = \"P.EXE\"\n".to_vec()),
+            ("P.EXE".into(), b"MZ".to_vec()),
+            ("README.TXT".into(), b"read me inside\r\n".to_vec()),
+            ("BIN/".into(), Vec::new()),
+            ("BIN/TOOL.EXE".into(), b"MZ tool".to_vec()),
+        ];
+        std::fs::create_dir_all(drive.path().join("APPS")).unwrap();
+        std::fs::write(drive.path().join("APPS/X.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
+        let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
+        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.execute_line("type C:\\APPS\\X.WAP\\README.TXT");
+        assert!(buffered(&shell).contains("read me inside"), "{}", buffered(&shell));
+        shell.execute_line("copy C:\\APPS\\X.WAP\\README.TXT C:\\OUT.TXT");
+        assert_eq!(std::fs::read(drive.path().join("OUT.TXT")).unwrap(), b"read me inside\r\n", "copied out");
+        shell.execute_line("copy C:\\OUT.TXT C:\\APPS\\X.WAP\\NEW.TXT");
+        assert_ne!(shell.last_rc.get(), 0, "nothing is copied into a package");
+        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.execute_line("dir C:\\APPS\\X.WAP\\");
+        let listed = buffered(&shell);
+        assert!(listed.contains("README.TXT") && listed.contains("BIN"), "{listed}");
+        // A program by its path through the package: the package's file,
+        // the program in it, and the file's identity.
+        let (program, script) = shell.find_program("C:\\APPS\\X.WAP\\BIN\\TOOL.EXE").expect("found inside the package");
+        assert!(!script);
+        assert!(matches!(&program, crate::loader::process::ProgramFile::InPackage { program, .. } if program == "BIN/TOOL.EXE"),
+                "{program:?}");
+        assert!(shell.find_program("C:\\APPS\\X.WAP\\BIN\\NONE.EXE").is_none());
+    }
+
     /// Code review 2026-12-03: `> NUL` is the null device, not a file, and
     /// `2>` takes the error messages.
     #[test]
@@ -1405,7 +1442,10 @@ mod tests {
         std::fs::write(drive.path().join("WORK/TOOL.EXE"), b"x").unwrap();
         let shell = CmdShell::new(Arc::clone(&loader.shared), parse_env(&["PATH=C:\\NONE;C:\\BIN"]));
         let found = |name: &str| shell.find_program(name)
-            .map(|(p, script)| (p.strip_prefix(drive.path()).unwrap().display().to_string(), script));
+            .map(|(p, script)| match p {
+                crate::loader::process::ProgramFile::Host(p) => (p.strip_prefix(drive.path()).unwrap().display().to_string(), script),
+                other => panic!("a host file expected: {other:?}"),
+            });
         assert_eq!(found("tool"), Some(("BIN/TOOL.EXE".into(), false)), "along PATH, .EXE first");
         assert_eq!(found("only"), Some(("BIN/ONLY.CMD".into(), true)));
         assert_eq!(found("tool.cmd"), Some(("BIN/TOOL.CMD".into(), true)));

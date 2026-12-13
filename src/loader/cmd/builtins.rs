@@ -9,6 +9,9 @@ use crate::loader::vfs::FileAttribute;
 
 /// How much of a file TYPE reads at a time.
 const TYPE_CHUNK: usize = 64 * 1024;
+/// The largest file TYPE reads whole through its drive (a file inside a
+/// package, which no host file stands for; Warpine's own bound).
+const TYPE_DRIVE_MAX: usize = 64 << 20;
 
 impl CmdShell {
     // ── Built-in commands ─────────────────────────────────────────────────────
@@ -213,7 +216,8 @@ impl CmdShell {
         self.writeln_attr(&format!(" Directory of {header_path}"), ATTR_HEADER);
         self.writeln("");
 
-        // Collect entries
+        // Collect entries (a package listed into, read with the lock let go).
+        crate::loader::vfs::ready_package(&self.shared.drive_mgr, &pattern);
         let mut dm = self.shared.drive_mgr.lock_or_recover();
         let result = dm.find_first(&pattern, FileAttribute(0x37), 1);
         let (handle, first_entry) = match result {
@@ -288,7 +292,18 @@ impl CmdShell {
         let mut file = match opened {
             Ok(f) => f,
             Err(_) => {
-                self.error("The system cannot find the file specified.");
+                // A file only the drive reaches: inside a package (round
+                // six), read through it, bounded.
+                match crate::loader::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, path_arg, TYPE_DRIVE_MAX) {
+                    Ok(bytes) => {
+                        for piece in bytes.chunks(TYPE_CHUNK) { self.write_out(piece); }
+                        self.write_out(b"\r\n");
+                    }
+                    Err(crate::loader::vfs::Os2Error::NOT_ENOUGH_MEMORY) => {
+                        self.error(&format!("The file is larger than {} MB.", TYPE_DRIVE_MAX >> 20));
+                    }
+                    Err(_) => self.error("The system cannot find the file specified."),
+                }
                 return;
             }
         };
