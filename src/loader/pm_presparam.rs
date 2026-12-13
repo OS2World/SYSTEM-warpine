@@ -391,20 +391,21 @@ impl WindowManager {
 impl Loader {
     /// WinSetPresParam(HWND hwnd, ULONG id, ULONG cbParam, PVOID pbParam) -> BOOL
     pub(super) fn win_set_pres_param(&self, tid: u32, hwnd: u32, id: u32, cb: u32, pb: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        // Unverified: PM's limits; id 0 names no attribute.
-        if id == 0 || cb as usize > MAX_PRESPARAM_LEN {
-            return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
-        }
-        let value = if cb == 0 {
-            Vec::new()
+        // Unverified: PM's limits; id 0 names no attribute. The value is
+        // read from guest memory first, not under the lock; its errors come
+        // after the window's, as before.
+        let value = if id == 0 || cb as usize > MAX_PRESPARAM_LEN {
+            None
+        } else if cb == 0 {
+            Some(Vec::new())
         } else {
-            match self.guest_read_bytes(pb, cb as usize).filter(|_| pb != 0) {
-                Some(v) => v,
-                None => return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE),
-            }
+            self.guest_read_bytes(pb, cb as usize).filter(|_| pb != 0)
         };
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        let Some(value) = value else {
+            drop(wm);
+            return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+        };
         let stored = wm.get_window_mut(hwnd).is_some_and(|w| w.pres_params.set(id, &value));
         if !stored {
             drop(wm);
@@ -442,9 +443,13 @@ impl Loader {
     /// A value longer than `cbBuf` is cut to it (unverified).
     pub(super) fn win_query_pres_param(&self, tid: u32, args: [u32; 7]) -> ApiResult {
         let [hwnd, id1, id2, pul_id, cb_buf, pb_buf, flags] = args;
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        if flags & !QPF_VALIDFLAGS != 0 { return self.pm_fail(tid, PMERR_INVALID_FLAG); }
-        let found = self.shared.window_mgr.lock_or_recover().query_pres_param(hwnd, id1, id2, flags);
+        let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        if flags & !QPF_VALIDFLAGS != 0 {
+            drop(wm);
+            return self.pm_fail(tid, PMERR_INVALID_FLAG);
+        }
+        let found = wm.query_pres_param(hwnd, id1, id2, flags);
+        drop(wm);
         let Some((id, value)) = found else { return ApiResult::Normal(0) };
         let n = value.len().min(cb_buf as usize);
         if n > 0 && (pb_buf == 0 || self.guest_write_bytes(pb_buf, &value[..n]).is_none()) {

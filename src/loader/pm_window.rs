@@ -163,16 +163,16 @@ impl WindowManager {
 impl super::Loader {
     /// WinIsWindowVisible(HWND hwnd) -> BOOL
     pub(super) fn win_is_window_visible(&self, tid: u32, hwnd: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        ApiResult::Normal(self.shared.window_mgr.lock_or_recover().is_window_visible(hwnd) as u32)
+        let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        ApiResult::Normal(wm.is_window_visible(hwnd) as u32)
     }
 
     /// WinQueryWindowTextLength(HWND hwnd) -> LONG: the bytes of the window
     /// text in its queue's codepage, without the terminating null.
     pub(super) fn win_query_window_text_length(&self, tid: u32, hwnd: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let cp = self.window_codepage(hwnd);
-        let wm = self.shared.window_mgr.lock_or_recover();
+        let process_cp = self.process_codepage();
+        let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        let cp = wm.queue_codepage(hwnd).unwrap_or(process_cp);
         let text = wm.get_window(wm.text_window(hwnd)).map(|w| w.text.clone()).unwrap_or_default();
         drop(wm);
         ApiResult::Normal(super::codepage::cp_encode(&text, cp).len() as u32)
@@ -182,10 +182,10 @@ impl super::Loader {
     /// Warpine always redraws (the frames are composited), so `fRedraw`
     /// only matters to PM's device updates.
     pub(super) fn win_set_parent(&self, tid: u32, hwnd: u32, new_parent: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) || !self.pm_check_hwnd(tid, new_parent, false) {
-            return ApiResult::Normal(0);
-        }
-        if !self.shared.window_mgr.lock_or_recover().set_parent(hwnd, new_parent) {
+        let Some(mut wm) = self.checked_hwnds(tid, &[(hwnd, false), (new_parent, false)]) else { return ApiResult::Normal(0) };
+        let moved = wm.set_parent(hwnd, new_parent);
+        drop(wm);
+        if !moved {
             // A descendant (or the window itself) as the new parent.
             return self.pm_fail(tid, PMERR_INVALID_HWND);
         }
@@ -195,10 +195,8 @@ impl super::Loader {
     /// WinSetOwner(HWND hwnd, HWND hwndNewOwner) -> BOOL; NULLHANDLE
     /// disowns the window.
     pub(super) fn win_set_owner(&self, tid: u32, hwnd: u32, new_owner: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) || !self.pm_check_hwnd(tid, new_owner, true) {
-            return ApiResult::Normal(0);
-        }
-        if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
+        let Some(mut wm) = self.checked_hwnds(tid, &[(hwnd, false), (new_owner, true)]) else { return ApiResult::Normal(0) };
+        if let Some(w) = wm.get_window_mut(hwnd) {
             w.owner = new_owner;
         }
         ApiResult::Normal(1)
@@ -240,8 +238,11 @@ impl super::Loader {
     /// on `hwnd`: `QWP_PFNWP`, or a pointer inside the application's window
     /// words (the other reserved negative indices are not pointers).
     fn pm_check_window_ptr(&self, tid: u32, hwnd: u32, index: i32) -> bool {
+        // check only: a check for WinQuery/SetWindowPtr, which look the
+        // window up again under their lock and do nothing for one gone.
         if index == QWP_PFNWP { return self.pm_check_hwnd(tid, hwnd, false); }
         if index < 0 {
+            // check only: nothing follows but the error.
             if !self.pm_check_hwnd(tid, hwnd, false) { return false; }
             self.pm_error(tid, PMERR_PARAMETER_OUT_OF_RANGE);
             return false;

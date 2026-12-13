@@ -229,6 +229,7 @@ impl super::Loader {
     /// Whether `hwnd` may name the desktop: as in the pointer calls, any
     /// valid window handle or NULLHANDLE; else `PMERR_INVALID_HWND`.
     pub(super) fn check_desktop_arg(&self, tid: u32, hwnd: u32) -> bool {
+        // check only: the argument only names the desktop; no window of it is used.
         self.pm_check_hwnd(tid, hwnd, true)
     }
 

@@ -23,7 +23,9 @@
 use super::constants::*;
 use super::pm_types::WindowManager;
 use super::pm_xform::COORD_LIMIT;
-use super::{ApiResult, Loader, MutexExt};
+use super::{ApiResult, Loader};
+#[cfg(test)]
+use super::MutexExt;
 use crate::gui::cursor::{CursorKind, CursorMark};
 
 /// The flags `WinCreateCursor` accepts.
@@ -118,22 +120,19 @@ impl WindowManager {
 }
 
 impl Loader {
-    /// The calling thread's queue, or a `PMERR_NO_MSG_QUEUE` failure.
-    fn cursor_queue(&self, tid: u32) -> Result<u32, ApiResult> {
-        self.shared.window_mgr.lock_or_recover().thread_queue(tid)
-            .ok_or_else(|| self.pm_fail(tid, PMERR_NO_MSG_QUEUE))
-    }
-
     /// WinCreateCursor(hwnd, x, y, cx, cy, fs, prclClip).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn win_create_cursor(&self, tid: u32, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32),
                                     fs: u32, prcl_clip: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         if fs & !CURSOR_FLAGS != 0 {
+            drop(wm);
             return self.pm_fail(tid, PMERR_INVALID_FLAG);
         }
-        let hmq = match self.cursor_queue(tid) { Ok(h) => h, Err(e) => return e };
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(hmq) = wm.thread_queue(tid) else {
+            drop(wm);
+            return self.pm_fail(tid, PMERR_NO_MSG_QUEUE);
+        };
         if fs & CURSOR_SETPOS != 0 {
             // Move the queue's cursor; it must be this window's.
             let Some(c) = wm.cursors.get_mut(&hmq).filter(|c| c.hwnd == hwnd) else {
@@ -170,9 +169,11 @@ impl Loader {
 
     /// WinShowCursor(hwnd, fShow).
     pub(super) fn win_show_cursor(&self, tid: u32, hwnd: u32, show: bool) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let hmq = match self.cursor_queue(tid) { Ok(h) => h, Err(e) => return e };
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        let Some(hmq) = wm.thread_queue(tid) else {
+            drop(wm);
+            return self.pm_fail(tid, PMERR_NO_MSG_QUEUE);
+        };
         let Some(c) = wm.cursors.get_mut(&hmq).filter(|c| c.hwnd == hwnd) else {
             return ApiResult::Normal(0);
         };
@@ -191,9 +192,11 @@ impl Loader {
     /// WinDestroyCursor(hwnd): destroys the queue's cursor if it is
     /// `hwnd`'s.
     pub(super) fn win_destroy_cursor(&self, tid: u32, hwnd: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let hmq = match self.cursor_queue(tid) { Ok(h) => h, Err(e) => return e };
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        let Some(hmq) = wm.thread_queue(tid) else {
+            drop(wm);
+            return self.pm_fail(tid, PMERR_NO_MSG_QUEUE);
+        };
         if wm.cursors.get(&hmq).is_none_or(|c| c.hwnd != hwnd) {
             return ApiResult::Normal(0);
         }
@@ -206,10 +209,12 @@ impl Loader {
     /// created (`CURSORINFO`); the clip rectangle is the window's when none
     /// was given. FALSE, writing nothing, without a cursor.
     pub(super) fn win_query_cursor_info(&self, tid: u32, hwnd_desktop: u32, pci: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd_desktop, true) { return ApiResult::Normal(0); }
-        let hmq = match self.cursor_queue(tid) { Ok(h) => h, Err(e) => return e };
+        let Some(wm) = self.checked_hwnd(tid, hwnd_desktop, true) else { return ApiResult::Normal(0) };
+        let Some(hmq) = wm.thread_queue(tid) else {
+            drop(wm);
+            return self.pm_fail(tid, PMERR_NO_MSG_QUEUE);
+        };
         let (c, window) = {
-            let wm = self.shared.window_mgr.lock_or_recover();
             let Some(c) = wm.cursors.get(&hmq).cloned() else { return ApiResult::Normal(0) };
             let window = wm.get_window(c.hwnd).map_or((0, 0), |w| (w.cx, w.cy));
             (c, window)

@@ -236,8 +236,10 @@ impl super::Loader {
     pub(super) fn win_realize_palette(&self, tid: u32, hwnd: u32, hps: u32, pcclr: u32) -> u32 {
         // The window first, as the call names it (round four: it was not
         // checked at all).
-        if !self.pm_check_hwnd(tid, hwnd, false) { return PAL_ERROR; }
-        if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
+        let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return PAL_ERROR };
+        let has_ps = wm.ps_map.contains_key(&hps);
+        drop(wm);
+        if !has_ps {
             return self.pm_fail_value(tid, PMERR_INV_HPS, PAL_ERROR);
         }
         if pcclr != 0 && self.guest_write::<u32>(pcclr, 0).is_none() {

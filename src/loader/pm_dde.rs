@@ -229,6 +229,8 @@ impl super::Loader {
     /// BOOL: send `WM_DDE_INITIATE` to the frames of the process.
     pub(super) fn win_dde_initiate(&self, tid: u32, client: u32, psz_app: u32, psz_topic: u32,
                                    pctx: u32) -> ApiResult {
+        // check only: the initiate is sent to other programs and windows,
+        // each send looking its windows up again.
         if !self.pm_check_hwnd(tid, client, false) { return ApiResult::Normal(0); }
         // The other programs' frames first, each send waited for (module
         // comment); made again after a message sent here ran, it goes on.
@@ -265,9 +267,11 @@ impl super::Loader {
     pub(super) fn win_dde_respond(&self, tid: u32, client: u32, server: u32, psz_app: u32,
                                   psz_topic: u32, pctx: u32) -> ApiResult {
         if self.shared.window_mgr.lock_or_recover().is_foreign(client) {
+            // check only: the answer is sent to the other program.
             if !self.pm_check_hwnd(tid, server, false) { return ApiResult::Normal(0); }
             return self.respond_to_other_program(tid, client, server, psz_app, psz_topic, pctx);
         }
+        // check only: the answer is a send, which looks the windows up again.
         if !self.pm_check_hwnd(tid, client, false) || !self.pm_check_hwnd(tid, server, false) {
             return ApiResult::Normal(0);
         }
@@ -291,6 +295,7 @@ impl super::Loader {
     pub(super) fn win_dde_post_msg(&self, tid: u32, to: u32, from: u32, msg: u32, pddes: u32,
                                    fl: u32) -> ApiResult {
         let foreign = self.shared.window_mgr.lock_or_recover().is_foreign(to);
+        // check only: the message is posted, which looks the window up again.
         if (!foreign && !self.pm_check_hwnd(tid, to, false)) || !self.pm_check_hwnd(tid, from, true) {
             return ApiResult::Normal(0);
         }

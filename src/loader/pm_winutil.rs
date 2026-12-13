@@ -159,6 +159,8 @@ impl super::Loader {
                 // WinMapDlgPoints(HWND hwndDlg, PPOINTL prgwptl, ULONG cwpt, BOOL fCalcWindowCoords)
                 // -> BOOL: dialog units to window coordinates, or back.
                 let (hwnd, pts, n, to_window) = (read_stack(4), read_stack(8), read_stack(12), read_stack(16) != 0);
+                // check only: the points are mapped with the system font's
+                // dialog units; the window itself is not used.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return Some(ApiResult::Normal(0)); }
                 if n > MAX_DLG_POINTS || (n > 0 && pts == 0) { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
                 // The points are changed in place: all of them checked
@@ -188,8 +190,9 @@ impl super::Loader {
             816 => {
                 // WinQueryDlgItemTextLength(HWND hwndDlg, ULONG idItem) -> LONG
                 let (hwnd, id) = (read_stack(4), read_stack(8));
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return Some(ApiResult::Normal(0)); }
-                let item = self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd, id);
+                let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return Some(ApiResult::Normal(0)) };
+                let item = wm.find_child_by_id(hwnd, id);
+                drop(wm);
                 match item {
                     Some(h) => self.win_query_window_text_length(vcpu_id, h),
                     None => self.pm_fail(vcpu_id, PMERR_INVALID_HWND),
@@ -199,6 +202,8 @@ impl super::Loader {
                 // WinGetDlgMsg(HWND hwndDlg, PQMSG pqmsg) -> BOOL: the next message of a
                 // dialog's own loop; FALSE once the dialog is dismissed (or WM_QUIT).
                 let (hwnd, pqmsg) = (read_stack(4), read_stack(8));
+                // check only: the dialog's messages are read later, each
+                // window looked up as its message is taken.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return Some(ApiResult::Normal(0)); }
                 if !self.has_msg_queue(vcpu_id) { return Some(self.pm_fail(vcpu_id, PMERR_NO_MSG_QUEUE)); }
                 let dismissed = self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_none_or(|w| w.dialog_dismissed);
@@ -267,8 +272,8 @@ impl super::Loader {
                 // WinIsWindowShowing(HWND hwnd) -> BOOL: visible, not minimized, with a
                 // part inside its parents (other windows covering it are not considered).
                 let hwnd = read_stack(4);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return Some(ApiResult::Normal(0)); }
-                ApiResult::Normal(self.shared.window_mgr.lock_or_recover().is_window_showing(hwnd) as u32)
+                let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return Some(ApiResult::Normal(0)) };
+                ApiResult::Normal(wm.is_window_showing(hwnd) as u32)
             }
             855 => {
                 // WinSetClipbrdOwner(HAB hab, HWND hwnd) -> BOOL
@@ -536,9 +541,8 @@ impl super::Loader {
     pub fn win_store_window_pos(&self, tid: u32, papp: u32, pkey: u32, hwnd: u32) -> u32 {
         let (app, key) = (self.helper_bytes(papp), self.helper_bytes(pkey));
         if app.is_empty() || key.is_empty() { return self.pm_fail_bool(tid, PMERR_INVALID_PARAMETERS); }
-        if !self.pm_check_hwnd(tid, hwnd, false) { return 0; }
+        let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return 0 };
         let record = {
-            let wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window(hwnd) else { return 0 };
             let state = if w.style & WS_MINIMIZED != 0 { 1 } else if w.style & WS_MAXIMIZED != 0 { 2 } else { 0 };
             let word = |i: i32, d: i32| if state == 0 { d } else { wm.word(hwnd, i).unwrap_or(d) };
@@ -547,6 +551,8 @@ impl super::Loader {
                           wm.word(hwnd, QWS_XMINIMIZE).unwrap_or(-1), wm.word(hwnd, QWS_YMINIMIZE).unwrap_or(-1)];
             encode_window_pos(&fields)
         };
+        // The profile's locks are taken with the window manager let go.
+        drop(wm);
         let held = super::pmshapi::take_write_lock(&self.shared.profiles, &self.shared.drive_mgr, HINI_USERPROFILE);
         let profiles = self.shared.profiles.lock_or_recover();
         profiles.holding(held, || {
@@ -561,6 +567,8 @@ impl super::Loader {
     /// unverified). FALSE when nothing was kept under the names.
     pub fn win_restore_window_pos(&self, tid: u32, papp: u32, pkey: u32, hwnd: u32) -> u32 {
         let (app, key) = (self.helper_bytes(papp), self.helper_bytes(pkey));
+        // check only: the record is read from the profile (its own locks)
+        // and placed by set_window_pos, which looks the window up again.
         if !self.pm_check_hwnd(tid, hwnd, false) { return 0; }
         let record = {
             let profiles = self.shared.profiles.lock_or_recover();

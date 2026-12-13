@@ -213,10 +213,9 @@ impl Loader {
     /// locked (unverified: whether PM sets an error).
     pub(super) fn win_lock_window_update(&self, tid: u32, desktop: u32, lock: u32) -> ApiResult {
         if !self.check_desktop_arg(tid, desktop) { return ApiResult::Normal(0); }
-        if lock != 0 && lock != HWND_DESKTOP && !self.pm_check_hwnd(tid, lock, false) {
-            return ApiResult::Normal(0);
-        }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let wm = if lock != 0 && lock != HWND_DESKTOP { self.checked_hwnd(tid, lock, false) }
+                 else { Some(self.shared.window_mgr.lock_or_recover()) };
+        let Some(mut wm) = wm else { return ApiResult::Normal(0) };
         let current = wm.update_locked;
         let current = if current == HWND_DESKTOP || wm.is_window(current) { current } else { 0 };
         if lock != 0 && current != 0 && current != lock {

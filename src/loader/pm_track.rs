@@ -153,6 +153,8 @@ impl super::Loader {
         }
         if !self.has_msg_queue(vcpu) { return self.pm_fail(vcpu, PMERR_NO_MSG_QUEUE); }
         let desktop = hwnd == HWND_DESKTOP;
+        // check only: the track runs later as a modal loop, which looks
+        // the window up as it goes.
         if !desktop && !self.pm_check_hwnd(vcpu, hwnd, false) { return ApiResult::Normal(0); }
         let Some(info) = self.guest_read_bytes(pti, TRACKINFO_SIZE as usize).and_then(|b| TrackInfo::parse(&b)) else {
             return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS);

@@ -126,3 +126,10 @@ Unverified (Warpine's own choices): the move semantics of a populate (the last o
 - **Warpine's own (unverified):** the 2-s wait and the refusal; four holder slots; a lock given back by another thread than took it taken from any holder.
 - **Tests:** `wps_object_test`'s "free waits" group (a free refused while another thread holds a lock, done once it is given back, the caller's own lock not counted) and the threads check's re-populate, over the checked libwps too (432 checks).
 
+## Addendum (2026-12-13): rule 2 everywhere (round five, P4)
+
+- **Done:** of the 88 window checks made under one lock with the action under another (`pm_check_hwnd`), about 47 now act on the guard they were checked under (`checked_hwnd`; `checked_hwnds` checks several windows under one guard for the two-window calls: `WinMapWindowPoints`, `WinIsChild`, `WinSetParent`, `WinSetOwner`, `WinPopupMenu`): the window queries, `WinSetActiveWindow`, `WinSetCapture`, `WinEnableWindow`, `WinProcessDlg`, `WinStartTimer`, the cursor calls, the update-region calls, the presentation-parameter calls, `WinBroadcastMsg`'s targets, `WinLockWindowUpdate`, `WinBeginEnumWindows`, and `pm_check_window_word` (window and word range under one guard).
+- **Kept, each with its reason (`// check only:`):** 42 checks whose action is a send, a call chain or a post that looks the window up again; steps that create or move windows taking the lock between them; helpers that take the lock themselves and cope with a window gone; message filters; and checks followed by nothing but the answer or the error.
+- **Lock order kept:** guest memory is read and codepages are looked up before the guard; the guard is dropped before `pm_fail` and the profile's locks; no call chain, send, desktop call or pointers lock runs under it.
+- **Enforced:** `pm_error.rs`'s `every_hwnd_check_is_acted_on_under_its_lock_or_says_why` scans the sources: a `pm_check_hwnd` call without a "check only:" reason fails.
+

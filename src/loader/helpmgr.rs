@@ -308,11 +308,11 @@ impl super::Loader {
     /// WinAssociateHelpInstance(hwndHelp, hwndApp) → BOOL; NULLHANDLE
     /// removes `hwndApp`'s association.
     pub fn win_associate_help_instance(&self, tid: u32, hwnd_help: u32, hwnd_app: u32) -> u32 {
-        if hwnd_app == 0 || !self.pm_check_hwnd(tid, hwnd_app, false) {
-            if hwnd_app == 0 { self.pm_error(tid, PMERR_INVALID_HWND); }
+        if hwnd_app == 0 {
+            self.pm_error(tid, PMERR_INVALID_HWND);
             return 0;
         }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd_app, false) else { return 0 };
         if hwnd_help == 0 {
             wm.help.associations.remove(&hwnd_app);
             return 1;

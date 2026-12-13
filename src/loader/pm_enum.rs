@@ -99,8 +99,9 @@ impl Loader {
                 None => return self.pm_fail(tid, PMERR_INVALID_HWND),
             }
         } else {
-            if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-            let mut v = self.shared.window_mgr.lock_or_recover().child_windows(hwnd);
+            let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+            let mut v = wm.child_windows(hwnd);
+            drop(wm);
             v.reverse();
             v
         };

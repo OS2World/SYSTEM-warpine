@@ -237,6 +237,8 @@ impl super::Loader {
                 // A parent that is no window (PMERR_INVALID_HWND), as
                 // WinCreateWindow refuses one; NULL taken as before (round
                 // three's PMWIN table).
+                // check only: the frame is made in steps that send messages,
+                // each looking its parent up again; a parent gone fails there.
                 if !self.pm_check_hwnd(vcpu_id, parent, true) { return ApiResult::Normal(0); }
                 let style = read_stack(8);
                 let pfc_flags_ptr = read_stack(12);
@@ -404,6 +406,8 @@ impl super::Loader {
                 // wait for a message; FALSE when it is WM_QUIT.
                 if !self.has_msg_queue(vcpu_id) { return self.pm_fail(vcpu_id, PMERR_NO_MSG_QUEUE); }
                 // A filter that is no window: FALSE, PMERR_INVALID_HWND.
+                // check only: a filter; the queue is read later, its windows
+                // looked up as each message is taken.
                 if !self.pm_check_hwnd(vcpu_id, read_stack(12), true) { return ApiResult::Normal(0); }
                 // The input hooks (pm_hook.rs) see the message before it is
                 // returned and accelerators are translated.
@@ -432,6 +436,8 @@ impl super::Loader {
                 // WinPeekMsg(HAB hab, PQMSG pqmsg, HWND hwndFilter, ULONG msgFirst, ULONG msgLast, ULONG fl):
                 // TRUE when a message is there, removed with PM_REMOVE; never waits.
                 if !self.has_msg_queue(vcpu_id) { return self.pm_fail(vcpu_id, PMERR_NO_MSG_QUEUE); }
+                // check only: a filter; the queue is read later, its windows
+                // looked up as each message is taken.
                 if !self.pm_check_hwnd(vcpu_id, read_stack(12), true) { return ApiResult::Normal(0); }
                 // fl is PM_REMOVE or PM_NOREMOVE; other bits are invalid.
                 if read_stack(24) & !PM_REMOVE != 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_FLAG); }
@@ -497,6 +503,8 @@ impl super::Loader {
                 // A WE program's message parameters whole (ADR-0188 addendum 2).
                 let mp1 = super::we_exec::mparam(2, read_stack(12));
                 let mp2 = super::we_exec::mparam(3, read_stack(16));
+                // check only: the send is a guest call chain, which cannot run
+                // under the lock; it looks the window up again.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
                 // A window of Warpine's own handling reads 32 bits: a
                 // pointer above 4 GB is lowered for it.
@@ -756,6 +764,8 @@ impl super::Loader {
                 let hwnd_owner      = read_stack(8);
                 // A parent or owner that is no window: MBID_ERROR
                 // (PMERR_INVALID_HWND; round three's PMWIN table).
+                // check only: the box is made later, in steps that look its
+                // parent and owner up again.
                 if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
                     return ApiResult::Normal(MBID_ERROR);
                 }
@@ -794,11 +804,10 @@ impl super::Loader {
                 // WinQueryWindowRect(HWND hwnd, PRECTL prcl)
                 let hwnd = read_stack(4);
                 let prcl_ptr = read_stack(8);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
+                let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
+                let (cx, cy) = wm.get_window(hwnd).map(|w| (w.cx, w.cy)).unwrap_or((640, 480));
+                drop(wm);
                 if prcl_ptr != 0 {
-                    let (cx, cy) = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
-                        .map(|w| (w.cx, w.cy))
-                        .unwrap_or((640, 480));
                     // RECTL: xLeft, yBottom, xRight, yTop.
                     let rect: Vec<u8> = [0, 0, cx, cy].iter().flat_map(|v| v.to_le_bytes()).collect();
                     if self.guest_write_bytes(prcl_ptr, &rect).is_none() {
@@ -829,14 +838,13 @@ impl super::Loader {
                 // at least a clock tick, and at most one WM_TIMER of a timer
                 // waiting in its queue (code review 2026-12-03: a thread
                 // per call, without limit, spinning at 0 ms).
-                if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, true) else { return ApiResult::Normal(0) };
                 // A NULLHANDLE timer's id is reserved where it is picked (a
                 // stopped placeholder in `timers`, replaced when the timer
                 // is recorded): two threads picking at once took the same
                 // id, and the second's timer replaced the first's (code
                 // review 2026-12-12).
                 let (target_hmq, id_timer) = {
-                    let mut wm = self.shared.window_mgr.lock_or_recover();
                     if hwnd == 0 {
                         let Some(hmq) = wm.thread_queue(vcpu_id) else { return ApiResult::Normal(0) };
                         if wm.timers.len() >= MAX_PM_TIMERS {
@@ -857,19 +865,15 @@ impl super::Loader {
                         (None, id_timer)
                     }
                 };
+                let full = wm.timers.len() >= MAX_PM_TIMERS && !wm.timers.contains_key(&(hwnd, id_timer));
+                drop(wm);
                 // A reserved id given back on a failure before it is recorded.
                 let unreserve = || if hwnd == 0 {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     wm.timers.remove(&(0, id_timer));
                     wm.null_timer_queues.remove(&id_timer);
                 };
-                {
-                    let wm = self.shared.window_mgr.lock_or_recover();
-                    if wm.timers.len() >= MAX_PM_TIMERS && !wm.timers.contains_key(&(hwnd, id_timer)) {
-                        drop(wm);
-                        return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
-                    }
-                }
+                if full { return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY); }
 
                 let stop = Arc::new(TimerStop::default());
                 let stop_clone = stop.clone();
@@ -1013,6 +1017,8 @@ impl super::Loader {
                 // A parent that is no window (PMERR_INVALID_HWND): the menu
                 // was made under it all the same, a child its parent never
                 // listed (round three's PMWIN table).
+                // check only: the template is read from guest memory first;
+                // create_menu_window looks the parent up again under its lock.
                 if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) { return ApiResult::Normal(0); }
                 let items = self.read_menu_template(pvmt);
                 debug!("  [VCPU {}] WinCreateMenu: {} top-level items from pvmt=0x{:08X}",
@@ -1033,6 +1039,8 @@ impl super::Loader {
                 let hwnd   = read_stack(4);
                 let result = read_stack(8);
                 debug!("  [VCPU {}] WinDismissDlg hwnd={} result={}", vcpu_id, hwnd, result);
+                // check only: dismiss_dialog takes the lock itself and does
+                // nothing for a window gone.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
                 self.dismiss_dialog(hwnd, result);
                 ApiResult::Normal(1)
@@ -1142,6 +1150,8 @@ impl super::Loader {
                 // WinLoadMenu(HWND hwndFrame, HMODULE hmod, ULONG idMenu)
                 let hwnd_frame = read_stack(4);
                 // A frame that is no window: no menu (PMERR_INVALID_HWND).
+                // check only: the resource is read first; create_menu_window
+                // looks the frame up again under its lock.
                 if !self.pm_check_hwnd(vcpu_id, hwnd_frame, true) { return ApiResult::Normal(0); }
                 let hmod       = read_stack(8);
                 let id_menu    = read_stack(12);
@@ -1175,8 +1185,8 @@ impl super::Loader {
                 // post WM_ACTIVATE to both the old and new active windows (VDR-D4).
                 let _hwnd_desktop = read_stack(4);
                 let hwnd = read_stack(8);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-                ApiResult::Normal(self.shared.window_mgr.lock_or_recover().set_active_window(hwnd) as u32)
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
+                ApiResult::Normal(wm.set_active_window(hwnd) as u32)
             }
             860 => {
                 // WinSetFocus(HWND hwndDesktop, HWND hwndNewFocus) -> BOOL
@@ -1189,6 +1199,9 @@ impl super::Loader {
                 // Checked once (ADR-0191 rule 2): `set_focus_sending` takes
                 // the window manager itself and sends messages, so it cannot
                 // run under the check's guard; it looks the window up again.
+                // check only: set_focus_sending sends WM_SETFOCUS (maybe to
+                // another thread) and checks again under the lock the focus
+                // changes under.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
                 let hwnd = if hwnd == HWND_DESKTOP { 0 } else { hwnd };
                 self.set_focus_sending(vcpu_id, hwnd)
@@ -1217,18 +1230,15 @@ impl super::Loader {
                 // WinProcessDlg(HWND hwndDlg) — run the modal dialog loop
                 let hwnd_dlg = read_stack(4);
                 debug!("  [VCPU {}] WinProcessDlg hwnd={}", vcpu_id, hwnd_dlg);
-                if !self.pm_check_hwnd(vcpu_id, hwnd_dlg, false) { return ApiResult::Normal(DID_CANCEL); }
-                let (pfn_wp, hmq) = {
-                    let wm = self.shared.window_mgr.lock_or_recover();
-                    let pfn = wm.get_window(hwnd_dlg).map(|w| w.pfn_wp).unwrap_or(0);
-                    let hmq = wm.find_hmq_for_hwnd(hwnd_dlg).unwrap_or(0);
-                    (pfn, hmq)
-                };
+                let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd_dlg, false) else { return ApiResult::Normal(DID_CANCEL) };
+                let pfn_wp = wm.get_window(hwnd_dlg).map(|w| w.pfn_wp).unwrap_or(0);
+                let hmq = wm.find_hmq_for_hwnd(hwnd_dlg).unwrap_or(0);
                 if pfn_wp == 0 || hmq == 0 {
                     return ApiResult::Normal(DID_CANCEL);
                 }
                 // Modal until dismissed; the dialog stays for WinDestroyWindow.
-                self.shared.window_mgr.lock_or_recover().begin_modal_dialog(hwnd_dlg, false);
+                wm.begin_modal_dialog(hwnd_dlg, false);
+                drop(wm);
                 ApiResult::DlgRunLoop { dlg_proc: pfn_wp, hwnd_dlg, hmq }
             }
             804 => {
@@ -1251,9 +1261,9 @@ impl super::Loader {
                 let id_item = read_stack(8);
                 let cch_max = read_stack(12) as usize;
                 let buffer_ptr = read_stack(16);
-                if !self.pm_check_hwnd(vcpu_id, hwnd_dlg, false) { return ApiResult::Normal(0); }
-                let cp = self.window_codepage(hwnd_dlg);
-                let wm = self.shared.window_mgr.lock_or_recover();
+                let process_cp = self.process_codepage();
+                let Some(wm) = self.checked_hwnd(vcpu_id, hwnd_dlg, false) else { return ApiResult::Normal(0) };
+                let cp = wm.queue_codepage(hwnd_dlg).unwrap_or(process_cp);
                 let item = wm.find_child_by_id(hwnd_dlg, id_item);
                 let text = item.and_then(|h| wm.get_window(wm.text_window(h)))
                     .map(|w| w.text.clone())
@@ -1305,11 +1315,13 @@ impl super::Loader {
                 let hwnd = read_stack(4);
                 let cch_max = read_stack(8) as usize;
                 let buffer_ptr = read_stack(12);
-                self.pm_check_hwnd(vcpu_id, hwnd, false);
-                let cp = self.window_codepage(hwnd);
-                let wm = self.shared.window_mgr.lock_or_recover();
-                let text = wm.get_window(wm.text_window(hwnd)).map(|w| w.text.clone()).unwrap_or_default();
-                drop(wm);
+                // A window that is none gets the error and an empty string.
+                let process_cp = self.process_codepage();
+                let (cp, text) = match self.checked_hwnd(vcpu_id, hwnd, false) {
+                    Some(wm) => (wm.queue_codepage(hwnd).unwrap_or(process_cp),
+                                 wm.get_window(wm.text_window(hwnd)).map(|w| w.text.clone()).unwrap_or_default()),
+                    None => (process_cp, String::new()),
+                };
                 match self.write_text_out(buffer_ptr, cch_max, &super::codepage::cp_encode(&text, cp)) {
                     Some(n) => ApiResult::Normal(n),
                     None => self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS),
@@ -1319,11 +1331,12 @@ impl super::Loader {
                 // WinQueryWindow(HWND hwnd, LONG lCode)
                 let hwnd = read_stack(4);
                 let code = read_stack(8) as i32;
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
+                let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
                 if !(QW_NEXT..=QW_FRAMEOWNER).contains(&code) {
+                    drop(wm);
                     return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
                 }
-                ApiResult::Normal(self.shared.window_mgr.lock_or_recover().query_window(hwnd, code))
+                ApiResult::Normal(wm.query_window(hwnd, code))
             }
             843 => {
                 // WinQueryWindowULong(HWND hwnd, LONG index)
@@ -1347,9 +1360,8 @@ impl super::Loader {
                 let msg      = read_stack(12);
                 let mp1      = read_stack(16);
                 let mp2      = read_stack(20);
-                if !self.pm_check_hwnd(vcpu_id, hwnd_dlg, false) { return ApiResult::Normal(0); }
                 let (child_hwnd, pfn_wp) = {
-                    let wm = self.shared.window_mgr.lock_or_recover();
+                    let Some(wm) = self.checked_hwnd(vcpu_id, hwnd_dlg, false) else { return ApiResult::Normal(0) };
                     if let Some(ch) = wm.find_child_by_id(hwnd_dlg, id_item) {
                         (ch, wm.get_window(ch).map(|w| w.pfn_wp).unwrap_or(0))
                     } else { (0, 0) }
@@ -1386,10 +1398,9 @@ impl super::Loader {
                 let _hwnd_desktop = read_stack(4);
                 let hwnd = read_stack(8);
                 debug!("  [VCPU {}] WinSetCapture hwnd={}", vcpu_id, hwnd);
-                if hwnd != HWND_THREADCAPTURE && !self.pm_check_hwnd(vcpu_id, hwnd, true) {
-                    return ApiResult::Normal(0);
-                }
-                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let wm = if hwnd == HWND_THREADCAPTURE { Some(self.shared.window_mgr.lock_or_recover()) }
+                         else { self.checked_hwnd(vcpu_id, hwnd, true) };
+                let Some(mut wm) = wm else { return ApiResult::Normal(0) };
                 wm.capture_hwnd = hwnd;
                 if let Some(ref sender) = wm.gui_tx {
                     let _ = sender.send(GUIMessage::SetMouseCapture(hwnd));
@@ -1428,6 +1439,8 @@ impl super::Loader {
                 let hwnd_dlg = read_stack(4);
                 let id_item = read_stack(8);
                 let psz_text = read_stack(12);
+                // check only: the text is read from guest memory first;
+                // set_dlg_item_text looks the item up again under its lock.
                 if !self.pm_check_hwnd(vcpu_id, hwnd_dlg, false) { return ApiResult::Normal(0); }
                 let text = self.read_window_text(psz_text, self.window_codepage(hwnd_dlg));
                 // An item the dialog does not have is an invalid window
@@ -1485,6 +1498,8 @@ impl super::Loader {
                 let fl = read_stack(28);
                 debug!("  [VCPU {}] WinSetWindowPos hwnd={} behind={} x={} y={} cx={} cy={} fl=0x{:04X}",
                        vcpu_id, hwnd, hwnd_behind, x, y, cx, cy, fl);
+                // check only: set_window_pos takes the lock in steps, sending
+                // messages between them, and looks the window up each time.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
                 // pm_frame.rs; a state change asks the client first.
                 if let Some((op, target)) = self.set_window_pos(hwnd, hwnd_behind, x, y, cx, cy, fl) {
@@ -1500,6 +1515,8 @@ impl super::Loader {
                 // WinSetWindowText(HWND hwnd, PCSZ pszText)
                 let hwnd = read_stack(4);
                 let psz_text = read_stack(8);
+                // check only: the text is read from guest memory first;
+                // set_window_text looks the window up again under its lock.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
                 let text = self.read_window_text(psz_text, self.window_codepage(hwnd));
                 self.set_window_text(hwnd, text);
@@ -1569,6 +1586,8 @@ impl super::Loader {
                 let hwnd = read_stack(8);
                 let haccel = read_stack(12);
                 let pqmsg = read_stack(16);
+                // check only: the message is read from guest memory and its
+                // command written there; the window itself is not used.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
                 if pqmsg == 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
                 if self.guest_read::<u32>(pqmsg.wrapping_add(4)) != Some(WM_CHAR) { return ApiResult::Normal(0); }
@@ -1627,8 +1646,10 @@ impl super::Loader {
                 let id              = read_stack(44);
                 let p_ctl_data      = read_stack(48);
                 let p_pres_params   = read_stack(52);
+                // check only: the window is made in steps that send
+                // messages, each looking its parent and owner up again.
                 if !self.pm_check_hwnd(vcpu_id, hwnd_parent, false)
-                    || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
+                    || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) { // check only: as above
                     return ApiResult::Normal(0);
                 }
                 // A window belongs to its thread's message queue: a thread
@@ -1733,6 +1754,8 @@ impl super::Loader {
                 let hwnd   = read_stack(4);
                 let pfn_wp = read_stack(8);
                 debug!("  [VCPU {}] WinSubclassWindow hwnd={} pfn_wp=0x{:08X}", vcpu_id, hwnd, pfn_wp);
+                // check only: set_window_proc takes the lock itself and gives
+                // None for a window gone.
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
                 // A built-in window's previous procedure is the built-in one
                 // (WrpBuiltinWindowProc), which the new one chains to.
@@ -1747,10 +1770,8 @@ impl super::Loader {
                 let hwnd    = read_stack(4);
                 let enable  = read_stack(8) != 0;
                 debug!("  [VCPU {}] WinEnableWindow hwnd={} enable={}", vcpu_id, hwnd, enable);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-
                 {
-                    let mut wm = self.shared.window_mgr.lock_or_recover();
+                    let Some(mut wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
                     let mut repaint = false;
                     if let Some(win) = wm.get_window_mut(hwnd) {
                         let before = win.style;
@@ -1767,10 +1788,10 @@ impl super::Loader {
                     if repaint {
                         wm.invalidate_window_only(hwnd);
                     }
+                    // Notify the window proc of the state change via WM_ENABLE.
+                    wm.post_msg(hwnd, WM_ENABLE, enable as u32, 0);
                 }
 
-                // Notify the window proc of the state change via WM_ENABLE.
-                self.shared.window_mgr.lock_or_recover().post_msg(hwnd, WM_ENABLE, enable as u32, 0);
                 ApiResult::Normal(1)
             }
             // ── Presentation parameters (pm_presparam.rs) ──
@@ -1828,11 +1849,11 @@ impl super::Loader {
                 //   ULONG  ulReserved2;      +32 0
                 let hwnd     = read_stack(4);
                 let pswp_ptr = read_stack(8);
-                if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
+                let Some(wm) = self.checked_hwnd(vcpu_id, hwnd, false) else { return ApiResult::Normal(0) };
                 if pswp_ptr == 0 {
+                    drop(wm);
                     return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
                 }
-                let wm = self.shared.window_mgr.lock_or_recover();
                 let (x, y, cx, cy) = wm.get_window(hwnd)
                     .map(|w| (w.x, w.y, w.cx, w.cy))
                     .unwrap_or((0, 0, 0, 0));
@@ -2401,6 +2422,8 @@ impl super::Loader {
         // A parent or owner that is no window: no dialog (PMERR_INVALID_HWND;
         // it was made under it, a child its parent never listed, round
         // three's PMWIN table).
+        // check only: the dialog is made in steps that send messages,
+        // each looking its parent and owner up again.
         if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
             return (0, 0);
         }
@@ -2425,6 +2448,8 @@ impl super::Loader {
     pub(super) fn load_dialog_template(&self, vcpu_id: u32, hwnd_parent: u32, hwnd_owner: u32, pfn_dlg_proc: u32,
                                        addr: u32, p_create_params: u32) -> u32 {
         // As load_dialog: no dialog under a parent or owner that is gone.
+        // check only: the dialog is made in steps that send messages,
+        // each looking its parent and owner up again.
         if !self.pm_check_hwnd(vcpu_id, hwnd_parent, true) || !self.pm_check_hwnd(vcpu_id, hwnd_owner, true) {
             return 0;
         }

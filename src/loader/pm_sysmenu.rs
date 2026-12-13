@@ -85,10 +85,7 @@ impl Loader {
     /// ([`show_pending_popup`](Self::show_pending_popup)).
     pub(super) fn win_popup_menu(&self, vcpu_id: u32, args: [u32; 7]) -> ApiResult {
         let [parent, owner, hwnd_menu, x, y, id_item, fs] = args;
-        for h in [owner, hwnd_menu] {
-            if !self.pm_check_hwnd(vcpu_id, h, false) { return ApiResult::Normal(0); }
-        }
-        let wm = self.shared.window_mgr.lock_or_recover();
+        let Some(wm) = self.checked_hwnds(vcpu_id, &[(owner, false), (hwnd_menu, false)]) else { return ApiResult::Normal(0) };
         let origin = if parent == HWND_DESKTOP || parent == 0 {
             Some((0, 0))
         } else {

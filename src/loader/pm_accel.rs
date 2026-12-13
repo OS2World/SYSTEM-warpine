@@ -116,8 +116,8 @@ impl Loader {
 
     /// `WinQueryAccelTable(hab, hwnd)` → HACCEL (0 when none is set).
     pub(super) fn win_query_accel_table(&self, tid: u32, hwnd: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, true) { return ApiResult::Normal(0); }
-        ApiResult::Normal(self.shared.window_mgr.lock_or_recover().window_accel_table(hwnd))
+        let Some(wm) = self.checked_hwnd(tid, hwnd, true) else { return ApiResult::Normal(0) };
+        ApiResult::Normal(wm.window_accel_table(hwnd))
     }
 }
 

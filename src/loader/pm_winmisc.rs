@@ -149,6 +149,7 @@ impl Loader {
 
     /// `WinSetDlgItemShort(hwndDlg, idItem, usValue, fSigned)`.
     pub(super) fn win_set_dlg_item_short(&self, tid: u32, hwnd_dlg: u32, id: u32, value: u16, signed: bool) -> ApiResult {
+        // check only: set_dlg_item_text looks the item up again under its lock.
         if !self.pm_check_hwnd(tid, hwnd_dlg, false) { return ApiResult::Normal(0); }
         self.set_dlg_item_text(hwnd_dlg, id, short_text(value, signed));
         ApiResult::Normal(1)
@@ -156,9 +157,8 @@ impl Loader {
 
     /// `WinQueryDlgItemShort(hwndDlg, idItem, psResult, fSigned)`.
     pub(super) fn win_query_dlg_item_short(&self, tid: u32, hwnd_dlg: u32, id: u32, presult: u32, signed: bool) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd_dlg, false) { return ApiResult::Normal(0); }
         let text = {
-            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(wm) = self.checked_hwnd(tid, hwnd_dlg, false) else { return ApiResult::Normal(0) };
             let Some(child) = wm.find_child_by_id(hwnd_dlg, id) else { return ApiResult::Normal(0) };
             wm.get_window(wm.text_window(child)).map(|w| w.text.clone()).unwrap_or_default()
         };

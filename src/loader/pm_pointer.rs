@@ -342,6 +342,7 @@ impl super::Loader {
     /// Whether `hwnd` may name the desktop in a pointer call. NULLHANDLE is
     /// accepted too (unverified: programs pass it).
     fn pointer_desktop_ok(&self, tid: u32, hwnd: u32) -> bool {
+        // check only: the argument only names the desktop; no window of it is used.
         self.pm_check_hwnd(tid, hwnd, true)
     }
 

@@ -106,6 +106,8 @@ impl Loader {
         let wide = super::we_exec::is_wide(mp1) || super::we_exec::is_wide(mp2);
         // Taken first: the note must not outlive this call.
         let hooks_done = self.shared.window_mgr.lock_or_recover().hooks.take_send_hooks_done(tid);
+        // check only: the send runs as a call chain or a cross-thread send,
+        // neither under the lock; each looks the window up again.
         if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
         let (pfn_wp, target, caller) = {
             let wm = self.shared.window_mgr.lock_or_recover();
@@ -185,9 +187,9 @@ impl Loader {
             return ApiResult::Normal(1);
         }
         let parent = if hwnd == 0 { HWND_DESKTOP } else { hwnd };
-        if !self.pm_check_hwnd(tid, parent, false) { return ApiResult::Normal(0); }
-        let targets = self.shared.window_mgr.lock_or_recover()
-            .broadcast_targets(parent, fl & BMSG_DESCENDANTS != 0, fl & BMSG_FRAMEONLY != 0);
+        let Some(wm) = self.checked_hwnd(tid, parent, false) else { return ApiResult::Normal(0) };
+        let targets = wm.broadcast_targets(parent, fl & BMSG_DESCENDANTS != 0, fl & BMSG_FRAMEONLY != 0);
+        drop(wm);
         if fl & BMSG_SEND == BMSG_POST {
             for h in targets {
                 self.post_to_window(h, msg, mp1, mp2);

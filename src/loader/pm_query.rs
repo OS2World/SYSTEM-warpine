@@ -313,17 +313,18 @@ impl super::Loader {
 
     /// WinMapWindowPoints(HWND hwndFrom, HWND hwndTo, PPOINTL aptl, LONG cwpt) -> BOOL
     pub(super) fn win_map_window_points(&self, tid: u32, from: u32, to: u32, aptl: u32, count: i32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, from, false) || !self.pm_check_hwnd(tid, to, false) {
-            return ApiResult::Normal(0);
-        }
-        let Ok(n) = usize::try_from(count) else { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE) };
+        let Some(wm) = self.checked_hwnds(tid, &[(from, false), (to, false)]) else { return ApiResult::Normal(0) };
+        let Ok(n) = usize::try_from(count) else {
+            drop(wm);
+            return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+        };
         let offset = {
-            let wm = self.shared.window_mgr.lock_or_recover();
             match (wm.window_origin(from), wm.window_origin(to)) {
                 (Some(a), Some(b)) => (a.0.wrapping_sub(b.0), a.1.wrapping_sub(b.1)),
-                _ => return self.pm_fail(tid, PMERR_INVALID_HWND),
+                _ => { drop(wm); return self.pm_fail(tid, PMERR_INVALID_HWND) }
             }
         };
+        drop(wm);
         if n == 0 { return ApiResult::Normal(1); }
         let Some(mut bytes) = self.guest_read_bytes(aptl, n * 8).filter(|_| aptl != 0) else {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
@@ -342,11 +343,14 @@ impl super::Loader {
 
     /// WinWindowFromPoint(HWND hwndParent, PPOINTL pptl, BOOL fChildren) -> HWND
     pub(super) fn win_window_from_point(&self, tid: u32, parent: u32, pptl: u32, deep: bool) -> ApiResult {
-        if !self.pm_check_hwnd(tid, parent, false) { return ApiResult::Normal(0); }
-        let Some((x, y)) = self.read_pointl(pptl).filter(|_| pptl != 0) else {
+        // The point is read first, not under the lock; its error comes
+        // after the window's, as before.
+        let point = self.read_pointl(pptl).filter(|_| pptl != 0);
+        let Some(wm) = self.checked_hwnd(tid, parent, false) else { return ApiResult::Normal(0) };
+        let Some((x, y)) = point else {
+            drop(wm);
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         };
-        let wm = self.shared.window_mgr.lock_or_recover();
         if parent == HWND_OBJECT { return ApiResult::Normal(0); }
         let Some((ox, oy)) = wm.window_origin(parent) else { return ApiResult::Normal(0) };
         ApiResult::Normal(wm.window_from_point(parent, ox.wrapping_add(x), oy.wrapping_add(y), deep))
@@ -363,16 +367,14 @@ impl super::Loader {
     /// WinQueryAnchorBlock(HWND hwnd) -> HAB: Warpine has one anchor block
     /// (`WinInitialize` returns it to every thread).
     pub(super) fn win_query_anchor_block(&self, tid: u32, hwnd: u32) -> ApiResult {
+        // check only: nothing follows but the answer.
         if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
         ApiResult::Normal(MOCK_HAB)
     }
 
     /// WinIsChild(HWND hwnd, HWND hwndParent) -> BOOL
     pub(super) fn win_is_child(&self, tid: u32, hwnd: u32, parent: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) || !self.pm_check_hwnd(tid, parent, false) {
-            return ApiResult::Normal(0);
-        }
-        let wm = self.shared.window_mgr.lock_or_recover();
+        let Some(wm) = self.checked_hwnds(tid, &[(hwnd, false), (parent, false)]) else { return ApiResult::Normal(0) };
         let root = wm.root_of(hwnd);
         let child = root != HWND_OBJECT && hwnd != HWND_OBJECT && if is_desktop(parent) {
             is_desktop(root)
@@ -384,9 +386,9 @@ impl super::Loader {
 
     /// WinQueryWindowProcess(HWND hwnd, PPID ppid, PTID ptid) -> BOOL
     pub(super) fn win_query_window_process(&self, tid: u32, hwnd: u32, ppid: u32, ptid: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let thread = self.shared.window_mgr.lock_or_recover().window_thread(hwnd)
-            .unwrap_or(super::threads::MAIN_TID);
+        let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        let thread = wm.window_thread(hwnd).unwrap_or(super::threads::MAIN_TID);
+        drop(wm);
         for (ptr, value) in [(ppid, self.shared.process_id()), (ptid, thread)] {
             if ptr != 0 && self.guest_write::<u32>(ptr, value).is_none() {
                 return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
@@ -397,14 +399,14 @@ impl super::Loader {
 
     /// WinMultWindowFromIDs(HWND hwndParent, PHWND ahwnd, ULONG idFirst, ULONG idLast) -> LONG
     pub(super) fn win_mult_window_from_ids(&self, tid: u32, parent: u32, ahwnd: u32, first: u32, last: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, parent, false) { return ApiResult::Normal(0); }
+        let Some(wm) = self.checked_hwnd(tid, parent, false) else { return ApiResult::Normal(0) };
         if first > 0xFFFF || last > 0xFFFF || first > last {
+            drop(wm);
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
         let n = (last - first + 1) as usize;
         let mut found = vec![0u32; n];
         {
-            let wm = self.shared.window_mgr.lock_or_recover();
             for h in wm.child_windows(parent) {
                 let Some(id) = wm.get_window(h).map(|w| w.id) else { continue };
                 // The first window with an id wins, as with WinWindowFromID.
@@ -412,6 +414,7 @@ impl super::Loader {
                     found[(id - first) as usize] = h;
                 }
             }
+            drop(wm);
         }
         let bytes: Vec<u8> = found.iter().flat_map(|h| h.to_le_bytes()).collect();
         if ahwnd == 0 || self.guest_write_bytes(ahwnd, &bytes).is_none() {
@@ -422,15 +425,20 @@ impl super::Loader {
 
     /// WinEnumDlgItem(HWND hwndDlg, HWND hwnd, ULONG code) -> HWND
     pub(super) fn win_enum_dlg_item(&self, tid: u32, dlg: u32, hwnd: u32, code: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, dlg, false) { return ApiResult::Normal(0); }
-        if code > EDI_PREVGROUPITEM { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
-        ApiResult::Normal(self.shared.window_mgr.lock_or_recover().enum_dlg_item(dlg, hwnd, code))
+        let Some(wm) = self.checked_hwnd(tid, dlg, false) else { return ApiResult::Normal(0) };
+        if code > EDI_PREVGROUPITEM {
+            drop(wm);
+            return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+        }
+        ApiResult::Normal(wm.enum_dlg_item(dlg, hwnd, code))
     }
 
     /// WinQueryClassName(HWND hwnd, LONG cchMax, PCH pch) -> LONG
     pub(super) fn win_query_class_name(&self, tid: u32, hwnd: u32, cch_max: i32, pch: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let Some(name) = self.shared.window_mgr.lock_or_recover().public_class_name(hwnd) else {
+        let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        let name = wm.public_class_name(hwnd);
+        drop(wm);
+        let Some(name) = name else {
             // The desktop and object pseudo windows have no class here.
             return self.pm_fail(tid, PMERR_INVALID_HWND);
         };

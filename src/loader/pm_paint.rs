@@ -397,18 +397,18 @@ impl Loader {
     /// WinInvalidateRect(hwnd, prcl, fIncludeChildren) → BOOL.
     /// `HWND_DESKTOP` invalidates every frame with its children.
     pub(super) fn win_invalidate_rect(&self, tid: u32, hwnd: u32, prcl: u32, include: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
+        // The rectangle read first, from guest memory, not under the lock;
+        // the errors come in the order they did.
+        let rect = match prcl { 0 => Some(None), p => self.read_rectl(p).map(Some) };
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
         // fIncludeChildren is a BOOL: another bit is PMERR_INVALID_FLAG
         // (PM Reference, WinInvalidateRect errors).
         if include > 1 {
+            drop(wm);
             self.pm_error(tid, PMERR_INVALID_FLAG);
             return ApiResult::Normal(0);
         }
-        let rect = match prcl {
-            0 => None,
-            p => match self.read_rectl(p) { Some(r) => Some(r), None => return ApiResult::Normal(0) },
-        };
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(rect) = rect else { return ApiResult::Normal(0) };
         if hwnd == HWND_DESKTOP || hwnd == HWND_OBJECT {
             if hwnd == HWND_DESKTOP {
                 for frame in wm.z_order.clone() {
@@ -423,12 +423,9 @@ impl Loader {
 
     /// WinValidateRect(hwnd, prcl, fIncludeClippedChildren) → BOOL.
     pub(super) fn win_validate_rect(&self, tid: u32, hwnd: u32, prcl: u32, include: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let rect = match prcl {
-            0 => None,
-            p => match self.read_rectl(p) { Some(r) => Some(r), None => return ApiResult::Normal(0) },
-        };
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let rect = match prcl { 0 => Some(None), p => self.read_rectl(p).map(Some) };
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        let Some(rect) = rect else { return ApiResult::Normal(0) };
         if hwnd == HWND_DESKTOP {
             for frame in wm.z_order.clone() {
                 wm.validate(frame, None, true);
@@ -443,8 +440,9 @@ impl Loader {
     /// something to paint; `prcl` (may be NULL) receives the update
     /// rectangle, (0,0,0,0) when there is none.
     pub(super) fn win_query_update_rect(&self, tid: u32, hwnd: u32, prcl: u32) -> ApiResult {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
-        let r = self.shared.window_mgr.lock_or_recover().update_rect(hwnd);
+        let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(0) };
+        let r = wm.update_rect(hwnd);
+        drop(wm);
         let r = if r.is_empty() { EMPTY_RECTL } else { r };
         if prcl != 0 && !self.write_rectl(prcl, r) { return ApiResult::Normal(0); }
         ApiResult::Normal(!r.is_empty() as u32)
@@ -479,6 +477,9 @@ impl Loader {
             self.pm_error(tid, PMERR_INVALID_FLAG);
             return ApiResult::Normal(RGN_ERROR);
         }
+        // check only: the rectangles are read and the update region
+        // settled (scroll_update_region, its own lock) first; paint_target
+        // looks the window up again.
         if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(RGN_ERROR); }
         if hwnd == HWND_DESKTOP || hwnd == HWND_OBJECT { return ApiResult::Normal(RGN_ERROR); }
         let read = |p: u32| -> Result<Option<Rectl>, ()> {

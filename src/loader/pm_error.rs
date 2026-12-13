@@ -161,12 +161,25 @@ impl super::Loader {
         None
     }
 
+    /// Several windows checked as [`Self::checked_hwnd`] checks one, each
+    /// `(hwnd, allow_null)`, all under one guard handed back; `None`,
+    /// `PMERR_INVALID_HWND` recorded, when one is no window.
+    pub(super) fn checked_hwnds(&self, tid: u32, hwnds: &[(u32, bool)])
+        -> Option<super::mutex_ext::OrderedGuard<'_, super::pm_types::WindowManager>> {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        if hwnds.iter().all(|&(h, null)| (null && h == 0) || valid_hwnd(&wm, h)) { return Some(wm); }
+        drop(wm);
+        self.pm_error(tid, PMERR_INVALID_HWND);
+        None
+    }
+
     /// Whether `hwnd` is valid ([`Self::pm_check_hwnd`]) and window-word
     /// `index` of `size` bytes is in range for it ([`window_word_in_range`],
-    /// else `PMERR_PARAMETER_OUT_OF_RANGE`).
+    /// else `PMERR_PARAMETER_OUT_OF_RANGE`), both under one lock.
     pub(super) fn pm_check_window_word(&self, tid: u32, hwnd: u32, index: i32, size: u32) -> bool {
-        if !self.pm_check_hwnd(tid, hwnd, false) { return false; }
-        let ok = window_word_in_range(&self.shared.window_mgr.lock_or_recover(), hwnd, index, size);
+        let Some(wm) = self.checked_hwnd(tid, hwnd, false) else { return false };
+        let ok = window_word_in_range(&wm, hwnd, index, size);
+        drop(wm);
         if !ok {
             self.pm_error(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
@@ -224,6 +237,37 @@ mod tests {
         error_id(SEVERITY_ERROR, code)
     }
 
+    /// ADR-0191 rule 2, enforced (round five, P4): a window checked with
+    /// `pm_check_hwnd` is acted on under another lock, so it may go in
+    /// between. Each call left says why that is right (`// check only:`
+    /// on its line or in the comment just above it); the others hold
+    /// `checked_hwnd`'s guard while they act.
+    #[test]
+    fn every_hwnd_check_is_acted_on_under_its_lock_or_says_why() {
+        // The patterns in pieces, so this test does not find itself.
+        let call = ["pm_check", "_hwnd("].concat();
+        let reason = ["// check", " only:"].concat();
+        let definition = ["fn ", call.as_str()].concat();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/loader");
+        let mut bare = Vec::new();
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            if p.extension().is_none_or(|x| x != "rs") { continue; }
+            let text = std::fs::read_to_string(&p).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            for (k, l) in lines.iter().enumerate() {
+                if !l.contains(call.as_str()) || l.contains(definition.as_str()) { continue; }
+                // Comments and documentation name it too.
+                if l.trim_start().starts_with("//") { continue; }
+                // The reason on the line, or in the comment just above it.
+                let above = lines[..k].iter().rev().take_while(|l| l.trim_start().starts_with("//"));
+                let said = l.contains(reason.as_str()) || above.into_iter().any(|l| l.contains(reason.as_str()));
+                if !said { bare.push(format!("{}:{}", p.display(), k + 1)); }
+            }
+        }
+        assert!(bare.is_empty(), "window checks acted on under another lock, without a reason: {bare:#?}");
+    }
+
     /// ADR-0191 rule 2, enforced: the check hands back the guard it ran
     /// under, or records PMERR_INVALID_HWND and gives none.
     #[test]
@@ -236,6 +280,20 @@ mod tests {
         let hwnd = loader.shared.window_mgr.lock_or_recover().create_window("WC_BUTTON".into(), HWND_DESKTOP, 0);
         let guard = loader.checked_hwnd(1, hwnd, false).expect("a window");
         assert!(guard.get_window(hwnd).is_some(), "acted on under the same lock");
+    }
+
+    /// Several windows checked under one guard (round five, P4): all must
+    /// be windows (NULLHANDLE where allowed), else PMERR_INVALID_HWND and
+    /// no guard.
+    #[test]
+    fn checked_hwnds_checks_every_window_under_one_guard() {
+        let loader = Loader::new_mock();
+        let hwnd = loader.shared.window_mgr.lock_or_recover().create_window("WC_BUTTON".into(), HWND_DESKTOP, 0);
+        assert!(loader.checked_hwnds(1, &[(hwnd, false), (BAD_HWND, false)]).is_none());
+        assert_eq!(last_error(&loader, 1), err(PMERR_INVALID_HWND));
+        assert!(loader.checked_hwnds(1, &[(hwnd, false), (0, false)]).is_none(), "NULLHANDLE only when allowed");
+        let guard = loader.checked_hwnds(1, &[(hwnd, false), (0, true)]).expect("both fine");
+        assert!(guard.get_window(hwnd).is_some());
     }
 
     #[test]

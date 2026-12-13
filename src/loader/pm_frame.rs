@@ -468,6 +468,8 @@ impl Loader {
 
     /// `WinCreateFrameControls(hwndFrame, pfcdata, pszTitle)`.
     pub(super) fn win_create_frame_controls(&self, tid: u32, frame: u32, pfcdata: u32, psz_title: u32) -> ApiResult {
+        // check only: the controls are made in steps that send messages,
+        // each looking the frame up again.
         if !self.pm_check_hwnd(tid, frame, false) { return ApiResult::Normal(0); }
         let Some(cb) = self.guest_read::<u16>(pfcdata).filter(|_| pfcdata != 0) else {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
@@ -646,10 +648,9 @@ impl Loader {
 
     /// `WinCalcFrameRect(hwndFrame, prcl, fClient)`.
     pub(super) fn win_calc_frame_rect(&self, tid: u32, frame: u32, prcl: u32, from_frame: bool) -> ApiResult {
-        if !self.pm_check_hwnd(tid, frame, false) { return ApiResult::Normal(0); }
         // A subclassed frame answers WM_CALCFRAMERECT itself.
         let pfn = {
-            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(wm) = self.checked_hwnd(tid, frame, false) else { return ApiResult::Normal(0) };
             if wm.is_frame_window(frame) { wm.get_window(frame).map_or(0, |w| w.pfn_wp) } else { 0 }
         };
         if pfn != 0 {
@@ -935,6 +936,8 @@ impl Loader {
             .filter(|_| pswp != 0) else {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         };
+        // check only: set_window_pos takes the lock in steps, sending
+        // messages between them, and looks each window up each time.
         if !swps.iter().all(|s| self.pm_check_hwnd(tid, s.hwnd, false)) { return ApiResult::Normal(0); }
         for s in swps {
             if let Some((op, target)) = self.set_window_pos(s.hwnd, s.behind, s.x, s.y, s.cx, s.cy, s.fl) {

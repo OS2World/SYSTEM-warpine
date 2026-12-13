@@ -293,6 +293,8 @@ impl super::Loader {
     fn start_app(&self, tid: u32, notify: u32, p_details: u32, psz_params: u32, options: u32)
         -> Result<u32, u32>
     {
+        // check only: the notify window gets its messages later, posted,
+        // which looks it up then.
         if notify != 0 && !self.pm_check_hwnd(tid, notify, false) {
             return Err(PMERR_INVALID_HWND);
         }

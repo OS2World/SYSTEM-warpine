@@ -657,6 +657,8 @@ impl Loader {
     /// BOOL: add the region (window coordinates; NULLHANDLE = the whole
     /// window) to the update region (`pm_paint.rs`).
     pub(super) fn win_invalidate_region(&self, tid: u32, hwnd: u32, hrgn: u32, include: u32) -> ApiResult {
+        // check only: window_region takes the lock for the region first;
+        // invalidate_area does nothing for a window gone.
         if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
         let Ok(region) = self.window_region(tid, hrgn) else { return ApiResult::Normal(0) };
         if region.as_ref().is_some_and(|r| r.is_empty()) { return ApiResult::Normal(1); }
@@ -667,6 +669,8 @@ impl Loader {
     /// WinValidateRegion(HWND hwnd, HRGN hrgn, BOOL fIncludeClippedChildren)
     /// → BOOL: remove the region from the update region.
     pub(super) fn win_validate_region(&self, tid: u32, hwnd: u32, hrgn: u32, include: u32) -> ApiResult {
+        // check only: window_region takes the lock for the region first;
+        // validate_area does nothing for a window gone.
         if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
         let Ok(region) = self.window_region(tid, hrgn) else { return ApiResult::Normal(0) };
         self.shared.window_mgr.lock_or_recover().validate_area(hwnd, region.as_deref(), include != 0);
@@ -676,6 +680,8 @@ impl Loader {
     /// WinQueryUpdateRegion(HWND hwnd, HRGN hrgn) → LONG: set the region to
     /// the window's update region (window coordinates).
     pub(super) fn win_query_update_region(&self, tid: u32, hwnd: u32, hrgn: u32) -> ApiResult {
+        // check only: window_region takes the lock for the region first;
+        // update_region gives an empty one for a window gone.
         if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(RGN_ERROR); }
         let Ok(Some(_)) = self.window_region(tid, hrgn) else {
             if hrgn == 0 { self.pm_error(tid, PMERR_INV_HRGN); }
@@ -696,8 +702,7 @@ impl Loader {
     pub(super) fn win_exclude_update_region(&self, tid: u32, hps: u32, hwnd: u32) -> ApiResult {
         // Its arguments in their order (round four).
         if !self.check_hps(tid, hps) { return ApiResult::Normal(RGN_ERROR); }
-        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(RGN_ERROR); }
-        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(mut wm) = self.checked_hwnd(tid, hwnd, false) else { return ApiResult::Normal(RGN_ERROR) };
         let update = wm.update_region(hwnd);
         // Destroyed by another thread since it was checked: no panic
         // (code review 2026-12-03).

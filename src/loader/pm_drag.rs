@@ -1162,6 +1162,8 @@ impl Loader {
     /// ulRsvd)` → BOOL: from now on Warpine answers `DM_DRAGOVER` and
     /// `DM_DROP` for `hwnd` (see [`Loader::accepted_files_message`]).
     pub(crate) fn drg_accept_dropped_files(&self, vcpu: u32, hwnd: u32, path: u32, types: u32, op: u32) -> ApiResult {
+        // check only: keeps the error order; the window is checked again
+        // under the lock the record is made under (below).
         if !self.pm_check_hwnd(vcpu, hwnd, false) { return ApiResult::Normal(0); }
         if op != DO_COPY as u32 && op != DO_MOVE as u32 { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS); }
         let text = |p: u32| (p != 0).then(|| self.drag_text(p)).flatten().filter(|s| !s.is_empty());
@@ -1388,6 +1390,7 @@ impl Loader {
             (wm.drag.infos.contains_key(&pdinfo), wm.is_foreign(hwnd))
         };
         if !known { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS); }
+        // check only: within the process nothing follows but the answer.
         if !foreign { return self.drag_ok(vcpu, self.pm_check_hwnd(vcpu, hwnd, false), PMERR_INVALID_HWND); }
         let given = self.describe_remote(vcpu, hwnd).is_some_and(|i| self.give_drag_block(pdinfo, i.pid));
         self.drag_ok(vcpu, given, PMERR_INVALID_PARAMETERS)
@@ -1407,9 +1410,9 @@ impl Loader {
     /// `DrgPostTransferMsg`'s post: `msg` to `hwnd` with mp1 = the
     /// `DRAGTRANSFER`, mp2 = the flags.
     pub(crate) fn drg_post(&self, vcpu: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
-        if !self.pm_check_hwnd(vcpu, hwnd, false) { return ApiResult::Normal(0); }
+        let Some(wm) = self.checked_hwnd(vcpu, hwnd, false) else { return ApiResult::Normal(0) };
         // Within the queue's bound (code review 2026-12-04).
-        ApiResult::Normal(u32::from(self.shared.window_mgr.lock_or_recover().post_msg(hwnd, msg, mp1, mp2)))
+        ApiResult::Normal(u32::from(wm.post_msg(hwnd, msg, mp1, mp2)))
     }
 
     /// `DrgGetPS(hwnd)`: a presentation space for drawing target emphasis,
