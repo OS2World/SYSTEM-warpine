@@ -13,7 +13,8 @@
  * - the results folder is C:\WARPINE\FIND, made when first needed and
  *   titled "Find results"; each search takes its shadows out first (only
  *   shadows: a file put there stays);
- * - at most FIND_MAX_RESULTS objects, FIND_MAX_DEPTH folders deep;
+ * - at most FIND_MAX_RESULTS objects, FIND_MAX_DEPTH folders deep,
+ *   FIND_MAX_FOLDERS folders listed;
  * - a pattern is a name with the drives' wildcards (* and ?), no path.
  */
 #define INCL_DOS
@@ -30,6 +31,9 @@
 #define FIND_DIR          "C:\\WARPINE\\FIND"
 #define FIND_TITLE        "Find results"
 #define FIND_MAX_DEPTH    16
+/* The most folders one search lists (round six's final review: links
+ * inside a drive could make a tree of FIND_MAX_DEPTH levels huge). */
+#define FIND_MAX_FOLDERS  4096
 /* The most shadows taken out of the results folder before a search. */
 #define FIND_MAX_CLEAR    FIND_MAX_RESULTS
 #define FIND_CLASS        "WrpFindDialog"
@@ -82,9 +86,10 @@ static WPFolder *results_folder( void )
 }
 
 /* `dir`'s entries matching `pattern` as shadows in `results`, then its
- * sub-folders' with `subfolders`, within `max` and FIND_MAX_DEPTH. */
+ * sub-folders' with `subfolders`, within `max`, FIND_MAX_DEPTH and
+ * `*folders` more folders listed. */
 static void search( const char *dir, const char *pattern, BOOL subfolders, ULONG depth,
-                    WPFolder *results, ULONG max, ULONG *found )
+                    WPFolder *results, ULONG max, ULONG *found, ULONG *folders )
 {
     char         spec[CCHMAXPATH], path[CCHMAXPATH];
     FILEFINDBUF3 ff;
@@ -93,6 +98,8 @@ static void search( const char *dir, const char *pattern, BOOL subfolders, ULONG
     size_t       n = strlen( dir );
     if( depth > FIND_MAX_DEPTH || n + 2 >= sizeof( spec ) ) return;
     if( !stricmp( dir, FIND_DIR ) ) return;
+    if( *folders == 0 ) return;
+    ( *folders )--;
     if( n + 1 + strlen( pattern ) >= sizeof( spec ) ) return;
     strcpy( spec, dir );
     if( spec[n - 1] != '\\' ) strcat( spec, "\\" );
@@ -129,24 +136,32 @@ static void search( const char *dir, const char *pattern, BOOL subfolders, ULONG
         strcpy( path, dir );
         if( path[n - 1] != '\\' ) strcat( path, "\\" );
         strcat( path, ff.achName );
-        search( path, pattern, TRUE, depth + 1, results, max, found );
+        search( path, pattern, TRUE, depth + 1, results, max, found, folders );
         cnt = 1;
-    } while( *found < max && DosFindNext( h, &ff, sizeof( ff ), &cnt ) == NO_ERROR );
+    } while( *found < max && *folders && DosFindNext( h, &ff, sizeof( ff ), &cnt ) == NO_ERROR );
     DosFindClose( h );
 }
 
-WPFolder *wrp_wps_find( WPFolder *in, const char *pattern, BOOL subfolders, ULONG max, ULONG *found )
+/* wrp_wps_find listing at most `maxFolders` folders (0: FIND_MAX_FOLDERS). */
+WPFolder *wrp_wps_find_within( WPFolder *in, const char *pattern, BOOL subfolders, ULONG max, ULONG maxFolders,
+                               ULONG *found )
 {
     char      dir[CCHMAXPATH];
     WPFolder *results;
+    ULONG     folders = maxFolders == 0 || maxFolders > FIND_MAX_FOLDERS ? FIND_MAX_FOLDERS : maxFolders;
     if( found ) *found = 0;
     if( !in || !found || !pattern_ok( pattern ) ) return( 0 );
     if( max == 0 || max > FIND_MAX_RESULTS ) max = FIND_MAX_RESULTS;
     if( !_wpQueryFilename( in, dir, TRUE ) ) return( 0 );
     if( !( results = results_folder() ) ) return( 0 );
-    search( dir, pattern, subfolders, 0, results, max, found );
+    search( dir, pattern, subfolders, 0, results, max, found, &folders );
     WRP_WPS_CHECK( "Find" );
     return( results );
+}
+
+WPFolder *wrp_wps_find( WPFolder *in, const char *pattern, BOOL subfolders, ULONG max, ULONG *found )
+{
+    return( wrp_wps_find_within( in, pattern, subfolders, max, 0, found ) );
 }
 
 static MRESULT EXPENTRY find_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )

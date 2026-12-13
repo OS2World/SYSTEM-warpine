@@ -39,16 +39,26 @@ pub struct SessionEntry {
 }
 
 /// Whether `path` may be recorded and started again: an absolute OS/2 path
-/// on a drive (`X:\…`), an `.EXE`, no `..` part, not in the Shell's own
-/// folder, and no character that could split the record.
+/// on a drive (`X:\…`) in its plain form ([`canonical`]), an `.EXE`, not
+/// in the Shell's own folder, and no character that could split the record.
 pub fn allowed_program(path: &str) -> bool {
-    let b = path.as_bytes();
     let upper = path.to_ascii_uppercase();
-    b.len() > 3 && b.len() <= MAX_PROGRAM && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
+    path.len() > 3 && path.len() <= MAX_PROGRAM && canonical(path)
         && upper.ends_with(".EXE")
-        && !upper.split('\\').any(|p| p == "..")
         && !upper.starts_with("C:\\WARPINE\\SHELL\\")
         && one_line(path)
+}
+
+/// Whether `path` is `X:\` followed by parts joined by single backslashes,
+/// none empty, `.` or `..`, and no `/`: the one spelling of its file, so a
+/// check on its folder (the Shell's) cannot be passed by another spelling
+/// the drives would accept (`C:\WARPINE/SHELL`, `C:\WARPINE\.\SHELL`,
+/// `C:\A\..\WARPINE\SHELL`, doubled backslashes; round six's final
+/// review).
+fn canonical(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && !path.contains('/')
+        && (b.len() == 3 || path[3..].split('\\').all(|p| !p.is_empty() && p != "." && p != ".."))
 }
 
 /// Whether `s` holds no line break or other control character.
@@ -59,8 +69,7 @@ fn one_line(s: &str) -> bool {
 /// A directory to start in: empty, or absolute on a drive (`X:\…`).
 fn allowed_dir(d: &str) -> bool {
     let b = d.as_bytes();
-    d.is_empty() || (b.len() >= 3 && b.len() <= MAX_DIR && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
-                     && one_line(d))
+    d.is_empty() || (b.len() >= 3 && b.len() <= MAX_DIR && canonical(d) && one_line(d))
 }
 
 /// The record of `e`: `KEY=value` lines; `None` for an entry that may not be
@@ -142,6 +151,18 @@ mod tests {
             assert!(encode(&SessionEntry { program: p.into(), ..entry() }).is_none(), "{p}");
         }
         assert!(allowed_program("D:\\TOOLS\\VIEW.EXE"));
+        // Other spellings of the Shell's folder the drives would accept
+        // (round six's final review), and of any path: only the plain one.
+        for p in ["C:\\WARPINE/SHELL/WPSHELL.EXE", "C:\\WARPINE\\.\\SHELL\\WPSHELL.EXE", "C:\\WARPINE\\\\SHELL\\WPSHELL.EXE",
+                  "C:\\A/../WARPINE\\SHELL\\X.EXE", "C:\\TOOLS\\.\\VIEW.EXE", "C:\\TOOLS\\\\VIEW.EXE", "C:\\TOOLS\\..\\VIEW.EXE"] {
+            assert!(!allowed_program(p), "{p}");
+        }
+        for d in ["C:\\", "C:\\WORK", "D:\\A\\B"] {
+            assert!(encode(&SessionEntry { dir: d.into(), ..entry() }).is_some(), "{d}");
+        }
+        for d in ["C:\\WORK\\", "C:\\A/B", "C:\\A\\.\\B", "C:\\A\\..", "C:WORK"] {
+            assert!(encode(&SessionEntry { dir: d.into(), ..entry() }).is_none(), "{d}");
+        }
     }
 
     #[test]

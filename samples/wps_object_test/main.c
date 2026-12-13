@@ -53,6 +53,7 @@
  */
 #define INCL_WINWORKPLACE
 #include <os2.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -1087,6 +1088,8 @@ static void APIENTRY unlocking_thread( ULONG obj )
 /* A folder's Find... (round six; ADR-0129 addendum): the search into the
  * "Find results" folder, as shadows; libwps' own entry points. */
 WPFolder *wrp_wps_find( WPFolder *in, const char *pattern, BOOL subfolders, ULONG max, ULONG *found );
+WPFolder *wrp_wps_find_within( WPFolder *in, const char *pattern, BOOL subfolders, ULONG max, ULONG maxFolders,
+                               ULONG *found );
 HWND      wrp_wps_find_dialog( WPFolder *folder );
 
 /* The shadows in `f`, and whether one shadows an object titled `title`. */
@@ -1127,6 +1130,8 @@ static void find_checks( void )
     results = wrp_wps_find( dir, "*.txt", TRUE, 0, &found );
     check( "Find: with sub-folders, two; the old results taken out",
            results && found == 2 && shadows_in( results, "gamma.txt", &seen ) == 2 && seen );
+    results = wrp_wps_find_within( dir, "*.txt", TRUE, 0, 1, &found );
+    check( "Find: a bound of one folder lists the folder alone", results && found == 1 );
     results = wrp_wps_find( dir, "*", TRUE, 2, &found );
     check( "Find: a bound of two stops at two", results && found == 2 && shadows_in( results, NULL, NULL ) == 2 );
     results = wrp_wps_find( dir, "*.none", TRUE, 0, &found );
@@ -2308,6 +2313,18 @@ static void view_checks( void )
         set.pszExecutable = self;
         set.pszParameters = "wait";
         check( "wpSetProgDetails", _wpSetProgDetails( (WPProgram *)prog, &set ) );
+        /* Round six's final review: a structure too short for swpInitial
+         * keeps the start state. */
+        set.swpInitial.fl = SWP_MAXIMIZE;
+        _wpSetProgDetails( (WPProgram *)prog, &set );
+        set.Length = offsetof( PROGDETAILS, swpInitial );
+        set.swpInitial.fl = 0;
+        cb = sizeof( buf );
+        check( "wpSetProgDetails: a short structure keeps the start state",
+               _wpSetProgDetails( (WPProgram *)prog, &set ) && _wpQueryProgDetails( (WPProgram *)prog, pd, &cb )
+               && ( pd->swpInitial.fl & SWP_MAXIMIZE ) && strcmp( pd->pszParameters, "wait" ) == 0 );
+        set.Length = sizeof( set );
+        _wpSetProgDetails( (WPProgram *)prog, &set );
         h = _wpQueryHandle( prog );
         _somFree( prog );
         prog = _wpclsQueryObject( _WPObject, h );

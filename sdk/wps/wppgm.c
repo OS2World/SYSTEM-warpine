@@ -23,6 +23,7 @@
  */
 #define INCL_WINWORKPLACE
 #include <os2.h>
+#include <stddef.h>
 #include <string.h>
 #include "wppgm.ih"
 #include "wpfsys.h"
@@ -231,13 +232,17 @@ SOM_Scope BOOL SOMLINK wppg_wpSetProgDetails( WPProgram *somSelf, PPROGDETAILS p
     WPProgramData *somThis = WPProgramGetData( somSelf );
     if( !pProgDetails ) return( FALSE );
     if( pProgDetails->pszTitle && *pProgDetails->pszTitle && !_wpSetTitle( somSelf, pProgDetails->pszTitle ) ) return( FALSE );
-    _progc = pProgDetails->progt.progc;
-    _startFlags &= ~( PGM_MINIMIZED | PGM_MAXIMIZED );
-    if( pProgDetails->swpInitial.fl & SWP_MINIMIZE ) _startFlags |= PGM_MINIMIZED;
-    else if( pProgDetails->swpInitial.fl & SWP_MAXIMIZE ) _startFlags |= PGM_MAXIMIZED;
     if( !set_string( &_exe, pProgDetails->pszExecutable ) || !set_string( &_params, pProgDetails->pszParameters )
         || !set_string( &_startDir, pProgDetails->pszStartupDir ) || !set_env( somThis, pProgDetails->pszEnvironment ) )
         return( FALSE );
+    /* After the strings, so a failing one changes neither; the start state
+     * only from a structure long enough to hold swpInitial. */
+    _progc = pProgDetails->progt.progc;
+    if( pProgDetails->Length >= offsetof( PROGDETAILS, swpInitial ) + sizeof( SWP ) ) {
+        _startFlags &= ~( PGM_MINIMIZED | PGM_MAXIMIZED );
+        if( pProgDetails->swpInitial.fl & SWP_MINIMIZE ) _startFlags |= PGM_MINIMIZED;
+        else if( pProgDetails->swpInitial.fl & SWP_MAXIMIZE ) _startFlags |= PGM_MAXIMIZED;
+    }
     return( _wpSaveDeferred( somSelf ) );
 }
 

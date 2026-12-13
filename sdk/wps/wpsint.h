@@ -224,6 +224,8 @@ HWND wrp_wps_pick_folders( WPObject **objs, ULONG n, ULONG action );
  * dialog asking for the pattern. */
 #define FIND_MAX_RESULTS 4096
 WPFolder *wrp_wps_find( WPFolder *in, const char *pattern, BOOL subfolders, ULONG max, ULONG *found );
+WPFolder *wrp_wps_find_within( WPFolder *in, const char *pattern, BOOL subfolders, ULONG max, ULONG maxFolders,
+                               ULONG *found );
 HWND      wrp_wps_find_dialog( WPFolder *folder );
 /* Every open folder picker of obj closed, as by Cancel (before wpFree). */
 void wrp_wps_close_pickers( WPObject *obj );

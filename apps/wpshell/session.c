@@ -55,17 +55,31 @@ static int on_drive( const char *s )
     return( isalpha( (unsigned char)s[0] ) && s[1] == ':' && s[2] == '\\' );
 }
 
+/* session_record.rs's canonical: X:\ then parts joined by single
+ * backslashes, none empty, "." or "..", and no '/': the one spelling of
+ * its file, so the Shell's folder cannot be named another way. */
+static int canonical( const char *p )
+{
+    const char *c, *part;
+    if( !on_drive( p ) || strchr( p, '/' ) ) return( 0 );
+    if( p[3] == 0 ) return( 1 );
+    for( part = c = p + 3; ; c++ ) {
+        if( *c == '\\' || *c == 0 ) {
+            size_t len = (size_t)( c - part );
+            if( len == 0 || ( len == 1 && part[0] == '.' ) || ( len == 2 && part[0] == '.' && part[1] == '.' ) ) return( 0 );
+            if( *c == 0 ) return( 1 );
+            part = c + 1;
+        }
+    }
+}
+
 /* session_record.rs's allowed_program. */
 static int allowed_program( const char *p )
 {
     size_t n = strlen( p );
-    const char *c;
-    if( n <= 3 || n > MAX_PROGRAM || !on_drive( p ) || has_control( p ) ) return( 0 );
+    if( n <= 3 || n > MAX_PROGRAM || !canonical( p ) || has_control( p ) ) return( 0 );
     if( stricmp( p + n - 4, ".EXE" ) != 0 ) return( 0 );
     if( strnicmp( p, "C:\\WARPINE\\SHELL\\", 17 ) == 0 ) return( 0 );
-    for( c = p; ( c = strstr( c, ".." ) ) != NULL; c += 2 ) {
-        if( c[-1] == '\\' && ( c[2] == '\\' || c[2] == 0 ) ) return( 0 );
-    }
     return( 1 );
 }
 
@@ -124,7 +138,7 @@ static int decode( char *rec, ULONG len, ENTRY *e )
         || !number( &pos, &e->cy, ',' ) || !number( &pos, &e->state, 0 ) ) return( 0 );
     if( e->cx < 0 || e->cy < 0 || e->state < 0 || e->state > 2 ) return( 0 );
     if( !allowed_program( e->program ) || has_control( e->params ) || has_control( e->dir ) ) return( 0 );
-    if( e->dir[0] && !on_drive( e->dir ) ) return( 0 );
+    if( e->dir[0] && !canonical( e->dir ) ) return( 0 );
     return( 1 );
 }
 
