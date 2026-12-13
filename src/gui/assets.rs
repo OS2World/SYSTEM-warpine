@@ -238,6 +238,42 @@ fn icon_from_png(png: &[u8]) -> Option<Pels> {
         .collect())
 }
 
+/// The Warpine logo's mark (the seed, `assets/brand/`, cut by
+/// `assets/src/brand.sh`; the maintainer's art, CC-BY-SA-4.0), at the sizes
+/// the host is given: its windows' icon and its menu entries' icons.
+pub const WARPINE_MARK_SIZES: [u32; 4] = [32, 48, 64, 128];
+
+/// The mark at `size` (one of [`WARPINE_MARK_SIZES`]) as a PNG.
+pub fn warpine_mark_png(size: u32) -> Option<&'static [u8]> {
+    Some(match size {
+        32 => asset!("brand/warpine-mark-32.png"),
+        48 => asset!("brand/warpine-mark-48.png"),
+        64 => asset!("brand/warpine-mark-64.png"),
+        128 => asset!("brand/warpine-mark-128.png"),
+        _ => return None,
+    })
+}
+
+/// The mark at `size` as RGBA, top row first.
+pub fn warpine_mark_rgba(size: u32) -> Option<Vec<u8>> {
+    decode_rgba(warpine_mark_png(size)?).filter(|&(w, h, _)| w == size && h == size).map(|(_, _, rgba)| rgba)
+}
+
+/// Give a host window the mark as its icon (its title bar, the host's task
+/// switcher), best effort.
+pub fn set_window_icon(window: &mut sdl3::video::Window) {
+    let Some(rgba) = warpine_mark_rgba(HOST_ICON_SIZE) else { return };
+    let Ok(mut surface) = sdl3::surface::Surface::new(HOST_ICON_SIZE, HOST_ICON_SIZE, sdl3::pixels::PixelFormat::RGBA32) else { return };
+    let pitch = surface.pitch() as usize;
+    let row = HOST_ICON_SIZE as usize * 4;
+    surface.with_lock_mut(|pixels| {
+        for (y, src) in rgba.chunks_exact(row).enumerate() {
+            if let Some(dst) = pixels.get_mut(y * pitch..y * pitch + row) { dst.copy_from_slice(src); }
+        }
+    });
+    let _ = window.set_icon(surface);
+}
+
 /// A PNG decoded to 8-bit RGBA, top row first.
 pub(super) fn decode_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png));

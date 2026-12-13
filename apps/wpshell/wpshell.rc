@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* wpshell.rc - WPSHELL.EXE's resources: the Task Bar's Warpine button
+ * picture and its mask (ADR-0192 addendum 2026-12-13), cut from
+ * doc/warpine_logo.png (CC-BY-SA-4.0) by assets/src/brand.sh. The ids are
+ * taskbar.c's ID_BRAND / ID_BRAND_MASK. */
+BITMAP 100 "brand.bmp"
+BITMAP 101 "brand_mask.bmp"

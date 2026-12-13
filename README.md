@@ -1,3 +1,7 @@
+<p align="center">
+  <img alt="Warpine" src="doc/warpine_logo_960.png" width="480">
+</p>
+
 # Warpine: OS/2 Compatibility Layer
 
 <picture>
@@ -16,7 +20,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 
 ![The built-in CMD.EXE in its 80×25 text window: ver, then dir on the empty drive C:](doc/screenshots/cmd.png)
 
-![The Workplace Shell desktop: the Task Bar across the top, the desktop's objects, a message box with a soft shadow, and the LaunchPad at the bottom](doc/screenshots/wps_task_bar_launchpad.png)
+![The Workplace Shell desktop: the Task Bar across the top with the Warpine logo on its main button, the desktop's objects, a message box with a soft shadow, and the LaunchPad at the bottom](doc/screenshots/wps_task_bar_launchpad.png)
 
 *The built-in `CMD.EXE`, and the Workplace Shell as the session's desktop (`WPSHELL /DESKTOP`, ADR-0190 / 0192) with its Task Bar and LaunchPad.*
 
@@ -117,7 +121,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3673 unit tests and 430 integration tests (these need /dev/kvm)
+cargo test                                  # 3674 unit tests and 430 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)

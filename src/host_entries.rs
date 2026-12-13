@@ -154,7 +154,7 @@ pub fn entries(drive_c: &Path, warpine: &Path) -> Vec<(Entry, Option<Vec<u8>>)> 
                           comment: "The OS/2 desktop, run by Warpine".into(),
                           exec: vec![exe.clone(), shell.display().to_string(), "/DESKTOP".into()],
                           icon: Some(format!("{PREFIX}wpshell")), terminal: false, mime: Vec::new() },
-                  library("user-desktop")));
+                  crate::gui::assets::warpine_mark_rgba(ICON_PX)));
     }
     if let Ok(dir) = std::fs::read_dir(drive_c.join("WARPINE/APPS")) {
         let mut wap: Vec<PathBuf> = dir.filter_map(Result::ok).map(|d| d.path())
@@ -241,11 +241,25 @@ pub fn install(data: &Path, drive_c: &Path, warpine: &Path) -> std::io::Result<u
     // Entries of packages since removed go first.
     remove_in(&apps, ".desktop")?;
     remove_in(&icons, ".png")?;
+    for size in crate::gui::assets::WARPINE_MARK_SIZES {
+        remove_in(&data.join(format!("icons/hicolor/{size}x{size}/apps")), ".png")?;
+    }
     let list = entries(drive_c, warpine);
     for (e, icon) in &list {
         std::fs::write(apps.join(format!("{PREFIX}{}.desktop", e.id)), desktop_file(e))?;
         if let (Some(name), Some(png)) = (&e.icon, icon.as_deref().and_then(png)) {
             std::fs::write(icons.join(format!("{name}.png")), png)?;
+        }
+    }
+    // The Workplace Shell's entry is Warpine's own: its mark at the larger
+    // sizes too, so big menus and launchers show it crisp.
+    if list.iter().any(|(e, _)| e.id == "wpshell") {
+        for size in crate::gui::assets::WARPINE_MARK_SIZES.into_iter().filter(|&s| s != ICON_PX) {
+            let dir = data.join(format!("icons/hicolor/{size}x{size}/apps"));
+            std::fs::create_dir_all(&dir)?;
+            if let Some(png) = crate::gui::assets::warpine_mark_png(size) {
+                std::fs::write(dir.join(format!("{PREFIX}wpshell.png")), png)?;
+            }
         }
     }
     std::fs::write(mime.join(format!("{PREFIX}package.xml")), mime_xml())?;
@@ -268,6 +282,9 @@ fn remove_in(dir: &Path, ext: &str) -> std::io::Result<()> {
 pub fn remove(data: &Path) -> std::io::Result<()> {
     remove_in(&data.join("applications"), ".desktop")?;
     remove_in(&data.join(format!("icons/hicolor/{ICON_PX}x{ICON_PX}/apps")), ".png")?;
+    for size in crate::gui::assets::WARPINE_MARK_SIZES {
+        remove_in(&data.join(format!("icons/hicolor/{size}x{size}/apps")), ".png")?;
+    }
     remove_in(&data.join("mime/packages"), ".xml")
 }
 
@@ -320,6 +337,25 @@ mod tests {
         remove(data.path()).unwrap();
         assert!(!apps.join("warpine-cmd.desktop").exists());
         assert!(apps.join("other.desktop").exists(), "another program's entry stays");
+    }
+
+    /// The Workplace Shell's entry shows Warpine's mark, at 32 pels and the
+    /// larger sizes, and they go with `remove`.
+    #[test]
+    fn the_shells_entry_has_warpines_mark_at_every_size() {
+        let data = tempfile::tempdir().unwrap();
+        let drive_c = tempfile::tempdir().unwrap();
+        let shell = drive_c.path().join("WARPINE/SHELL");
+        std::fs::create_dir_all(&shell).unwrap();
+        std::fs::write(shell.join("WPSHELL.EXE"), b"MZ").unwrap();
+        install(data.path(), drive_c.path(), Path::new("/opt/warpine")).unwrap();
+        let icon = |size: u32| data.path().join(format!("icons/hicolor/{size}x{size}/apps/warpine-wpshell.png"));
+        for size in crate::gui::assets::WARPINE_MARK_SIZES {
+            assert!(icon(size).is_file(), "the mark at {size}");
+        }
+        assert_eq!(std::fs::read(icon(48)).unwrap(), crate::gui::assets::warpine_mark_png(48).unwrap());
+        remove(data.path()).unwrap();
+        assert!(crate::gui::assets::WARPINE_MARK_SIZES.iter().all(|&s| !icon(s).exists()));
     }
 
     /// ADR-0196 addendum: a plain program in a folder of `C:\WARPINE\APPS`

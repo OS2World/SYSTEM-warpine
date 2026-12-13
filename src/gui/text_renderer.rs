@@ -959,11 +959,12 @@ impl SdlTextRenderer {
             Some(window) => window,
             None => {
                 let (w, h) = text_screen_px(Self::INIT_COLS, Self::INIT_ROWS);
-                let window = video
+                let mut window = video
                     .window(title, w, h)
                     .position_centered()
                     .build()
                     .expect("SDL window");
+                super::assets::set_window_icon(&mut window);
                 let canvas = window.into_canvas();
                 let texture_creator: &'static _ = Box::leak(Box::new(canvas.texture_creator()));
                 let texture = text_texture(texture_creator, w, h);

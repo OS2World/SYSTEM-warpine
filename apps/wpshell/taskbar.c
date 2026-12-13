@@ -54,6 +54,12 @@
 #define BRAND_FACE    "IBM Plex Serif Bold Italic"
 #define BRAND_PX      16
 #define LCID_BRAND    1L
+/* The button's picture (ADR-0192 addendum 2026-12-13): the Warpine logo,
+ * 75 x 20, cut by assets/src/brand.sh into WPSHELL.EXE's resources
+ * (wpshell.rc), with a mask for its transparent blit. The text in
+ * BRAND_FACE is only the fallback when they cannot be loaded. */
+#define ID_BRAND      100
+#define ID_BRAND_MASK 101
 
 static HWND     bar_frame, bar_client;
 static SWENTRY  entries[MAX_ENTRIES];
@@ -101,9 +107,9 @@ static LONG button_cx( LONG width )
 /* A raised (or pressed) button face with its text. */
 static void draw_button( HPS hps, RECTL *r, const char *text, BOOL pressed );
 
-/* The Warpine button: its text in the brand face, the PS's font then
- * restored. */
-static void draw_brand_button( HPS hps, RECTL *r )
+/* The Warpine button's text in the brand face, the PS's font then
+ * restored: the fallback for a missing picture. */
+static void draw_brand_text( HPS hps, RECTL *r )
 {
     FATTRS fat;
     memset( &fat, 0, sizeof( fat ) );
@@ -118,6 +124,43 @@ static void draw_brand_button( HPS hps, RECTL *r )
     } else {
         draw_button( hps, r, "Warpine", FALSE );
     }
+}
+
+/* The Warpine button: its face, then the logo centred on it, the mask
+ * ANDed in and the picture ORed over it, so the face's colour shows
+ * around the logo whatever the scheme. The bitmaps are loaded at the
+ * first paint and kept. */
+static void draw_brand_button( HPS hps, RECTL *r )
+{
+    static HBITMAP   picture, mask;
+    static BOOL      tried;
+    BITMAPINFOHEADER2 info;
+    POINTL           aptl[4];
+    LONG             cx, cy;
+    if( !tried ) {
+        tried = TRUE;
+        picture = GpiLoadBitmap( hps, NULLHANDLE, ID_BRAND, 0, 0 );
+        mask = GpiLoadBitmap( hps, NULLHANDLE, ID_BRAND_MASK, 0, 0 );
+    }
+    memset( &info, 0, sizeof( info ) );
+    info.cbFix = sizeof( info );
+    if( !picture || !mask || !GpiQueryBitmapInfoHeader( picture, &info ) ) {
+        draw_brand_text( hps, r );
+        return;
+    }
+    draw_button( hps, r, "", FALSE );
+    cx = (LONG)info.cx;
+    cy = (LONG)info.cy;
+    aptl[0].x = r->xLeft + ( r->xRight - r->xLeft - cx ) / 2;
+    aptl[0].y = r->yBottom + ( r->yTop - r->yBottom - cy ) / 2;
+    aptl[1].x = aptl[0].x + cx - 1;   /* GpiWCBitBlt: target inclusive, */
+    aptl[1].y = aptl[0].y + cy - 1;
+    aptl[2].x = 0;                    /* source exclusive */
+    aptl[2].y = 0;
+    aptl[3].x = cx;
+    aptl[3].y = cy;
+    GpiWCBitBlt( hps, mask, 4, aptl, ROP_SRCAND, BBO_IGNORE );
+    GpiWCBitBlt( hps, picture, 4, aptl, ROP_SRCPAINT, BBO_IGNORE );
 }
 
 static void draw_button( HPS hps, RECTL *r, const char *text, BOOL pressed )

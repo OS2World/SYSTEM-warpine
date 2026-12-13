@@ -3,7 +3,7 @@
 # (ADR-0162), built with Warpine's SDK by GCC or clang (make CC=clang) and
 # linked with WPSCLS.DLL, the SDK's Workplace classes as a DLL; BUILD is
 # where everything goes. Build the tools first:
-# cargo build --bin lx_link --bin somidl.
+# cargo build --bin lx_link --bin somidl --bin os2rc.
 include ../../sdk/os2.mk
 
 BUILD  ?= .
@@ -11,9 +11,9 @@ BUILD  ?= .
 GEN     = $(BUILD)/gen
 CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra -I$(GEN)
 
-ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL))),)
+ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL)),$(wildcard $(OS2_RC))),)
 all:
-	@echo "wpshell: skipped, lx-link or somidl not built (cargo build --bin lx_link --bin somidl)"
+	@echo "wpshell: skipped, lx-link, somidl or os2rc not built (cargo build --bin lx_link --bin somidl --bin os2rc)"
 else
 all: $(BUILD)/wpshell.exe
 endif
@@ -34,8 +34,12 @@ $(BUILD)/taskbar.o: taskbar.c $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*
 $(BUILD)/session.o: session.c session.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/wpshell.exe: $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(BUILD)/session.o $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)
-	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(BUILD)/session.o $(OS2_WPS_DLL) $(OS2_LIBC) -o $@
+# The Task Bar's Warpine button picture (assets/src/brand.sh cuts it).
+$(BUILD)/wpshell.res: wpshell.rc brand.bmp brand_mask.bmp
+	$(OS2_RC) $(OS2_RCFLAGS) $< -o $@
+
+$(BUILD)/wpshell.exe: $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(BUILD)/session.o $(BUILD)/wpshell.res $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)
+	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/wpshell.o $(BUILD)/taskbar.o $(BUILD)/session.o $(BUILD)/wpshell.res $(OS2_WPS_DLL) $(OS2_LIBC) -o $@
 
 # `make install` (ADR-0162): C:\WARPINE\SHELL on Warpine's drive C, with
 # WPSCLS.DLL beside it, and WPSHELL.SVC in C:\WARPINE\SERVICES, which
@@ -53,6 +57,6 @@ install: $(BUILD)/wpshell.exe
 	cp WPSHELL.SVC "$(SERVICES_DIR)/WPSHELL.SVC"
 
 clean:
-	rm -rf *.o *.exe gen
+	rm -rf *.o *.res *.exe gen
 
 .PHONY: all clean install

@@ -248,6 +248,7 @@ fn desktop_window(video: &sdl3::VideoSubsystem, w: u32, h: u32) -> Window {
         .high_pixel_density()
         .build()
         .expect("Failed to create desktop SDL window");
+    crate::gui::assets::set_window_icon(&mut window);
     // The size is in points: where a point holds several pixels, fewer of
     // them make the same host pixels.
     let k = scale::points_per_pel(dp, window.pixel_density());

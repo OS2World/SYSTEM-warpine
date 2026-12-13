@@ -11310,6 +11310,12 @@ fn gui_the_shells_task_bar_lists_the_programs() {
     assert!(face.0 == face.1 && face.1 == face.2, "the bar's grey face across the top: {face:?}");
     let below = pel(w - 8, 60);
     assert_ne!(below, face, "the desktop below the bar");
+    // The Warpine button shows the logo picture (ADR-0192 addendum
+    // 2026-12-13): the seed's warm browns at its left, the wordmark's dark
+    // grey at its right, on the grey face.
+    let button = |x0: usize, x1: usize| (x0..x1).flat_map(|x| (4..24).map(move |y| (x, y))).map(|(x, y)| pel(x, y)).collect::<Vec<_>>();
+    assert!(button(14, 40).iter().filter(|p| u16::from(p.0) > u16::from(p.2) + 30).count() > 20, "the seed on the Warpine button");
+    assert!(button(40, 90).iter().filter(|p| p.0 < 0x70 && p.0 == p.1).count() > 40, "the wordmark on the Warpine button");
     assert!(h > 60);
     // The desktop's view is laid out below the bar: the rows just under
     // it are the desktop's colour, no icon reaching up into the strip.
@@ -11324,6 +11330,7 @@ fn gui_the_shells_task_bar_lists_the_programs() {
     // the bar's bottom edge; the shell's menu, not the program's).
     if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
         let _ = std::fs::copy(&list, Path::new(&keep).join("wps_taskbar_window_list.ppm"));
+        let _ = std::fs::copy(&dump, Path::new(&keep).join("wps_taskbar.ppm"));
     }
     let (lw, _, lrgb) = parse_ppm(&std::fs::read(&list).expect("the Window List's dump"));
     let lpel = |x: usize, y: usize| { let i = (y * lw + x) * 3; (lrgb[i], lrgb[i + 1], lrgb[i + 2]) };

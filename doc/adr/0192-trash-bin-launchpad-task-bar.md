@@ -77,3 +77,11 @@ The Task Bar's Warpine button draws its label in IBM Plex Serif Bold Italic, one
 - **Warpine's own (unverified):** the drawer's look and placement, its eight objects, the arrow strip, the record's layout.
 - **Tests:** `wps_object_test`'s LaunchPad group: a drawer's objects added, refused, removed, saved and read back, junk records; the arrow's click opening the drawer above the bar and Esc closing it; an object dropped on the arrow going into the drawer; a file dropped on a program's button starting it (460 checks, normal and checked, GCC and clang).
 
+
+## Addendum 2026-12-13: the logo on the Warpine button
+
+- **Decision** (the maintainer's): the Task Bar's Warpine button shows Warpine's logo (`doc/warpine_logo.png`, the maintainer's art, CC-BY-SA-4.0) as a picture instead of drawing its name in IBM Plex Serif Bold Italic, as WarpCenter's main button shows the "OS/2 Warp" wordmark ([os-museum.com's Warp 4 desktop](https://www.os-museum.com/os2warp4/o24desktop.gif), looked at for the look only).
+- **How:** `assets/src/brand.sh` (ImageMagick, reproducible) cuts the trimmed logo to the button's inner height, 20 pels (75 × 20), into a picture whose soft edges are blended onto the default face (`SYSCLR_BUTTONMIDDLE`, 0xCCCCCC) and black elsewhere, and a mask white where the face shows; both are 24-bit bitmaps bound into `WPSHELL.EXE` (`apps/wpshell/wpshell.rc`, ids 100 / 101). The bar loads them at its first paint (`GpiLoadBitmap`) and blits them centred on the raised face, the mask `ROP_SRCAND` and then the picture `ROP_SRCPAINT`, so another scheme's face colour shows around the logo (only the edges' blend assumes the default grey). The drawn text stays as the fallback.
+- **Elsewhere:** the same script cuts the mark (the seed alone) at 16–512 pels (`assets/brand/`), embedded at 32–128 for the host (`assets::set_window_icon` gives the desktop's and VIO windows their icon; the Workplace Shell's menu entry shows it), the README's wordmarks (one for light and dark themes alike: the logo's white outline keeps it readable on both), and the social preview.
+- **Left:** at display scale 2 the button's picture is its pels enlarged (a 2× copy would need the program to know the scale).
+- **Tests:** `gui_the_shells_task_bar_lists_the_programs` finds the seed's browns and the wordmark's dark grey on the button.
