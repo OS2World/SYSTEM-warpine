@@ -339,6 +339,8 @@ static const struct { const char *key; int yes_only; int cls; } package_keys[] =
     { "NOCOPY", 1, FOR_ANY }, { "NODRAG", 1, FOR_ANY }, { "NODROP", 1, FOR_ANY }, { "NOLINK", 1, FOR_ANY },
     { "NOSHADOW", 1, FOR_ANY }, { "NOPRINT", 1, FOR_ANY }, { "NORENAME", 1, FOR_ANY }, { "NOSETTINGS", 1, FOR_ANY },
     { "SHADOWID", 0, FOR_SHADOW },
+    /* An icon file of its own, by its path in the package (round five). */
+    { "ICONFILE", 0, FOR_ANY },
     /* A program object of the package's own program (ADR-0170 step 2):
      * never STARTUPDIR (its data folder, always), SET (its environment is
      * Warpine's) or PROGTYPE (from its program). */
@@ -370,10 +372,18 @@ static int package_file( const char *pkg, char *file, char *program )
     return( ok );
 }
 
-/* Whether `name` may name a program in a package from inside it: a
- * relative path (no drive, no leading or trailing separator, no . or ..
- * part, nothing a setup string separates on) to an .EXE. */
+/* Whether `name` may name a file of extension `ext` in a package from
+ * inside it: a relative path (no drive, no leading or trailing separator,
+ * no . or .. part, nothing a setup string separates on). */
+static int name_in_package( const char *name, const char *ext );
+
+/* ... a program: an .EXE. */
 static int program_name_in_package( const char *name )
+{
+    return( name_in_package( name, "EXE" ) );
+}
+
+static int name_in_package( const char *name, const char *ext )
 {
     const char *part = name, *dot;
     size_t      len = strlen( name );
@@ -385,7 +395,7 @@ static int program_name_in_package( const char *name )
         part = end ? end + 1 : NULL;
     }
     dot = strrchr( name, '.' );
-    return( dot && !strpbrk( dot, "\\/" ) && strlen( dot + 1 ) == 3 && same_text( dot + 1, "EXE", 3 ) );
+    return( dot && !strpbrk( dot, "\\/" ) && strlen( dot + 1 ) == 3 && same_text( dot + 1, ext, 3 ) );
 }
 
 /* The package's own ID for an object ID it gave (in `id`, of `cb`): the
@@ -493,6 +503,21 @@ static const char *package_setup( const char *pkg, const char *setup, int cls, i
                 n = snprintf( out + used, SETUP_MAX - used, "EXENAME=%s;", inner );
             }
             has_link = 1;
+        } else if( strcmp( package_keys[known].key, "ICONFILE" ) == 0 ) {
+            /* An icon file in the package, by its path there: written as
+             * its path through the .WAP, read through the package's file
+             * by whoever shows the object (ADR-0170 addendum 2026-12-13). */
+            char        file[CCHMAXPATH], program[CCHMAXPATH], inner[CCHMAXPATH], *c;
+            FILESTATUS3 st;
+            int         len;
+            if( !name_in_package( value, "ICO" ) ) return( "an icon file not the package's own" );
+            if( !package_file( pkg, file, program ) ) return( "the package is not installed in C:\\WARPINE\\APPS" );
+            len = snprintf( inner, sizeof( inner ), "%s\\%s", file, value );
+            if( len < 0 || len >= (int)sizeof( inner ) ) return( "the icon file's name is too long" );
+            for( c = inner + strlen( file ); *c; c++ ) if( *c == '/' ) *c = '\\';
+            if( DosQueryPathInfo( inner, FIL_STANDARD, &st, sizeof( st ) ) != NO_ERROR || ( st.attrFile & FILE_DIRECTORY ) )
+                return( "an icon file the package does not hold" );
+            n = snprintf( out + used, SETUP_MAX - used, "ICONFILE=%s;", inner );
         } else if( strcmp( package_keys[known].key, "HELPPANEL" ) == 0 ) {
             char *end;
             unsigned long panel = strtoul( value, &end, 10 );

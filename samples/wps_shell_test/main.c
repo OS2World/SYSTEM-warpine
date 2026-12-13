@@ -212,6 +212,14 @@ static void object_checks( HBUS bus )
            create( bus, "WPProgram", "EXENAME=BIN\\DATA.EXE", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
     check( "none of a path out of it", create( bus, "WPProgram", "EXENAME=BIN\\..\\TEST.EXE", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
     check( "that one destroyed", org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && ok );
+    /* Round five: an icon file of its own, by its path in the package,
+     * read by the Shell through the package's file; none from outside it. */
+    check( "a program object with an icon file of its own",
+           create( bus, "WPProgram", "EXENAME=test.exe;ICONFILE=ART\\APP.ICO;OBJECTID=<ICONED>", "<WP_TOOLS>", id ) == NO_ERROR
+           && org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && ok );
+    check( "none with an icon file out of it",
+           create( bus, "WPProgram", "EXENAME=test.exe;ICONFILE=..\\X.ICO", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE
+           && create( bus, "WPProgram", "EXENAME=test.exe;ICONFILE=ART\\NONE.ICO", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
 }
 
 /* ADR-0170 step 3: the package's own Win*Object calls, carried out by

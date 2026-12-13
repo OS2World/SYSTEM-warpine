@@ -68,6 +68,28 @@ use crate::gui::GUIMessage;
 // The RT_POINTER decoder lives in pointer_codec.rs (pure, fuzzed).
 pub use super::pointer_codec::decode_pointer_resource;
 
+/// The icon library's pictures `WinLoadFileIcon` gives a folder, a
+/// program and a data file without icons of their own (the Workplace
+/// classes' names, ADR-0164; Warpine's own choice, unverified).
+const FOLDER_ICON: &str = "folder";
+const PROGRAM_ICON: &str = "application-x-executable";
+const DATA_FILE_ICON: &str = "text-x-generic";
+
+/// `EAT_ICON` (`<bsedos.h>`): an extended attribute holding an icon file.
+pub const EAT_ICON: u32 = 0xFFF9;
+/// The largest `.ICO` file `WinLoadFileIcon` reads (Warpine's own bound).
+const MAX_FILE_ICON_BYTES: usize = 1 << 20;
+/// The largest program `WinLoadFileIcon` reads for its icon (Warpine's
+/// own bound).
+const MAX_PROGRAM_ICON_SOURCE: usize = 16 << 20;
+
+/// Whether file `name` is a program by its extension (`.EXE`, `.COM`,
+/// `.CMD`, `.BAT`).
+fn is_program_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    [".EXE", ".COM", ".CMD", ".BAT"].iter().any(|e| upper.ends_with(e))
+}
+
 /// An RT_POINTER resource as the picture to show, carrying its bitmap
 /// array's larger entry for the session's scale (`hi`, HiDPI step 5), and
 /// the array's mini entry; `None` when it is no pointer.
@@ -404,6 +426,86 @@ impl super::Loader {
         }
     }
 
+    /// `WinLoadFileIcon(PSZ pszFileName, BOOL fPrivate)` (PMWP.209) -> HPOINTER:
+    /// the icon of file `psz`, looked for in the PM Reference's order as far
+    /// as Warpine has them: its `.ICON` extended attribute, the `.ICO` file
+    /// of the same name in its folder (an `.ICO` file's own), a program's
+    /// own icon (its first `RT_POINTER` resource), then the system's folder,
+    /// program or data file icon. A file inside a `.WAP` is read through
+    /// the package's file (ADR-0170 addendum 2026-12-13). A new pointer
+    /// either way (`fPrivate` asks for a private copy; Warpine's are all
+    /// private, unverified), freed by `WinFreeFileIcon`. NULLHANDLE with
+    /// `PMERR_RESOURCE_NOT_FOUND` for a file that is not there.
+    pub(super) fn win_load_file_icon(&self, tid: u32, psz: u32, _private: u32) -> ApiResult {
+        let name = self.read_guest_string(psz);
+        let status = self.shared.drive_mgr.lock_or_recover().query_path_info(&name, 1);
+        let Ok(status) = status else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
+        let image = self.file_icon_ea(&name)
+            .or_else(|| self.same_name_ico(&name))
+            .or_else(|| self.program_icon(&name));
+        // Else the system's icon of its kind: the icon library's picture
+        // (as the Workplace classes show them, ADR-0164), else the pointer.
+        let (library, sptr) = if status.attributes.contains(super::vfs::FileAttribute::DIRECTORY) {
+            (FOLDER_ICON, SPTR_FOLDER)
+        } else if is_program_name(&name) {
+            (PROGRAM_ICON, SPTR_PROGRAM)
+        } else {
+            (DATA_FILE_ICON, SPTR_FILE)
+        };
+        let shape = match image {
+            Some((image, mini)) => {
+                let h = self.shared.pointers.lock_or_recover().create_with_mini(PointerShape::Image(Arc::new(image)), mini, tid);
+                return match h { Some(h) => ApiResult::Normal(h), None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY) };
+            }
+            None => crate::gui::icon_library::icon(library, POINTER_SIZE)
+                .map(|i| PointerShape::Image(Arc::new(crate::gui::icon_library::pointer_image(library, i))))
+                .unwrap_or_else(|| system_shape(sptr)),
+        };
+        match self.shared.pointers.lock_or_recover().create(shape, tid) {
+            Some(h) => ApiResult::Normal(h),
+            None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
+        }
+    }
+
+    /// `WinFreeFileIcon(HPOINTER hptr)` (PMWP.216) -> BOOL: a pointer
+    /// `WinLoadFileIcon` gave, freed as `WinDestroyPointer` frees it.
+    pub(super) fn win_free_file_icon(&self, tid: u32, hptr: u32) -> ApiResult {
+        self.win_destroy_pointer(tid, hptr)
+    }
+
+    /// File `name`'s `.ICON` extended attribute (`EAT_ICON`, its length,
+    /// an icon file's bytes) as a picture.
+    fn file_icon_ea(&self, name: &str) -> Option<(PointerImage, Option<PointerImage>)> {
+        let ea = {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            let (drive, rel) = dm.resolve_path(name).ok()?;
+            dm.backend(drive).ok()?.get_ea(&rel, ".ICON").ok()?
+        };
+        let v = &ea.value;
+        let kind = u16::from_le_bytes([*v.first()?, *v.get(1)?]);
+        let len = u16::from_le_bytes([*v.get(2)?, *v.get(3)?]) as usize;
+        if u32::from(kind) != EAT_ICON { return None; }
+        pointer_from_resource(v.get(4..4usize.checked_add(len)?)?)
+    }
+
+    /// The `.ICO` file of the same name as `name` in its folder (`name`
+    /// itself for an `.ICO` file) as a picture.
+    fn same_name_ico(&self, name: &str) -> Option<(PointerImage, Option<PointerImage>)> {
+        let stem_end = name.rfind('.').filter(|&d| !name[d..].contains(['\\', '/'])).unwrap_or(name.len());
+        let ico = format!("{}.ICO", &name[..stem_end]);
+        let bytes = super::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, &ico, MAX_FILE_ICON_BYTES).ok()?;
+        pointer_from_resource(&bytes)
+    }
+
+    /// A program's own icon: its first `RT_POINTER` resource.
+    fn program_icon(&self, name: &str) -> Option<(PointerImage, Option<PointerImage>)> {
+        if !is_program_name(name) { return None; }
+        let bytes = super::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, name, MAX_PROGRAM_ICON_SOURCE).ok()?;
+        let lx = crate::lx::LxFile::parse(std::io::Cursor::new(&bytes)).ok()?;
+        let res = lx.first_resource(crate::lx::header::RT_POINTER)?;
+        pointer_from_resource(&lx.resource_bytes(&bytes, res)?)
+    }
+
     /// WinDestroyPointer(hptr).
     pub(super) fn win_destroy_pointer(&self, tid: u32, hptr: u32) -> ApiResult {
         let mut mgr = self.shared.pointers.lock_or_recover();
@@ -711,6 +813,46 @@ pub(crate) mod tests {
         };
         let img = decode_pointer_resource(&array(&[color_pointer(), big])).unwrap();
         assert_eq!((img.width, img.height), (32, 32));
+    }
+
+    /// WinLoadFileIcon (PMWP.209, round five): an .ICO file's own icon, one
+    /// inside a .WAP of the drive read through the package (ADR-0170
+    /// addendum 2026-12-13), the system's icons for a program without its
+    /// own, a folder and a data file; NULLHANDLE for a file not there;
+    /// WinFreeFileIcon frees what it gave.
+    #[test]
+    fn file_icons_come_from_icon_files_inside_packages_too() {
+        use super::super::constants::DYNAMIC_ALLOC_BASE as AT;
+        let dir = tempfile::tempdir().unwrap();
+        let icon = mono_rect(32, 32);
+        std::fs::write(dir.path().join("PIC.ICO"), &icon).unwrap();
+        std::fs::write(dir.path().join("TOOL.EXE"), b"MZ no icon").unwrap();
+        std::fs::write(dir.path().join("NOTE.TXT"), b"note").unwrap();
+        std::fs::create_dir(dir.path().join("SUB")).unwrap();
+        let files: Vec<(String, Vec<u8>)> = vec![("WAP.TOML".into(), b"[package]\n".to_vec()), ("ART/APP.ICO".into(), icon.clone())];
+        std::fs::write(dir.path().join("X.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
+        let l = Loader::new_mock();
+        l.shared.drive_mgr.lock_or_recover()
+            .mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let load = |name: &str| -> u32 {
+            l.guest_write_bytes(AT, format!("{name}\0").as_bytes()).unwrap();
+            match l.win_load_file_icon(0, AT, 0) { ApiResult::Normal(h) => h, other => panic!("{other:?}") }
+        };
+        let shape = |h: u32| l.shared.pointers.lock_or_recover().shape(h);
+        for name in ["C:\\PIC.ICO", "C:\\X.WAP\\ART\\APP.ICO"] {
+            let h = load(name);
+            assert!(matches!(shape(h), Some(PointerShape::Image(ref i)) if i.width == 32), "{name}: its own icon");
+            assert!(matches!(l.win_free_file_icon(0, h), ApiResult::Normal(1)), "{name}: freed");
+        }
+        // The library's pictures of a program, a folder and a data file,
+        // each its own.
+        let kinds: Vec<Vec<u8>> = ["C:\\TOOL.EXE", "C:\\SUB", "C:\\NOTE.TXT"].iter().map(|n| match shape(load(n)) {
+            Some(PointerShape::Image(i)) => i.rgba.clone(),
+            other => panic!("{n}: {other:?}"),
+        }).collect();
+        assert!(kinds[0] != kinds[1] && kinds[1] != kinds[2] && kinds[0] != kinds[2], "three different pictures");
+        assert_eq!(load("C:\\NONE.TXT"), 0, "not there");
+        assert_eq!(load("C:\\X.WAP\\ART\\NONE.ICO"), 0, "not in the package");
     }
 
     /// A black-and-white n × m pointer, all black (`m` its height).

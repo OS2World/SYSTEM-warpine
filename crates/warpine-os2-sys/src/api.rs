@@ -9320,6 +9320,14 @@ unsafe extern "C" {
     pub fn WinRestoreWindowPos(pszAppName: PCSZ, pszKeyName: PCSZ, hwnd: HWND) -> BOOL;
 }
 
+unsafe extern "C" {
+    pub fn WinLoadFileIcon(pszFileName: PCSZ, fPrivate: BOOL) -> HPOINTER;
+}
+
+unsafe extern "C" {
+    pub fn WinFreeFileIcon(hptr: HPOINTER) -> BOOL;
+}
+
 pub type HOBJECT = LHANDLE;
 
 unsafe extern "C" {
@@ -10987,6 +10995,7 @@ pub const FIL_QUERYEASIZE: ULONG = 2;
 pub const FIL_QUERYEASFROMLIST: ULONG = 3;
 pub const FIL_QUERYFULLNAME: ULONG = 5;
 pub const EAT_BINARY: ULONG = 0xfffe;
+pub const EAT_ICON: ULONG = 0xfff9;
 pub const EAT_ASCII: ULONG = 0xfffd;
 pub const EAT_MVMT: ULONG = 0xffdf;
 pub const EAT_MVST: ULONG = 0xffde;

@@ -6043,6 +6043,16 @@ fn workplace_shell_process_carries_out_object_calls() {
     std::fs::create_dir(pkg.join("BIN")).unwrap();
     std::fs::copy(dir.path().join("wps_shell_test.exe"), pkg.join("BIN/TOOL.EXE")).unwrap();
     std::fs::write(pkg.join("BIN/DATA.EXE"), "not a program").unwrap();
+    // An icon file of its own (round five: ICONFILE read through the
+    // package's file): a black 32 x 32 icon, one bit a pel.
+    std::fs::create_dir(pkg.join("ART")).unwrap();
+    let mut icon = Vec::new();
+    for v in [0x4349u16.to_le_bytes().to_vec(), 26u32.to_le_bytes().to_vec(), vec![0; 4], 32u32.to_le_bytes().to_vec(),
+              12u32.to_le_bytes().to_vec(), 32u16.to_le_bytes().to_vec(), 64u16.to_le_bytes().to_vec(),
+              1u16.to_le_bytes().to_vec(), 1u16.to_le_bytes().to_vec(), vec![0, 0, 0, 0xFF, 0xFF, 0xFF], vec![0; 4 * 64]] {
+        icon.extend(v);
+    }
+    std::fs::write(pkg.join("ART/APP.ICO"), icon).unwrap();
     std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.shell\"\nname = \"Shell Test\"\nversion = \"1\"\nprogram = \"TEST.EXE\"\nicon = \"utilities-terminal\"\n\
                                     [permissions]\nread = [\"C:\\\\DOCS\"]\n\
                                     [file-types]\nextensions = [\"SHTEST\"]\ntypes = [\"Shell Test Data\"]\n").unwrap();
@@ -6117,7 +6127,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 6/6"), "bus:\n{text}");
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 56/56"), "buspkg:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 58/58"), "buspkg:\n{text}");
     // Its program, started by the Shell with each file it opened, noted
     // them in its data folder.
     // OpenFile takes the first program that opens the type, either

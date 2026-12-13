@@ -508,6 +508,45 @@ fn make_folders(backend: &dyn VfsBackend, path: &str) -> VfsResult<()> {
     Ok(())
 }
 
+// ── Package views (ADR-0170 addendum 2026-12-13) ──
+
+/// The first package view's index among the drives: a view's files are
+/// opened as if on drive `PACKAGE_VIEW_BASE + i` (past A–Z, never named
+/// by a path, only by an open handle).
+const PACKAGE_VIEW_BASE: u8 = 26;
+/// Most package views kept (Warpine's own bound, unverified).
+pub const MAX_PACKAGE_VIEWS: usize = 4;
+/// The largest `.WAP` read for a view (Warpine's own bound, unverified).
+pub const MAX_PACKAGE_VIEW_BYTES: u64 = 256 << 20;
+
+/// What tells a `.WAP` file from one put at its path since: device,
+/// inode, size and modification time.
+type FileIdentity = (u64, u64, u64, i64, i64);
+
+/// A `.WAP` file of a drive, read whole into a package's read-only backend.
+struct PackageView {
+    drive: u8,
+    /// The `.WAP`'s path on the drive, folded (`/` between parts).
+    wap: String,
+    identity: FileIdentity,
+    backend: std::sync::Arc<dyn VfsBackend>,
+}
+
+fn identity_of(meta: &std::fs::Metadata) -> FileIdentity {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())
+}
+
+/// `rel` split at its first part (not its last) that ends in `.WAP`:
+/// the `.WAP`'s path and the path inside it.
+fn split_at_package(rel: &str) -> Option<(String, String)> {
+    let normal = normalize_rel_path(rel)?;
+    let parts: Vec<&str> = normal.split('/').filter(|p| !p.is_empty()).collect();
+    let at = parts.iter().take(parts.len().saturating_sub(1))
+        .position(|p| p.to_ascii_uppercase().ends_with(".WAP"))?;
+    Some((parts[..=at].join("/"), parts[at + 1..].join("/")))
+}
+
 // ── DriveManager ──
 
 /// Standard handles 0 (input), 1 (output) and 2 (error output).
@@ -732,6 +771,11 @@ const LABEL_REFUSED: &str = "*?/\\|.,;:+=[]<>\"";
 pub struct DriveManager {
     /// Each drive's backend, shared with the I/O in flight on it (ADR-0168).
     drives: [Option<std::sync::Arc<dyn VfsBackend>>; 26],
+    /// Read-only views of `.WAP` files on the drives, so their files are
+    /// read by an OS/2 path through the package's file (ADR-0170 addendum
+    /// 2026-12-13): slot `i` is opened on as drive `PACKAGE_VIEW_BASE + i`,
+    /// which no path names.
+    views: [Option<PackageView>; MAX_PACKAGE_VIEWS],
     /// Drive configurations (host path mappings). Stored separately from
     /// backends so configuration can be set before backends are created.
     drive_configs: [Option<DriveConfig>; 26],
@@ -820,6 +864,7 @@ impl DriveManager {
         const EMPTY_STRING: String = String::new();
         DriveManager {
             drives: std::array::from_fn(|_| None),
+            views: std::array::from_fn(|_| None),
             drive_configs: std::array::from_fn(|_| None),
             file_handles: HashMap::new(),
             file_refs: HashMap::new(),
@@ -1097,9 +1142,79 @@ impl DriveManager {
     }
 
     /// Get the backend for a drive, or INVALID_DRIVE if not mounted.
+    /// The backend of drive or package view `drive` (an open handle's).
+    fn slot(&self, drive: u8) -> Option<&std::sync::Arc<dyn VfsBackend>> {
+        match drive.checked_sub(PACKAGE_VIEW_BASE) {
+            None => self.drives.get(drive as usize)?.as_ref(),
+            Some(i) => self.views.get(i as usize)?.as_ref().map(|v| &v.backend),
+        }
+    }
+
+    /// The `.WAP` file `rel` of `drive` lies in, and the path inside it,
+    /// when a part of `rel` before its last is a `.WAP` file (not a
+    /// folder) of the drive.
+    fn package_part(&self, drive: u8, rel: &str) -> Option<(String, String)> {
+        let (wap, inner) = split_at_package(rel)?;
+        let st = self.backend(drive).ok()?.query_path_info(&wap, 1).ok()?;
+        (!st.attributes.contains(FileAttribute::DIRECTORY)).then_some((wap, inner))
+    }
+
+    /// `.WAP` `wap` of `drive`, opened beneath the drive's root (a link
+    /// swapped in leads nowhere outside it), and its identity.
+    fn open_package(&self, drive: u8, wap: &str) -> VfsResult<(std::fs::File, FileIdentity)> {
+        let file = self.backend(drive)?.open_host_file(wap, HostOpen::Read)?;
+        let meta = file.metadata().map_err(|_| Os2Error::PATH_NOT_FOUND)?;
+        if meta.len() > MAX_PACKAGE_VIEW_BYTES { return Err(Os2Error::NOT_ENOUGH_MEMORY); }
+        Ok((file, identity_of(&meta)))
+    }
+
+    /// A package's read-only backend from the `.WAP` file `file` opened
+    /// (the bytes read from that descriptor, so what was checked is read);
+    /// one that is no package is no folder (`PATH_NOT_FOUND`).
+    fn package_backend(file: std::fs::File) -> VfsResult<std::sync::Arc<dyn VfsBackend>> {
+        use std::io::Read;
+        let mut data = Vec::new();
+        file.take(MAX_PACKAGE_VIEW_BYTES + 1).read_to_end(&mut data).map_err(|_| Os2Error::PATH_NOT_FOUND)?;
+        if data.len() as u64 > MAX_PACKAGE_VIEW_BYTES { return Err(Os2Error::NOT_ENOUGH_MEMORY); }
+        let backend = super::vfs_package::PackageBackend::new(data).map_err(|_| Os2Error::PATH_NOT_FOUND)?;
+        Ok(std::sync::Arc::new(backend))
+    }
+
+    /// The view of `.WAP` `wap` of `drive` as a drive number for handles:
+    /// a kept one while the file is the same, else made, in a free slot or
+    /// one no handle uses; `TOO_MANY_OPEN_FILES` when every slot is in use.
+    fn package_view(&mut self, drive: u8, wap: &str) -> VfsResult<u8> {
+        let (file, identity) = self.open_package(drive, wap)?;
+        let key = wap.to_ascii_uppercase();
+        let same = |v: &PackageView| v.drive == drive && v.wap == key && v.identity == identity;
+        if let Some(i) = self.views.iter().position(|v| v.as_ref().is_some_and(same)) {
+            return Ok(PACKAGE_VIEW_BASE + i as u8);
+        }
+        let in_use = |i: usize| self.file_refs.keys().any(|&(d, _)| d == PACKAGE_VIEW_BASE + i as u8);
+        let slot = (0..MAX_PACKAGE_VIEWS).find(|&i| self.views[i].is_none())
+            .or_else(|| (0..MAX_PACKAGE_VIEWS).find(|&i| !in_use(i)))
+            .ok_or(Os2Error::TOO_MANY_OPEN_FILES)?;
+        let backend = Self::package_backend(file)?;
+        self.views[slot] = Some(PackageView { drive, wap: key, identity, backend });
+        Ok(PACKAGE_VIEW_BASE + slot as u8)
+    }
+
+    /// The backend of `.WAP` `wap` of `drive` for one look: its kept view
+    /// while the file is the same, else read for this look only.
+    fn package_look(&self, drive: u8, wap: &str) -> VfsResult<std::sync::Arc<dyn VfsBackend>> {
+        let (file, identity) = self.open_package(drive, wap)?;
+        let key = wap.to_ascii_uppercase();
+        let kept = self.views.iter().flatten()
+            .find(|v| v.drive == drive && v.wap == key && v.identity == identity);
+        match kept {
+            Some(v) => Ok(v.backend.clone()),
+            None => Self::package_backend(file),
+        }
+    }
+
     pub fn backend(&self, drive: u8) -> VfsResult<&dyn VfsBackend> {
         if drive >= 26 {
-            return Err(Os2Error::INVALID_DRIVE);
+            return self.slot(drive).map(|b| b.as_ref()).ok_or(Os2Error::INVALID_DRIVE);
         }
         self.drives[drive as usize]
             .as_deref()
@@ -1249,7 +1364,14 @@ impl DriveManager {
         if self.open_handle_count() >= self.max_file_handles {
             return Err(Os2Error::TOO_MANY_OPEN_FILES);
         }
-        let backend = self.drives[drive as usize].as_ref().ok_or(Os2Error::INVALID_DRIVE)?;
+        // A file inside a `.WAP` of the drive, read through the package's
+        // file (ADR-0170 addendum 2026-12-13); nothing in it changes.
+        let (drive, rel_path) = match self.package_part(drive, &rel_path) {
+            Some(_) if changes => return Err(Os2Error::WRITE_PROTECT),
+            Some((wap, inner)) => (self.package_view(drive, &wap)?, inner),
+            None => (drive, rel_path),
+        };
+        let backend = self.slot(drive).ok_or(Os2Error::INVALID_DRIVE)?;
         let (vfs_handle, action) = backend.open(&rel_path, mode, sharing, flags, attributes)?;
         let os2_handle = self.alloc_handle();
         self.file_handles.insert(os2_handle, FileEntry { drive, vfs_handle, rel_path: rel_path.into(), busy: std::sync::Arc::default() });
@@ -1340,7 +1462,7 @@ impl DriveManager {
             return Ok(());
         }
         self.file_refs.remove(&key);
-        let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
         backend.close(entry.vfs_handle)
     }
 
@@ -1348,7 +1470,7 @@ impl DriveManager {
     /// `VfsBackend::clone_host_file`).
     pub fn clone_host_file(&self, handle: u32) -> Option<std::fs::File> {
         let entry = self.file_handles.get(&handle)?;
-        self.drives[entry.drive as usize].as_ref()?.clone_host_file(entry.vfs_handle)
+        self.slot(entry.drive)?.clone_host_file(entry.vfs_handle)
     }
 
     /// Whether `handle` is an open file (also a standard handle redirected
@@ -1423,56 +1545,56 @@ impl DriveManager {
     /// (ADR-0168).
     pub fn io_target(&self, handle: u32) -> VfsResult<IoTarget> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
-        let backend = self.drives[entry.drive as usize].clone().ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.slot(entry.drive).cloned().ok_or(Os2Error::INVALID_HANDLE)?;
         Ok(IoTarget { backend, handle: entry.vfs_handle, _busy: entry.busy.clone() })
     }
 
     /// Read from an open file.
     pub fn read_file(&self, handle: u32, buf: &mut [u8]) -> VfsResult<usize> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
-        let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
         backend.read(entry.vfs_handle, buf)
     }
 
     /// Write to an open file.
     pub fn write_file(&self, handle: u32, buf: &[u8]) -> VfsResult<usize> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
-        let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
         backend.write(entry.vfs_handle, buf)
     }
 
     /// Seek within an open file.
     pub fn seek_file(&self, handle: u32, offset: i64, mode: SeekMode) -> VfsResult<u64> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
-        let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
         backend.seek(entry.vfs_handle, offset, mode)
     }
 
     /// Flush buffered writes for a file handle.
     pub fn flush_file(&self, handle: u32) -> VfsResult<()> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
-        let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
         backend.flush(entry.vfs_handle)
     }
 
     /// Set the size of an open file (truncate or extend).
     pub fn set_file_size(&self, handle: u32, size: u64) -> VfsResult<()> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
-        let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
         backend.set_file_size(entry.vfs_handle, size)
     }
 
     /// Apply byte-range locks and unlocks on an open file handle.
     pub fn set_file_locks(&self, handle: u32, unlock: &[FileLockRange], lock: &[FileLockRange], shared: bool) -> VfsResult<()> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
-        let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
         backend.set_file_locks(entry.vfs_handle, unlock, lock, shared)
     }
 
     /// Flush all open file handles.
     pub fn flush_all(&self) {
         for entry in self.file_handles.values() {
-            if let Some(backend) = self.drives[entry.drive as usize].as_ref() {
+            if let Some(backend) = self.slot(entry.drive) {
                 let _ = backend.flush(entry.vfs_handle);
             }
         }
@@ -1541,7 +1663,7 @@ impl DriveManager {
     /// Get the next matching entry from a directory search.
     pub fn find_next(&self, handle: u32) -> VfsResult<DirEntry> {
         let entry = self.find_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
-        let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
         backend.find_next(entry.vfs_handle)
     }
 
@@ -1550,14 +1672,14 @@ impl DriveManager {
     pub fn find_unread(&self, handle: u32, count: usize) -> VfsResult<()> {
         if count == 0 { return Ok(()); }
         let entry = self.find_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
-        let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
         backend.find_unread(entry.vfs_handle, count)
     }
 
     /// Close a directory search handle.
     pub fn find_close(&mut self, handle: u32) -> VfsResult<()> {
         let entry = self.find_handles.remove(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
-        let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
         backend.find_close(entry.vfs_handle)
     }
 
@@ -1664,6 +1786,10 @@ impl DriveManager {
     /// Query file/directory status by path.
     pub fn query_path_info(&self, os2_path: &str, level: u32) -> VfsResult<FileStatus> {
         let (drive, rel_path) = self.resolve_path(os2_path)?;
+        // Inside a `.WAP` of the drive (ADR-0170 addendum 2026-12-13).
+        if let Some((wap, inner)) = self.package_part(drive, &rel_path) {
+            return self.package_look(drive, &wap)?.query_path_info(&inner, level);
+        }
         self.backend(drive)?.query_path_info(&rel_path, level)
     }
 
@@ -1684,6 +1810,10 @@ impl DriveManager {
     /// is [`ReadPlan::run`], made after it (ADR-0168, step 2).
     pub fn read_plan(&self, os2_path: &str, max: usize) -> VfsResult<ReadPlan> {
         let (drive, rel) = self.resolve_path(os2_path)?;
+        // Inside a `.WAP` of the drive (ADR-0170 addendum 2026-12-13).
+        if let Some((wap, inner)) = self.package_part(drive, &rel) {
+            return Ok(ReadPlan { backend: self.package_look(drive, &wap)?, rel: inner, max });
+        }
         let backend = self.drives[drive as usize].clone().ok_or(Os2Error::INVALID_DRIVE)?;
         Ok(ReadPlan { backend, rel, max })
     }

@@ -101,6 +101,7 @@ typedef struct _DATETIME {
 /* Extended attribute value types: a value starts with its type word, then
  * (for these) a length word and the data. */
 #define EAT_BINARY    0xFFFE
+#define EAT_ICON      0xFFF9
 #define EAT_ASCII     0xFFFD
 #define EAT_MVMT      0xFFDF
 #define EAT_MVST      0xFFDE

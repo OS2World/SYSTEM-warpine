@@ -407,6 +407,8 @@ interface WPObject : SOMObject
         PVOID memory;
         PUSEITEM useList;
         HPOINTER icon;
+        /* The icon file ICONFILE named, kept with the state (round five). */
+        PSZ iconFile;
         ULONG concurrentView;
         LONG iconPosX;
         LONG iconPosY;

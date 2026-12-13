@@ -49,7 +49,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `WPProgram`'s Session and Association pages; the Associations menu page (`*pulHowMatched` 0; the Open as submenu lists matches by type and filter only); `WPProgramFile` associations, its DOS / WIN-OS/2 types.
   - [ ] The other settings pages (Menu, Include, Background, View; the File pages' key phrases and history, `.KEYPHRASES` / `.HISTORY`), the General page's icon editing, page numbers ("Page 1 of 3").
 - [ ] **The system message bus's follow-ups** (ADR-0166 and its follow-ups ADR-0167, 0170 and 0171: the steps done are in their addenda)
-  - [ ] A package's own `ICONFILE` / `ICONRESOURCE` (ADR-0170 step 2): the Workplace classes read icons through the drives (`WinLoadFileIcon`, `DosOpen`), so the drives must read a file inside a `.WAP`; today only the program-starting calls do (ADR-0170 addendum).
+  - [ ] A package's own `ICONRESOURCE` (ADR-0170 addendum 2026-12-13: `ICONFILE` is read through the `.WAP`): a module's resource, the module inside the package; and folder listings inside a `.WAP` (`DosFindFirst`).
   - [ ] `org.warpine.Settings` signals only colour changes: country and fonts do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.
   - [ ] The user's own choice, in a dialog as "Open as" offers it, of the program that opens a package's file (the package can choose with `QueryOpeners` / `OpenFileWith`, ADR-0167 addendum).
   - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.

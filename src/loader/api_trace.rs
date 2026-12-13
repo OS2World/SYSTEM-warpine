@@ -857,6 +857,8 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             205 => "WinEnumObjectClasses",
             207 => "WinStoreWindowPos",
             208 => "WinRestoreWindowPos",
+            209 => "WinLoadFileIcon",
+            216 => "WinFreeFileIcon",
             219 => "WinReplaceObjectClass",
             250 => "WinSetObjectData",
             251 => "WinDestroyObject",

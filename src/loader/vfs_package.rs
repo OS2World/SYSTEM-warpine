@@ -982,6 +982,65 @@ mod tests {
         assert_eq!(dm.mount_folder(7, "X", Box::new(PackageBackend::new(package()).unwrap())).unwrap_err(), Os2Error::INVALID_DRIVE);
     }
 
+    /// ADR-0170 addendum 2026-12-13: a file inside a `.WAP` of a drive is
+    /// read by its OS/2 path through the package's file (DosOpen read-only,
+    /// DosQueryPathInfo, whole-file reads); every change refused; a missing
+    /// entry, a junk `.WAP` and a folder named `.WAP` are no package; a
+    /// `.WAP` replaced since is read again; a view no handle uses is given
+    /// to another package once all are kept.
+    #[test]
+    fn files_inside_a_wap_of_a_drive_are_read_through_it() {
+        use crate::loader::vfs::{DriveManager, NewAction, SharingMode, MAX_PACKAGE_VIEWS};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("APPS/FOLDER.WAP")).unwrap();
+        std::fs::write(dir.path().join("APPS/FOLDER.WAP/IN.TXT"), b"plain").unwrap();
+        std::fs::write(dir.path().join("APPS/X.WAP"), package()).unwrap();
+        std::fs::write(dir.path().join("APPS/JUNK.WAP"), b"not a package").unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let (m, s, f, a) = read_only();
+        let read = |dm: &mut DriveManager, path: &str| -> VfsResult<Vec<u8>> {
+            let (h, _) = dm.open_file(path, m, s, f, a)?;
+            let mut buf = vec![0u8; 400];
+            let n = dm.read_file(h, &mut buf)?;
+            dm.close_file(h)?;
+            buf.truncate(n);
+            Ok(buf)
+        };
+        assert_eq!(read(&mut dm, "C:\\APPS\\X.WAP\\Docs\\Read Me.txt").unwrap(), b"read me");
+        assert_eq!(read(&mut dm, "c:\\apps\\x.wap\\lib\\greet.dll").unwrap().len(), 300, "case does not matter");
+        assert_eq!(dm.query_path_info("C:\\APPS\\X.WAP\\LIB\\GREET.DLL", 1).unwrap().file_size, 300);
+        assert_eq!(dm.read_whole_file("C:\\APPS\\X.WAP\\BIN\\Hello.EXE", 100).unwrap(), b"MZ hello");
+        assert!(dm.query_path_info("C:\\APPS\\X.WAP\\BIN\\NONE.EXE", 1).is_err(), "a missing entry");
+        assert!(read(&mut dm, "C:\\APPS\\X.WAP\\NONE.TXT").is_err());
+        assert!(read(&mut dm, "C:\\APPS\\JUNK.WAP\\IN.TXT").is_err(), "a junk .WAP is no package");
+        assert_eq!(read(&mut dm, "C:\\APPS\\FOLDER.WAP\\IN.TXT").unwrap(), b"plain", "a folder named .WAP is a folder");
+        // Nothing inside changes.
+        let write = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Create };
+        assert_eq!(dm.open_file("C:\\APPS\\X.WAP\\NEW.TXT", OpenMode::ReadWrite, SharingMode::DenyNone, write, a).unwrap_err(),
+                   Os2Error::WRITE_PROTECT);
+        assert_eq!(dm.open_file("C:\\APPS\\X.WAP\\Docs\\Read Me.txt", OpenMode::WriteOnly, s, f, a).unwrap_err(),
+                   Os2Error::WRITE_PROTECT);
+        // Replaced since: the new one is read.
+        let files: Vec<(String, Vec<u8>)> = vec![("WAP.TOML".into(), b"[package]\n".to_vec()), ("NEW.TXT".into(), b"new".to_vec())];
+        std::fs::write(dir.path().join("APPS/X.WAP"), zip::write(&files).unwrap()).unwrap();
+        assert_eq!(read(&mut dm, "C:\\APPS\\X.WAP\\NEW.TXT").unwrap(), b"new");
+        // More packages than views: those no handle uses are given again;
+        // with a handle open on each, one more is refused.
+        let mut open = Vec::new();
+        for k in 0..MAX_PACKAGE_VIEWS {
+            std::fs::write(dir.path().join(format!("APPS/P{k}.WAP")), package()).unwrap();
+            open.push(dm.open_file(&format!("C:\\APPS\\P{k}.WAP\\Docs\\Read Me.txt"), m, s, f, a).unwrap().0);
+        }
+        std::fs::write(dir.path().join("APPS/ONE_MORE.WAP"), package()).unwrap();
+        assert_eq!(dm.open_file("C:\\APPS\\ONE_MORE.WAP\\Docs\\Read Me.txt", m, s, f, a).unwrap_err(),
+                   Os2Error::TOO_MANY_OPEN_FILES);
+        let mut buf = [0u8; 7];
+        assert_eq!(dm.read_file(open[1], &mut buf).unwrap(), 7, "the views kept serve their handles");
+        dm.close_file(open[0]).unwrap();
+        assert_eq!(read(&mut dm, "C:\\APPS\\ONE_MORE.WAP\\Docs\\Read Me.txt").unwrap(), b"read me", "a slot freed");
+    }
+
     /// `warpine NAME.WAP`'s mount (ADR-0165, step 2b): the manifest read,
     /// the program's OS/2 path, the DLLs found anywhere in the package;
     /// files read whole through the drive, host or package, within a

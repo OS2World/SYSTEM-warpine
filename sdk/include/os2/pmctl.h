@@ -1506,6 +1506,11 @@ BOOL    APIENTRY WinSetSysColors(HWND hwndDesktop, ULONG flOptions, ULONG flForm
 ULONG   APIENTRY WinCpTranslateChar(HAB hab, ULONG cpSrc, UCHAR chSrc, ULONG cpDst);
 BOOL    APIENTRY WinStoreWindowPos(PCSZ pszAppName, PCSZ pszKeyName, HWND hwnd);
 BOOL    APIENTRY WinRestoreWindowPos(PCSZ pszAppName, PCSZ pszKeyName, HWND hwnd);
+/* The icon of a file: its .ICON EA, the .ICO of its name, a program's own
+ * icon, else the system's folder, program or file icon; freed with
+ * WinFreeFileIcon (a file inside a .WAP is read through the package). */
+HPOINTER APIENTRY WinLoadFileIcon(PCSZ pszFileName, BOOL fPrivate);
+BOOL    APIENTRY WinFreeFileIcon(HPOINTER hptr);
 
 /* Workplace Shell objects (PMWP; ADR-0129, ADR-0130): a handle names a
  * stored object; WinQueryObject finds the one an object ID ("<NAME>")

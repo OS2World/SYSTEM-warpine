@@ -1198,6 +1198,8 @@ PMWP.201    WinDeregisterObjectClass
 PMWP.205    WinEnumObjectClasses
 PMWP.207    WinStoreWindowPos
 PMWP.208    WinRestoreWindowPos
+PMWP.209    WinLoadFileIcon
+PMWP.216    WinFreeFileIcon
 PMWP.219    WinReplaceObjectClass
 PMWP.250    WinSetObjectData
 PMWP.251    WinDestroyObject
