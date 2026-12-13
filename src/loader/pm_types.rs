@@ -1036,6 +1036,12 @@ pub struct TextCaret {
     pub line: (i32, i32, i32, i32),
     /// The caret's offset from the left of `line`.
     pub cursor: i32,
+    /// The face and colours the control draws its text in (its
+    /// `PP_FONTNAMESIZE`, `PP_FOREGROUNDCOLOR` and field colour): an input
+    /// method's composition is drawn in them (ADR-0197 addendum, round six).
+    pub face: crate::gui::font::FontSpec,
+    pub fg: u32,
+    pub bg: u32,
 }
 
 impl Default for WindowManager {
@@ -2141,6 +2147,13 @@ impl WindowManager {
     /// height), caret offset from left)` in screen coordinates (origin
     /// top-left), or `None` when no text control with a painted caret has
     /// the focus.
+    /// The face and colours of the focused text control's text, for the
+    /// composition drawn at its caret (`None` without a caret).
+    pub fn text_input_style(&self) -> Option<(crate::gui::font::FontSpec, u32, u32)> {
+        let caret = self.text_caret?;
+        (caret.hwnd == self.focus_hwnd).then_some((caret.face, caret.fg, caret.bg))
+    }
+
     pub fn text_input_area(&self, desktop_h: i32) -> Option<((i32, i32, i32, i32), i32)> {
         let caret = self.text_caret?;
         if caret.hwnd != self.focus_hwnd || !self.windows.contains_key(&caret.hwnd) {

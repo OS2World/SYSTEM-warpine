@@ -410,6 +410,25 @@ impl VioWindow {
         self.layout
     }
 
+    /// The cursor's cell on the desktop as of the last update (SDL
+    /// coordinates, from the top-left: left, top, the cell's width and
+    /// height in pels), when it lies in the text view: where an input
+    /// method's composition is drawn (ADR-0197 addendum, round six).
+    pub fn cursor_area(&self, shared: &SharedState, desk_h: i32) -> Option<(i32, i32, i32, i32)> {
+        let layout = self.shown.as_ref()?.layout;
+        let (col, row) = self.last_cursor?;
+        let (cw, ch) = (layout.cell.0.max(1), layout.cell.1.max(1));
+        let (lx, ly) = ((col - self.origin.0) * cw, (row - self.origin.1) * ch);
+        if lx < 0 || ly < 0 || lx + cw > layout.view_w || ly + ch > layout.view_h { return None; }
+        let wm = shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(self.frame)?;
+        let bw = frame_border_width(w.frame_flags);
+        let top = desk_h - (w.y + w.cy) + chrome_title_height();
+        // The frame's surface starts inside its left border, and the cells
+        // `border` further in (`update`'s `put_span(border, …)`).
+        Some((w.x + 2 * bw + lx, top + ly, cw, ch))
+    }
+
     /// Whether the window is in Mark mode.
     pub fn marking(&self) -> bool {
         self.mode == VioMode::Mark
@@ -1182,6 +1201,27 @@ mod tests {
             (MOUSE_MOTION_WITH_BN1_DOWN, 5, 0),
             (0, 5, 0),
         ]);
+    }
+
+    /// Round six (ADR-0197 addendum): an input method's composition goes
+    /// at the cursor's cell, where the cells are drawn (inside the frame's
+    /// border, and the surface's own border, below the title bar); none
+    /// before the window was shown.
+    #[test]
+    fn the_cursor_cell_places_a_composition() {
+        let (shared, mut vio) = setup();
+        let desk_h = crate::loader::constants::desktop_size().1 as i32;
+        assert_eq!(vio.cursor_area(&shared, desk_h), None, "nothing shown yet");
+        shared.console_mgr.lock_or_recover().set_cursor_pos(3, 7);
+        vio.update(&shared);
+        let (x0, y0, cell) = {
+            let wm = shared.window_mgr.lock_or_recover();
+            let w = wm.get_window(vio.frame()).unwrap();
+            let bw = frame_border_width(w.frame_flags);
+            (w.x + 2 * bw, desk_h - (w.y + w.cy) + chrome_title_height(), wm.vio_cell)
+        };
+        let (cw, ch) = (cell.0, cell.1);
+        assert_eq!(vio.cursor_area(&shared, desk_h), Some((x0 + 7 * cw, y0 + 3 * ch, cw, ch)));
     }
 
     fn setup() -> (std::sync::Arc<SharedState>, VioWindow) {

@@ -1662,23 +1662,43 @@ impl SdlRenderer {
     /// control's caret (`text_input_area`, desktop pels from the top), in the
     /// system font fitted to the caret's line; none without a caret.
     fn refresh_preedit(&mut self, shared: &SharedState, dh: i32) {
-        let (focus, area) = {
+        let (focus, area, style) = {
             let wm = shared.window_mgr.lock_or_recover();
-            (wm.focus_hwnd, wm.text_input_area(dh))
+            (wm.focus_hwnd, wm.text_input_area(dh), wm.text_input_style())
         };
-        let kept = super::preedit::keep_for_focus(self.composition.clone(), focus);
+        // An active VIO window composes at its cursor cell (round six).
+        let vio = if self.vio_active(shared) {
+            self.vio.as_ref().map(|v| (v.frame(), v.cursor_area(shared, dh)))
+        } else { None };
+        let owner = vio.map_or(focus, |(frame, _)| frame);
+        let kept = super::preedit::keep_for_focus(self.composition.clone(), owner);
         if kept != self.composition {
             self.composition = kept;
             self.overlay_changed = true;
         }
-        let picture = match (&self.composition, area) {
-            (Some(c), Some(((left, top, _, line_h), cursor))) => {
-                let base = super::font::FontSpec::system();
-                let face = super::font::FontSpec { px: base.px.min(line_h.clamp(1, u16::MAX as i32) as u16), ..base };
-                let dp = f64::from(super::scale::active_dp());
-                let ((w, h), pixels) = c.render(face, 1.0);
-                let hires = (dp != 1.0).then(|| c.render(face, dp).1);
-                Some((Rect::at(left + cursor, top, w, h), pixels, hires))
+        let dp = f64::from(super::scale::active_dp());
+        let draw = |c: &super::preedit::Composition, face, colors, (x, y): (i32, i32)| {
+            let ((w, h), pixels) = c.render_in(face, colors, 1.0);
+            let hires = (dp != 1.0).then(|| c.render_in(face, colors, dp).1);
+            (Rect::at(x, y, w, h), pixels, hires)
+        };
+        let fitted = |face: super::font::FontSpec, line_h: i32| {
+            super::font::FontSpec { px: face.px.min(line_h.clamp(1, u16::MAX as i32) as u16), ..face }
+        };
+        let picture = match (&self.composition, vio, area) {
+            // In the VIO cell font (IBM Plex Mono a cell high), the default
+            // cell colours.
+            (Some(c), Some((_, Some((x, y, _, ch)))), _) => {
+                let mono = super::font::FontSpec { family: super::font::FontFamily::Mono, ..super::font::FontSpec::system() };
+                Some(draw(c, fitted(mono, ch), super::preedit::VIO_COLORS, (x, y)))
+            }
+            (Some(_), Some((_, None)), _) => None,
+            // In the control's own face and colours (its presentation
+            // parameters), fitted to the caret's line.
+            (Some(c), None, Some(((left, top, _, line_h), cursor))) => {
+                let (face, fg, bg) = style.unwrap_or((super::font::FontSpec::system(),
+                                                      super::preedit::TEXT_COLOR, super::preedit::BACKGROUND_COLOR));
+                Some(draw(c, fitted(face, line_h), (fg, bg), (left + cursor, top)))
             }
             _ => None,
         };
@@ -2781,8 +2801,23 @@ impl SdlRenderer {
                 }
                 return self.window_key(shared, kc, sc, keymod);
             }
-            Event::KeyUp { .. } | Event::TextEditing { .. } if self.takes_keys(shared) => {}
+            // An input method composing for the active VIO window (round
+            // six): shown at its cursor cell; with a pop-up menu or a
+            // keyboard move or size, ignored.
+            Event::TextEditing { text, start, length, .. } if self.takes_keys(shared) => {
+                if self.popup.is_none() && self.frame_track.is_none()
+                    && let Some(v) = self.vio.as_ref().filter(|v| v.mode() == super::vio_window::VioMode::Normal) {
+                    let next = super::preedit::Composition::from_editing(v.frame(), &text, start, length);
+                    if next != self.composition {
+                        self.composition = next;
+                        self.overlay_changed = true;
+                    }
+                }
+            }
+            Event::KeyUp { .. } if self.takes_keys(shared) => {}
             Event::TextInput { text, .. } if self.takes_keys(shared) => {
+                // A commit ends a VIO window's composition too (round six).
+                if self.composition.take().is_some() { self.overlay_changed = true; }
                 if self.popup.is_none() && self.frame_track.is_none() && self.vio_active(shared)
                     && self.vio.as_ref().is_some_and(|v| v.mode() == super::vio_window::VioMode::Normal
                                                        && !v.tracking()) {

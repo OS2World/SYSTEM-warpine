@@ -15,10 +15,15 @@ use super::font::{self, FontSpec};
 /// composition is a word or a phrase; Warpine's own bound).
 pub const MAX_COMPOSITION_CHARS: usize = 256;
 
-/// The composition's colours: the text and its underlines on the window
-/// background an entry field has (Warpine's own, unverified).
-const TEXT_COLOR: u32 = 0x0000_0000;
-const BACKGROUND_COLOR: u32 = 0x00FF_FFFF;
+/// The composition's colours when the control gives none: the text and its
+/// underlines on the background an entry field has (Warpine's own,
+/// unverified). A text control's own colours are used when it has a caret
+/// (round six); a VIO window's are [`VIO_COLORS`].
+pub const TEXT_COLOR: u32 = 0x0000_0000;
+pub const BACKGROUND_COLOR: u32 = 0x00FF_FFFF;
+/// A VIO window's composition: the default cell attribute 0x07, light grey
+/// on black (Warpine's own, unverified).
+pub const VIO_COLORS: (u32, u32) = (0x00AA_AAAA, 0x0000_0000);
 /// Room around the text: below for the underline, beside for the cursor.
 const UNDERLINE_GAP: i32 = 1;
 const SELECTED_UNDERLINE: i32 = 2;
@@ -56,21 +61,27 @@ impl Composition {
     /// top). The text with a one-pel underline, the selected part's two
     /// pels thick, and the composing cursor as a one-pel bar.
     pub fn render(&self, face: FontSpec, dp: f64) -> ((i32, i32), Vec<u32>) {
+        self.render_in(face, (TEXT_COLOR, BACKGROUND_COLOR), dp)
+    }
+
+    /// [`Self::render`] in colours `(text, background)`: a text control's
+    /// own, or a VIO window's.
+    pub fn render_in(&self, face: FontSpec, (fg, bg): (u32, u32), dp: f64) -> ((i32, i32), Vec<u32>) {
         let m = font::metrics(face);
         let (w, h) = self.size(face);
         let probe = Canvas::new(&mut [], 1, dp);
         let (pw, ph) = (probe.g(w).max(1) as usize, probe.g(h).max(1) as usize);
-        let mut px = vec![BACKGROUND_COLOR; pw * ph];
+        let mut px = vec![bg; pw * ph];
         let cv = &mut Canvas::new(&mut px, pw, dp);
-        cv.text(0, 0, &self.text, TEXT_COLOR, face);
+        cv.text(0, 0, &self.text, fg, face);
         let x_at = |chars: usize| font::text_width(&self.text.chars().take(chars).collect::<String>(), face);
         let line = m.line_height + UNDERLINE_GAP;
-        cv.fill_rect(0, line, x_at(self.text.chars().count()), line + 1, TEXT_COLOR);
+        cv.fill_rect(0, line, x_at(self.text.chars().count()), line + 1, fg);
         if self.selected > 0 {
-            cv.fill_rect(x_at(self.cursor), line, x_at(self.cursor + self.selected), line + SELECTED_UNDERLINE, TEXT_COLOR);
+            cv.fill_rect(x_at(self.cursor), line, x_at(self.cursor + self.selected), line + SELECTED_UNDERLINE, fg);
         }
         let cx = x_at(self.cursor);
-        cv.fill_rect(cx, 0, cx + CURSOR_WIDTH, m.line_height, TEXT_COLOR);
+        cv.fill_rect(cx, 0, cx + CURSOR_WIDTH, m.line_height, fg);
         ((w, h), px)
     }
 
@@ -110,6 +121,22 @@ mod tests {
         let c = Composition::from_editing(7, "ka", 2, 0);
         assert_eq!(keep_for_focus(c.clone(), 7), c);
         assert_eq!(keep_for_focus(c, 8), None);
+    }
+
+    /// Round six: the composition takes the control's own colours (its
+    /// presentation parameters) or a VIO window's.
+    #[test]
+    fn the_picture_takes_the_colours_it_is_given() {
+        let c = Composition::from_editing(1, "ka", 1, 0).unwrap();
+        let face = FontSpec::system();
+        let (fg, bg) = (0x0012_3456, 0x0000_FFFF);
+        let ((w, _), px) = c.render_in(face, (fg, bg), 1.0);
+        assert_eq!(px[0], bg, "its background");
+        let line = font::metrics(face).line_height + UNDERLINE_GAP;
+        assert_eq!(px[(line * w) as usize], fg, "its underline in the text colour");
+        assert!(!px.contains(&TEXT_COLOR) && !px.contains(&BACKGROUND_COLOR), "no default colour left");
+        let ((_, _), vio) = c.render_in(face, VIO_COLORS, 1.0);
+        assert_eq!(vio[0], VIO_COLORS.1);
     }
 
     #[test]

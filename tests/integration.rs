@@ -10666,6 +10666,29 @@ fn gui_an_input_methods_composition_shows_at_the_caret() {
     }
 }
 
+/// Round six (ADR-0197 addendum): the composition takes the control's own
+/// colours: in pm_presparam_test's cyan entry field (its
+/// PP_BACKGROUNDCOLOR) it is drawn on cyan, not on white.
+#[test]
+fn gui_a_composition_takes_the_controls_colours() {
+    check_gui_golden("pm_preedit_presparam", "samples/pm_presparam_test/pm_presparam_test.exe",
+                     "1500 click 230 159\n1800 compose kana\n2200 dump {dump}\n2300 quit\n");
+}
+
+/// Round six (ADR-0197 addendum): in a VIO window the composition shows
+/// at the cursor's cell, in the cells' monospaced face, light grey on
+/// black; the program sees nothing of it.
+#[test]
+fn gui_a_vio_windows_composition_shows_at_its_cursor() {
+    let sample = "samples/vio_box_test/vio_box_test.exe";
+    if !sample_exists(sample) { return; }
+    let Some(mut frames) = run_vio_script(sample, Some("window"), &["screen"], |d| {
+        format!("2000 compose kana\n2500 dump {}\n2600 quit\n", d[0].display())
+    }) else { return };
+    let (w, h, rgb) = frames.remove(0);
+    assert_matches_golden("vio_preedit", w, h, &rgb, true);
+}
+
 /// A frame being moved from the keyboard (Alt+F7) shows no text cursor:
 /// after typing into pm_controls_test's multi-line field, the desktop
 /// before Alt+F7 and while the move runs differ only in a few pels (the

@@ -714,6 +714,7 @@ impl Loader {
             Some(caret_x) if wm.focus_hwnd == hwnd => {
                 wm.text_caret = Some(super::pm_types::TextCaret {
                     hwnd, frame: p.frame, line: (x, line_y, cx, row_h), cursor: caret_x - x,
+                    face: p.font(), fg: p.fg, bg: p.own_bg.unwrap_or_else(|| p.field_color()),
                 });
             }
             _ if wm.text_caret.is_some_and(|c| c.hwnd == hwnd) => wm.text_caret = None,
@@ -3630,10 +3631,15 @@ bbbb");
         fx.click(entry, CONTROL_TEXT_INSET + system_width("he"), 12);
         let caret = area(&fx).expect("caret noted when painted with the focus");
         let line_y = ey + (ecy - CONTROL_LINE_H) / 2;
-        assert_eq!(caret, super::super::pm_types::TextCaret {
-            hwnd: entry, frame: fx.frame, line: (ex, line_y, ecx, CONTROL_LINE_H),
-            cursor: CONTROL_TEXT_INSET + system_width("he"),
-        });
+        assert_eq!((caret.hwnd, caret.frame, caret.line, caret.cursor),
+                   (entry, fx.frame, (ex, line_y, ecx, CONTROL_LINE_H), CONTROL_TEXT_INSET + system_width("he")));
+        // Round six: with the face and colours the field draws its text in.
+        assert_eq!(caret.face.family, crate::gui::font::FontSpec::system().family);
+        assert_eq!(caret.fg, 0, "black text");
+        let field = fx.loader.shared.window_mgr.lock_or_recover().sys_colors.get(SYSCLR_ENTRYFIELD).unwrap();
+        assert_eq!(caret.bg, field, "on the entry field's colour");
+        assert_eq!(fx.loader.shared.window_mgr.lock_or_recover().text_input_style(), Some((caret.face, caret.fg, caret.bg)),
+                   "the focused control's style");
         // The blink's off phase keeps the area.
         fx.send(entry, WM_TIMER, TID_CURSOR, 0);
         assert!(fx.caret_bars(entry).is_empty());
