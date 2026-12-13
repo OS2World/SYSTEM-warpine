@@ -101,11 +101,19 @@ pub struct SwitchList {
     /// ([`send_switch_notes`]): the desktop link is never used under it
     /// (code review 2026-12-08).
     notes: Vec<WinCall>,
+    /// The `FCF_TASKLIST` frames whose entries are the session's (their
+    /// handles are the server's, not known here).
+    auto_frames: std::collections::HashSet<u32>,
+    /// New titles for those frames' entries (`WinSetWindowText`), the last
+    /// one per frame, made after the notes before them are sent
+    /// ([`send_switch_notes`]; round five P2).
+    retitles: Vec<(u32, String)>,
 }
 
 impl Default for SwitchList {
     fn default() -> Self {
-        SwitchList { entries: BTreeMap::new(), next: FIRST_SWITCH_HANDLE, own_process: PROCESS_ID, notes: Vec::new() }
+        SwitchList { entries: BTreeMap::new(), next: FIRST_SWITCH_HANDLE, own_process: PROCESS_ID, notes: Vec::new(),
+                     auto_frames: std::collections::HashSet::new(), retitles: Vec::new() }
     }
 }
 
@@ -114,10 +122,23 @@ impl Default for SwitchList {
 /// every API call (`Loader::report_activation`) and where the GUI thread
 /// or another program's call changed windows.
 pub fn send_switch_notes(shared: &super::SharedState) {
-    let notes = shared.window_mgr.lock_or_recover().take_switch_notes();
-    if notes.is_empty() { return; }
-    if let Some(link) = shared.desktop_link.get() {
-        for n in notes { link.notify(SERVER_ADDRESS, n); }
+    let (notes, retitles) = {
+        let mut wm = shared.window_mgr.lock_or_recover();
+        (wm.take_switch_notes(), std::mem::take(&mut wm.switch_list.retitles))
+    };
+    if notes.is_empty() && retitles.is_empty() { return; }
+    let Some(link) = shared.desktop_link.get() else { return };
+    for n in notes { link.notify(SERVER_ADDRESS, n); }
+    // A frame's entry retitled after its add is through: found by its
+    // window, read, and changed with its new title (round five P2).
+    let pid = shared.window_mgr.lock_or_recover().switch_list.own_process;
+    for (frame, title) in retitles {
+        let Some(WinReply::Value(handle)) = link.call(SERVER_ADDRESS, WinCall::SwitchHandle { hwnds: vec![frame], pid }) else { continue };
+        let Some(WinReply::Switches(mut es)) = link.call(SERVER_ADDRESS, WinCall::SwitchQuery { handle }) else { continue };
+        let Some(mut entry) = es.pop() else { continue };
+        if entry.hwnd != frame || entry.title == title { continue; }
+        entry.title = title;
+        link.notify(SERVER_ADDRESS, WinCall::SwitchChange { entry });
     }
 }
 
@@ -178,6 +199,24 @@ impl SwitchList {
     /// Windows `doomed` are destroyed: their `FCF_TASKLIST` entries go.
     pub fn forget_windows(&mut self, doomed: &[u32]) {
         self.entries.retain(|_, e| !(e.auto && doomed.contains(&e.ctl.hwnd)));
+        self.auto_frames.retain(|f| !doomed.contains(f));
+        self.retitles.retain(|(f, _)| !doomed.contains(f));
+    }
+
+    /// The `FCF_TASKLIST` entry of `frame` takes title `title` (bytes in the
+    /// thread's codepage, this process's list) or `text` (the session's,
+    /// after the notes before it). Entries a program added keep theirs.
+    pub fn retitle_frame(&mut self, frame: u32, title: Vec<u8>, text: String) {
+        if self.auto_frames.contains(&frame) {
+            self.retitles.retain(|(f, _)| *f != frame);
+            self.retitles.push((frame, text));
+            return;
+        }
+        if let Some(e) = self.entries.values_mut().find(|e| e.auto && e.ctl.hwnd == frame) {
+            let mut title = title;
+            title.truncate(MAXNAMEL);
+            e.ctl.title = title;
+        }
     }
 }
 
@@ -309,6 +348,7 @@ impl WindowManager {
                     process: self.switch_list.own_process, title: text, ..Default::default()
                 };
                 self.switch_list.notes.push(WinCall::SwitchAdd { entry, auto: true });
+                self.switch_list.auto_frames.insert(frame);
             }
             None => { let _ = self.switch_list.add_frame(frame, title); }
         }
@@ -879,6 +919,39 @@ mod tests {
         assert!(l.window_list_pick(TID, SC_WINDOWLIST_FIRST + 1));
         assert_eq!(l.shared.window_mgr.lock_or_recover().focused_hwnd, other);
         assert!(!l.window_list_pick(TID, SC_CLOSE), "other commands are not the list's");
+    }
+
+    /// Round five P2: a FCF_TASKLIST frame's entry follows its title
+    /// (WinSetWindowText): this process's list at once, the session's as
+    /// a retitle made after the notes before it, the last title per frame,
+    /// dropped with the frame; an entry the program added keeps its own.
+    #[test]
+    fn a_frames_entry_follows_its_title() {
+        let l = Loader::new_mock();
+        let (frame, other) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            let f = wm.create_window("WC_FRAME".into(), HWND_DESKTOP, hmq);
+            let o = wm.create_window("WC_FRAME".into(), HWND_DESKTOP, hmq);
+            wm.add_frame_switch(f, b"Old".to_vec(), "Old".into());
+            wm.switch_list.add(ctl(o, "mine"), false).unwrap();
+            (f, o)
+        };
+        l.set_window_text(frame, "New title".into());
+        l.set_window_text(other, "Changed".into());
+        let wm = l.shared.window_mgr.lock_or_recover();
+        let titles: Vec<Vec<u8>> = wm.switch_list.list().map(|(_, c)| c.title.clone()).collect();
+        assert_eq!(titles, vec![b"New title".to_vec(), b"mine".to_vec()]);
+        drop(wm);
+        // The session's: queued, the last title per frame, gone with it.
+        let mut list = SwitchList::default();
+        list.auto_frames.insert(7);
+        list.retitle_frame(7, Vec::new(), "one".into());
+        list.retitle_frame(7, Vec::new(), "two".into());
+        list.retitle_frame(9, Vec::new(), "not an entry of ours".into());
+        assert_eq!(list.retitles, vec![(7, "two".to_string())]);
+        list.forget_windows(&[7]);
+        assert!(list.retitles.is_empty() && list.auto_frames.is_empty());
     }
 
     /// ADR-0192: with a Task Bar in this program, the window list is the

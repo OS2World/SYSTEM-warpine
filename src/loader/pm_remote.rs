@@ -830,13 +830,10 @@ impl Loader {
     /// answers with the session's active frame.
     pub(crate) fn report_activation(&self) {
         let Some(link) = self.shared.desktop_link.get() else { return };
-        // Switch-list entries the window manager kept go first, without
-        // its lock (pm_switch.rs).
-        let (notes, report) = {
-            let mut wm = self.shared.window_mgr.lock_or_recover();
-            (wm.take_switch_notes(), wm.take_report())
-        };
-        for n in notes { link.notify(SERVER_ADDRESS, n); }
+        // Switch-list entries the window manager kept go first, and their
+        // retitles, without its lock (pm_switch.rs).
+        super::pm_switch::send_switch_notes(&self.shared);
+        let report = self.shared.window_mgr.lock_or_recover().take_report();
         let Some(report) = report else { return };
         if let Some(WinReply::Value(active)) = link.call(SERVER_ADDRESS, report) {
             self.shared.window_mgr.lock_or_recover().session_active = active;

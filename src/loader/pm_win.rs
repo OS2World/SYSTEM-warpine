@@ -2307,8 +2307,18 @@ impl super::Loader {
     /// `WinSetWindowText`: the window's text (a frame's in its title bar,
     /// a combination box's or spin button's in its field).
     pub(super) fn set_window_text(&self, hwnd: u32, text: String) {
+        // Read before the window manager's lock (ADR-0191 rule 5).
+        let process_cp = self.process_codepage();
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let target = wm.text_window(hwnd);
+        // A FCF_TASKLIST frame's switch entry follows its title (PM Guide:
+        // the Window List shows the frame's title; round five P2).
+        // The frame named, not its title bar the text goes to.
+        if wm.is_frame_window(hwnd) {
+            let cp = wm.queue_codepage(hwnd).unwrap_or(process_cp);
+            let bytes = super::codepage::cp_encode(&text, cp);
+            wm.switch_list.retitle_frame(hwnd, bytes, text.clone());
+        }
         if let Some(win) = wm.get_window_mut(target) {
             win.text = text;
         }

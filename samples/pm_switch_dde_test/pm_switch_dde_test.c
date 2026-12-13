@@ -378,6 +378,12 @@ static void switch_checks( HWND frame )
     check( "-> the frame", ctl.hwnd == frame, TRUE );
     check( "-> the title", strcmp( ctl.szSwtitle, TITLE ), 0 );
     check( "-> this process", ctl.idProcess, ppib->pib_ulpid );
+    /* The entry follows the frame's title (round five). */
+    WinSetWindowText( frame, "Renamed" );
+    memset( &ctl, 0, sizeof( ctl ) );
+    check( "WinSetWindowText retitles the FCF_TASKLIST entry",
+           WinQuerySwitchEntry( hsw, &ctl ) == 0 && strcmp( ctl.szSwtitle, "Renamed" ) == 0, TRUE );
+    WinSetWindowText( frame, TITLE );
     {
         char t[64];
         SWP  swp;
