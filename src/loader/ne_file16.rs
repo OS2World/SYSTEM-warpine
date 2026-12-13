@@ -82,8 +82,11 @@ impl super::Loader {
         Some(r)
     }
 
+    /// Write `v` as the USHORT at `p` (when given), after the 32-bit call
+    /// it wraps acted: `write_out` logs a `p` that cannot take it (a call
+    /// whose effect would be lost checks `p` first, ADR-0193 rule 6).
     pub(crate) fn put16(&self, p: u32, v: u32) {
-        if p != 0 { let _ = self.guest_write::<u16>(p, v as u16); }
+        if p != 0 { self.write_out::<u16>(p, v as u16); }
     }
 
     /// Run 16-bit file call `ord` (16-bit DOSCALLS ordinal); `None` when it
@@ -108,8 +111,9 @@ impl super::Loader {
                 let (p_count, buf_len, p_buf, attr, p_hdir, spec) = (a.far(4), a.w(8), a.far(10), a.w(14), a.far(16), a.far(20));
                 let hdir = if p_hdir != 0 { self.guest_read::<u16>(p_hdir).unwrap_or(HDIR_CREATE_16) } else { HDIR_CREATE_16 };
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), hdir32(hdir));
-                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT2), 1);
+                    // Warpine's scratch block.
+                    self.write_out::<u32>(s.wrapping_add(S_OUT1), hdir32(hdir));
+                    self.write_out::<u32>(s.wrapping_add(S_OUT2), 1);
                     let rc = self.dos_find_first(spec, s + S_OUT1, u32::from(attr), s + S_BUF, S_BUF_LEN, s + S_OUT2, 1);
                     let got = self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0);
                     self.put16(p_hdir, got);
@@ -120,7 +124,7 @@ impl super::Loader {
             65 => {
                 let (p_count, buf_len, p_buf, hdir) = (a.far(0), a.w(4), a.far(6), a.w(10));
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT2), 1);
+                    self.write_out::<u32>(s.wrapping_add(S_OUT2), 1);
                     let rc = self.dos_find_next(hdir32(hdir), s + S_BUF, S_BUF_LEN, s + S_OUT2);
                     // The layout DosFindFirst2 chose (ne_ea16.rs).
                     if self.find_level16(hdir32(hdir)) == 2 {
@@ -139,6 +143,11 @@ impl super::Loader {
             // DosOpen(PSZ, PHFILE, PUSHORT, ULONG, USHORT, USHORT, USHORT, ULONG)
             70 => {
                 let (mode, flag, p_action, p_hf, name) = (a.w(4), a.w(6), a.far(14), a.far(18), a.far(22));
+                // A file opened into a handle the program cannot be given
+                // would stay open: both outputs checked first.
+                if !self.guest_output_ok(p_hf, 2) || !self.guest_output_ok(p_action, 2) {
+                    return Some(ERROR_INVALID_PARAMETER);
+                }
                 self.with_scratch(|s| {
                     let rc = self.dos_open(name, s + S_OUT1, s + S_OUT2, u32::from(flag), u32::from(mode));
                     if rc == NO_ERROR {
@@ -153,7 +162,7 @@ impl super::Loader {
                 let (p_len, p_buf, drive) = (a.far(0), a.far(4), a.w(8));
                 let len = if p_len != 0 { self.guest_read::<u16>(p_len).unwrap_or(0) } else { 0 };
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), u32::from(len));
+                    self.write_out::<u32>(s.wrapping_add(S_OUT1), u32::from(len));
                     let rc = self.dos_query_current_dir(u32::from(drive), p_buf, s + S_OUT1);
                     self.put16(p_len, self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0));
                     rc

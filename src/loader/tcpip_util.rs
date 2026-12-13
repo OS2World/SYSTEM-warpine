@@ -573,9 +573,12 @@ impl super::Loader {
                 let Some(at) = slot.filter(|&s| s < lastdnptr) else { break };
                 match self.guest_read::<u32>(at) {
                     Some(0) => {
-                        let _ = self.guest_write::<u32>(at, comp);
-                        if let Some(next) = at.checked_add(4).filter(|&n| n < lastdnptr) {
-                            let _ = self.guest_write::<u32>(next, 0);
+                        // The slot and its end marker are checked first, so
+                        // the list is never left without its NULL.
+                        let next = at.checked_add(4).filter(|&n| n < lastdnptr);
+                        if self.guest_output_ok(at, 4) && next.is_none_or(|n| self.guest_output_ok(n, 4)) {
+                            self.write_out::<u32>(at, comp);
+                            if let Some(next) = next { self.write_out::<u32>(next, 0); }
                         }
                         break;
                     }
@@ -598,8 +601,10 @@ impl super::Loader {
     /// putshort / putlong: store `v` big-endian at `p`.
     pub fn net_put_be(&self, v: u32, p: u32, size: u32) -> u32 {
         match size {
+            // best effort: putshort / putlong return nothing (void in
+            // <arpa/nameser.h>), so a failed store has no way to be told.
             2 => { let _ = self.guest_write::<u16>(p, (v as u16).to_be()); }
-            _ => { let _ = self.guest_write::<u32>(p, v.to_be()); }
+            _ => { let _ = self.guest_write::<u32>(p, v.to_be()); } // best effort: as above
         }
         0
     }
@@ -802,7 +807,9 @@ impl super::Loader {
                 return self.socket_failure(SOCE_FAULT);
             }
         }
-        let _ = self.guest_write::<u32>(msg.wrapping_add(MSGHDR_ACCRIGHTSLEN), 0);
+        if self.guest_write::<u32>(msg.wrapping_add(MSGHDR_ACCRIGHTSLEN), 0).is_none() {
+            return self.socket_failure(SOCE_FAULT);
+        }
         data.len() as u32
     }
 

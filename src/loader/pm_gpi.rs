@@ -521,8 +521,10 @@ impl super::Loader {
                 let pos = self.shared.window_mgr.lock_or_recover()
                     .ps_map.get(&hps).map(|ps| ps.current_pos).unwrap_or((0, 0));
                 if pptl != 0 {
-                    let _ = self.guest_write::<i32>(pptl,     pos.0);
-                    let _ = self.guest_write::<i32>(pptl.wrapping_add(4), pos.1);
+                    let pt: Vec<u8> = [pos.0, pos.1].iter().flat_map(|v| v.to_le_bytes()).collect();
+                    if self.guest_write_bytes(pptl, &pt).is_none() {
+                        return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+                    }
                 }
                 ApiResult::Normal(1) // TRUE
             }
@@ -734,7 +736,9 @@ impl super::Loader {
                 debug!("  GpiQueryFontMetrics(hps={}, cb={}, pfm=0x{:08X})", hps, cb, pfm);
                 if pfm != 0 {
                     let font = self.ps_font(hps);
-                    self.write_font_metrics(pfm, cb, font);
+                    if !self.write_font_metrics(pfm, cb, font) {
+                        return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+                    }
                 }
                 ApiResult::Normal(1) // TRUE
             }
@@ -751,7 +755,13 @@ impl super::Loader {
                 let afm        = read_stack(24); // first entry in caller's array
                 debug!("  GpiQueryFonts(hps={}, afm=0x{:08X}, cb={})", hps, afm, cb);
                 // Report one system font.
-                if pl_req != 0 { let _ = self.guest_write::<i32>(pl_req, 0); } // 0 remaining
+                // Both outputs checked before either is written (ADR-0193
+                // rule 6).
+                let afm_ok = afm == 0 || cb == 0 || self.guest_output_ok(afm, cb.min(FM_SIZE) as usize);
+                if (pl_req != 0 && !self.guest_output_ok(pl_req, 4)) || !afm_ok {
+                    return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+                }
+                if pl_req != 0 { self.write_out::<i32>(pl_req, 0); } // 0 remaining
                 if afm != 0 && cb > 0 { self.write_font_metrics(afm, cb, FontSpec::system()); }
                 ApiResult::Normal(1) // 1 font matches
             }
@@ -1272,7 +1282,9 @@ impl super::Loader {
     ///
     /// `cb` is the byte length the caller has allocated; we fill at most `cb`
     /// bytes so callers that request a partial struct still get the data they fit.
-    fn write_font_metrics(&self, addr: u32, cb: u32, spec: FontSpec) {
+    /// False, nothing written, when those bytes cannot take it (ADR-0193
+    /// rule 6: checked first, then written).
+    fn write_font_metrics(&self, addr: u32, cb: u32, spec: FontSpec) -> bool {
         let m = font::metrics(spec);
         let face: &[u8] = match spec.family {
             FontFamily::Sans  => b"IBM Plex Sans",
@@ -1281,6 +1293,7 @@ impl super::Loader {
         };
         // Zero the entire region first so unwritten fields default to 0.
         let len = cb.min(FM_SIZE) as usize;
+        if len > 0 && !self.guest_output_ok(addr, len) { return false; }
         let zeros = vec![0u8; len];
         if let Some(mut slice) = self.guest_slice_mut(addr, len) {
             slice.copy_from_slice(&zeros);
@@ -1288,10 +1301,10 @@ impl super::Loader {
 
         // Helper: only write if the field's end fits within `cb`.
         let write_i32 = |off: u32, val: i32| {
-            if off + 4 <= cb { let _ = self.guest_write::<i32>(addr.wrapping_add(off), val); }
+            if off + 4 <= cb { self.write_out::<i32>(addr.wrapping_add(off), val); }
         };
         let write_i16 = |off: u32, val: i16| {
-            if off + 2 <= cb { let _ = self.guest_write::<i16>(addr.wrapping_add(off), val); }
+            if off + 2 <= cb { self.write_out::<i16>(addr.wrapping_add(off), val); }
         };
         let write_str = |off: u32, s: &[u8], max: usize| {
             if off < cb {
@@ -1325,6 +1338,7 @@ impl super::Loader {
         write_i16(FM_OFF_DEFAULTCHAR,    63);   // '?'
         write_i16(FM_OFF_BREAKCHAR,      32);   // ' '
         write_i16(FM_OFF_NOMINALPOINTSIZE, 100); // 10pt × 10
+        true
     }
 }
 

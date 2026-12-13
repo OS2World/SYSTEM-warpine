@@ -493,7 +493,10 @@ impl super::Loader {
         let Some(queue) = self.io_queue(hioq) else { return ERROR_INVALID_HANDLE };
         if max == 0 || pcomp == 0 { return ERROR_INVALID_PARAMETER; }
         let room = u64::from(max) * u64::from(WRPIOCOMPLETION_SIZE);
-        if room > u64::from(u32::MAX) || self.guest_slice_mut(pcomp, room as usize).is_none() { return ERROR_INVALID_PARAMETER; }
+        // Both outputs are checked before completions are taken off the
+        // queue, which a failed write would lose (ADR-0193 rule 6).
+        if room > u64::from(u32::MAX) || !self.guest_output_ok(pcomp, room as usize) { return ERROR_INVALID_PARAMETER; }
+        if pc_got != 0 && !self.guest_output_ok(pc_got, 4) { return ERROR_INVALID_PARAMETER; }
         let guard = queue.state.lock_or_recover();
         // A close from another thread ends the wait too (code review
         // 2026-12-11: it waited on for good).
@@ -501,24 +504,21 @@ impl super::Loader {
         let mut st = match self.wait_sem(&queue.cond, guard, ms, |s| !s.done.is_empty() || closed()) {
             Ok(st) if st.done.is_empty() => {
                 drop(st);
-                if pc_got != 0 { let _ = self.guest_write::<u32>(pc_got, 0); }
+                if pc_got != 0 { self.write_out::<u32>(pc_got, 0); }
                 return ERROR_INVALID_HANDLE;
             }
             Ok(st) => st,
             Err(e) => {
-                if pc_got != 0 { let _ = self.guest_write::<u32>(pc_got, 0); }
+                if pc_got != 0 { self.write_out::<u32>(pc_got, 0); }
                 return e;
             }
         };
         let got: Vec<Completion> = (0..max).map_while(|_| st.done.pop_front()).collect();
         drop(st);
-        for (i, c) in got.iter().enumerate() {
-            let at = pcomp + i as u32 * WRPIOCOMPLETION_SIZE;
-            let _ = self.guest_write::<u32>(at, c.tag);
-            let _ = self.guest_write::<u32>(at + 4, c.result);
-            let _ = self.guest_write::<u32>(at + 8, c.count);
-        }
-        if pc_got != 0 { let _ = self.guest_write::<u32>(pc_got, got.len() as u32); }
+        // WRPIOCOMPLETION records: tag, result, count.
+        let records: Vec<u8> = got.iter().flat_map(|c| [c.tag, c.result, c.count]).flat_map(u32::to_le_bytes).collect();
+        self.write_out_bytes(pcomp, &records);
+        if pc_got != 0 { self.write_out::<u32>(pc_got, got.len() as u32); }
         NO_ERROR
     }
 

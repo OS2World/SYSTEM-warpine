@@ -37,6 +37,8 @@ use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_win::Taken;
 use super::track::{Rectl, TrackInfo, Tracker, TI_RCL_TRACK, TRACKINFO_SIZE};
+/// A `RECTL`'s size: four LONGs.
+const RECTL_BYTES: usize = 16;
 use super::ApiResult;
 use crate::gui::surface::{DrawOp, Mix};
 use crate::gui::GUIMessage;
@@ -155,6 +157,11 @@ impl super::Loader {
         let Some(info) = self.guest_read_bytes(pti, TRACKINFO_SIZE as usize).and_then(|b| TrackInfo::parse(&b)) else {
             return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS);
         };
+        // The tracked rectangle is written back into `rclTrack` when the
+        // tracking ends: checked now (ADR-0193 rule 6).
+        if !self.guest_output_ok(pti.wrapping_add(TI_RCL_TRACK), RECTL_BYTES) {
+            return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS);
+        }
         // The pointer goes to the tracking window; for the desktop to the
         // thread's focus window, when it has it.
         // The pointer and the buttons as of the message the thread read
@@ -326,9 +333,8 @@ impl super::Loader {
         self.finish_track(vcpu, &s);
         let r = if accept { s.current } else { s.tracker.original() };
         let at = s.call.1.wrapping_add(TI_RCL_TRACK);
-        for (i, v) in [r.left, r.bottom, r.right, r.top].into_iter().enumerate() {
-            let _ = self.guest_write::<i32>(at.wrapping_add(4 * i as u32), v);
-        }
+        let rect: Vec<u8> = [r.left, r.bottom, r.right, r.top].iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.write_out_bytes(at, &rect);
         debug!("  [VCPU {}] WinTrackRect ends: {} {:?}", vcpu, if accept { "accepted" } else { "cancelled" }, r);
         ApiResult::Normal(accept as u32)
     }

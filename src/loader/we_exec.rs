@@ -1150,8 +1150,8 @@ impl super::Loader {
                         // message the program posted itself past 32 bits).
                         let written = WIDE_MPARAMS.with(|c| c.replace(WideMparams::default())).qmsg;
                         if call.name != "WinDispatchMsg" && let (Some(at), Some([mp1, mp2])) = (qmsg_at, written) {
-                            let _ = self.guest_write::<u64>(at + QMSG_MP1_64, mp1);
-                            let _ = self.guest_write::<u64>(at + QMSG_MP1_64 + 8, mp2);
+                            self.write_out::<u64>(at + QMSG_MP1_64, mp1);
+                            self.write_out::<u64>(at + QMSG_MP1_64 + 8, mp2);
                         }
                         result
                     }
@@ -1241,7 +1241,7 @@ impl super::Loader {
                             let raised = (call.pointer_outs | inout_pointers) & !(inout & !inout_pointers);
                             if raised & (1 << i) != 0 && place != 0
                                 && let Some(v) = self.guest_read::<u32>(place) {
-                                let _ = self.guest_write::<u64>(place, self.we_raise(v));
+                                self.write_out::<u64>(place, self.we_raise(v));
                             }
                         }
                         result
@@ -1335,7 +1335,7 @@ impl super::Loader {
             let (Some(narrow32), Some(mut wide)) = (self.guest_read_bytes(copy, (s.layout.size32 * n) as usize),
                                                     self.guest_read_bytes(at, (s.layout.size64 * n) as usize)) else { continue };
             widen_back(s.layout, &mut wide, &narrow32);
-            let _ = self.guest_write_bytes(at, &wide);
+            self.write_out_bytes(at, &wide);
         }
         free(&copies);
         result

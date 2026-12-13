@@ -46,6 +46,9 @@ impl super::Loader {
             return ERROR_INVALID_PARAMETER;
         };
         if sp < EXIT_FRAME { return ERROR_INVALID_PARAMETER; }
+        // The new thread's id is written once it runs: checked before it
+        // is made (ADR-0193 rule 6), so no thread is started unnamed.
+        if p_tid != 0 && !self.guest_output_ok(p_tid, 2) { return ERROR_INVALID_PARAMETER; }
         let new_sp = sp - EXIT_FRAME;
         let frame: Vec<u8> = exit_frame().iter().flat_map(|w| w.to_le_bytes()).collect();
         if self.guest_write_bytes((ss.base as u32).wrapping_add(u32::from(new_sp)), &frame).is_none() {
@@ -111,7 +114,7 @@ impl super::Loader {
             }
         };
         self.shared.threads.table.lock_or_recover().start(tid, ThreadMemory { stack: 0, tib, paging });
-        if p_tid != 0 { let _ = self.guest_write::<u16>(p_tid, tid as u16); }
+        if p_tid != 0 { self.write_out::<u16>(p_tid, tid as u16); }
         launch.run(vcpu);
         NO_ERROR
     }

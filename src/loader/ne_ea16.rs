@@ -62,12 +62,20 @@ impl super::Loader {
         rc
     }
 
+    /// An inconsistent list: its offset into `EAOP.oError`, and
+    /// `ERROR_EA_LIST_INCONSISTENT`; `ERROR_INVALID_PARAMETER` when the
+    /// `EAOP` cannot take it.
+    fn ea_list_error16(&self, eaop: u32, at: u32) -> u32 {
+        if self.guest_write::<u32>(eaop.wrapping_add(EAOP_ERROR), at).is_none() { return ERROR_INVALID_PARAMETER; }
+        ERROR_EA_LIST_INCONSISTENT
+    }
+
     /// Set the EAs of the 16-bit `EAOP` at `eaop` through `set(eaop2)`.
     fn set_eas16(&self, eaop: u32, set: impl FnOnce(u32) -> u32) -> u32 {
         let Some(list) = self.read_list16(self.far_at(eaop + EAOP_FEA)) else { return ERROR_INVALID_PARAMETER };
         let eas = match parse_fea_list16(&list) {
             Ok(eas) => eas,
-            Err(at) => { let _ = self.guest_write::<u32>(eaop.wrapping_add(EAOP_ERROR), at); return ERROR_EA_LIST_INCONSISTENT; }
+            Err(at) => return self.ea_list_error16(eaop, at),
         };
         let fea2 = build_fea2_list(&eas);
         self.with_block(fea2.len() as u32 + EAOP2_BYTES, |b| {
@@ -88,7 +96,7 @@ impl super::Loader {
         let room = self.guest_read::<u32>(fea_at).unwrap_or(0) as usize;
         let names = match parse_gea_list16(&gea) {
             Ok(n) => n,
-            Err(at) => { let _ = self.guest_write::<u32>(eaop.wrapping_add(EAOP_ERROR), at); return ERROR_EA_LIST_INCONSISTENT; }
+            Err(at) => return self.ea_list_error16(eaop, at),
         };
         let gea2 = build_gea2_list(&names);
         let out = MAX_FEA2_LIST as u32;
@@ -189,8 +197,9 @@ impl super::Loader {
                 if level != 1 && level != FIL_QUERYEASIZE { return Some(ERROR_INVALID_LEVEL); }
                 let hdir = if p_hdir != 0 { self.guest_read::<u16>(p_hdir).unwrap_or(0xFFFF) } else { 0xFFFF };
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), if hdir == 0xFFFF { 0xFFFF_FFFF } else { u32::from(hdir) });
-                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT2), 1);
+                    // Warpine's scratch block.
+                    self.write_out::<u32>(s.wrapping_add(S_OUT1), if hdir == 0xFFFF { 0xFFFF_FFFF } else { u32::from(hdir) });
+                    self.write_out::<u32>(s.wrapping_add(S_OUT2), 1);
                     let rc = self.dos_find_first(spec, s + S_OUT1, u32::from(attr), s + S_BUF, S_BUF_LEN, s + S_OUT2, u32::from(level));
                     let got = self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0);
                     self.put16(p_hdir, got);
@@ -208,16 +217,17 @@ impl super::Loader {
                 let (level, p_count, cb, p_buf, entry, p_file, reftype) =
                     (a.d(4), a.far(8), a.d(12), a.far(16), a.d(20), a.far(24), a.w(28));
                 let wanted = self.guest_read::<u32>(p_count).unwrap_or(0);
+                if !self.guest_output_ok(p_count, 4) { return Some(ERROR_INVALID_PARAMETER); }
                 self.with_scratch(|s| {
                     // A handle reference points to a USHORT here, a ULONG
                     // in the 32-bit call.
                     let file = if u32::from(reftype) == ENUMEA_REFTYPE_FHANDLE {
-                        let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), u32::from(self.guest_read::<u16>(p_file).unwrap_or(0)));
+                        self.write_out::<u32>(s.wrapping_add(S_OUT1), u32::from(self.guest_read::<u16>(p_file).unwrap_or(0)));
                         s + S_OUT1
                     } else {
                         p_file
                     };
-                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT2), wanted);
+                    self.write_out::<u32>(s.wrapping_add(S_OUT2), wanted);
                     let rc = self.dos_enum_attribute(u32::from(reftype), file, entry, s + S_BUF, S_BUF_LEN, s + S_OUT2, level);
                     if rc != NO_ERROR { return rc; }
                     // DENA2 entries back to DENA1.
@@ -236,7 +246,7 @@ impl super::Loader {
                     }
                     let (dena, count) = build_dena1(&eas, cb as usize);
                     if p_buf == 0 || self.guest_write_bytes(p_buf, &dena).is_none() { return ERROR_INVALID_PARAMETER; }
-                    let _ = self.guest_write::<u32>(p_count, count as u32);
+                    self.write_out::<u32>(p_count, count as u32);
                     NO_ERROR
                 })?
             }

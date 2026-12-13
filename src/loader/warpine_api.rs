@@ -101,10 +101,10 @@ impl super::Loader {
     pub(crate) fn dll_inits_done(&self, hmod: u32, phmod: u32, chain: &super::pm_hook::CallChain) -> u32 {
         if chain.results.contains(&0) {
             log::warn!("DosLoadModule: a _DLL_InitTerm of module {hmod:#x} or a module it imports failed");
-            if phmod != 0 { let _ = self.guest_write::<u32>(phmod, 0); }
+            if phmod != 0 { self.write_out::<u32>(phmod, 0); }
             return super::constants::ERROR_INIT_ROUTINE_FAILED;
         }
-        if phmod != 0 { let _ = self.guest_write::<u32>(phmod, hmod); }
+        if phmod != 0 { self.write_out::<u32>(phmod, hmod); }
         super::constants::NO_ERROR
     }
 

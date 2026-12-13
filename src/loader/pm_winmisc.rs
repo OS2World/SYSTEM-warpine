@@ -99,7 +99,7 @@ impl Loader {
                 len as u32
             }
             _ => {
-                if cch_max > 0 && buf != 0 { let _ = self.guest_write::<u8>(buf, 0); }
+                if cch_max > 0 && buf != 0 { self.guest_write::<u8>(buf, 0)?; }
                 0
             }
         };

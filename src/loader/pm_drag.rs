@@ -755,6 +755,11 @@ impl Loader {
 
     /// A new `DRAGINFO` for `n` items (see [`Self::drg_alloc_draginfo`]),
     /// or the `PMERR_*` code why not.
+    ///
+    /// `DRAGINFO` and `DRAGTRANSFER` blocks are Warpine's (`drag_block_alloc`,
+    /// known by `drag.infos` / `drag.transfers`), so their fields are written
+    /// with `write_out` (ADR-0193 rule 6): the program cannot take them away
+    /// but by freeing them, which the tables catch.
     fn alloc_draginfo(&self, n: u32) -> Result<u32, u32> {
         if n == 0 || n > MAX_DRAG_ITEMS || self.shared.window_mgr.lock_or_recover().drag.infos.len() >= MAX_DRAG_INFOS {
             return Err(PMERR_INVALID_PARAMETERS);
@@ -766,12 +771,12 @@ impl Loader {
             wm.drag.infos.insert(base, DragInfoBlock { items: n });
             wm.key_state.pointer
         };
-        let _ = self.guest_write::<u32>(base.wrapping_add(DI_CB_DRAGINFO), size);
-        let _ = self.guest_write::<u16>(base.wrapping_add(DI_CB_DRAGITEM), DRAGITEM_SIZE as u16);
-        let _ = self.guest_write::<u16>(base.wrapping_add(DI_OPERATION), DO_DEFAULT);
-        let _ = self.guest_write::<i16>(base.wrapping_add(DI_X_DROP), x as i16);
-        let _ = self.guest_write::<i16>(base.wrapping_add(DI_Y_DROP), y as i16);
-        let _ = self.guest_write::<u16>(base.wrapping_add(DI_CDITEM), n as u16);
+        self.write_out::<u32>(base.wrapping_add(DI_CB_DRAGINFO), size);
+        self.write_out::<u16>(base.wrapping_add(DI_CB_DRAGITEM), DRAGITEM_SIZE as u16);
+        self.write_out::<u16>(base.wrapping_add(DI_OPERATION), DO_DEFAULT);
+        self.write_out::<i16>(base.wrapping_add(DI_X_DROP), x as i16);
+        self.write_out::<i16>(base.wrapping_add(DI_Y_DROP), y as i16);
+        self.write_out::<u16>(base.wrapping_add(DI_CDITEM), n as u16);
         Ok(base)
     }
 
@@ -781,7 +786,7 @@ impl Loader {
     pub(super) fn file_draginfo(&self, tid: u32, files: &[FileItem], hwnd_item: u32) -> Option<u32> {
         let n = u32::try_from(files.len()).ok()?;
         let pdinfo = self.alloc_draginfo(n).ok()?;
-        let _ = self.guest_write::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE), hwnd_item);
+        self.write_out::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE), hwnd_item);
         // One handle per distinct string, as DrgDeleteDraginfoStrHandles
         // deletes each distinct handle once.
         let mut held: HashMap<Vec<u8>, u32> = HashMap::new();
@@ -809,12 +814,12 @@ impl Loader {
                         }
                     },
                 };
-                let _ = self.guest_write::<u32>(item.wrapping_add(off), h);
+                self.write_out::<u32>(item.wrapping_add(off), h);
             }
-            let _ = self.guest_write::<u32>(item.wrapping_add(DIT_HWND_ITEM), hwnd_item);
-            let _ = self.guest_write::<u32>(item.wrapping_add(DIT_ITEM_ID), i as u32);
-            let _ = self.guest_write::<u16>(item.wrapping_add(DIT_FS_CONTROL), if f.dir { DC_CONTAINER } else { 0 });
-            let _ = self.guest_write::<u16>(item.wrapping_add(DIT_FS_SUPPORTED_OPS), FILE_OPS);
+            self.write_out::<u32>(item.wrapping_add(DIT_HWND_ITEM), hwnd_item);
+            self.write_out::<u32>(item.wrapping_add(DIT_ITEM_ID), i as u32);
+            self.write_out::<u16>(item.wrapping_add(DIT_FS_CONTROL), if f.dir { DC_CONTAINER } else { 0 });
+            self.write_out::<u16>(item.wrapping_add(DIT_FS_SUPPORTED_OPS), FILE_OPS);
         }
         Some(pdinfo)
     }
@@ -875,12 +880,12 @@ impl Loader {
         };
         for off in [DI_OPERATION, DI_X_DROP, DI_Y_DROP] {
             let v = self.guest_read::<u16>(pdinfo.wrapping_add(off)).unwrap_or(0);
-            let _ = self.guest_write::<u16>(new.wrapping_add(off), v);
+            self.write_out::<u16>(new.wrapping_add(off), v);
         }
-        let _ = self.guest_write::<u32>(new.wrapping_add(DI_HWND_SOURCE), self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)).unwrap_or(0));
+        self.write_out::<u32>(new.wrapping_add(DI_HWND_SOURCE), self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)).unwrap_or(0));
         let keep = (old_n.min(n) * DRAGITEM_SIZE) as usize;
         if let Some(items) = self.guest_read_bytes(pdinfo.wrapping_add(DRAGINFO_SIZE), keep) {
-            let _ = self.guest_write_bytes(new.wrapping_add(DRAGINFO_SIZE), &items);
+            self.write_out_bytes(new.wrapping_add(DRAGINFO_SIZE), &items);
         }
         let freed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -1335,7 +1340,7 @@ impl Loader {
         let Some(base) = self.drag_block_alloc(size) else {
             return self.pm_fail(vcpu, PMERR_INSUFFICIENT_MEMORY);
         };
-        for i in 0..n { let _ = self.guest_write::<u32>(base.wrapping_add(i.wrapping_mul(DRAGTRANSFER_SIZE)), DRAGTRANSFER_SIZE); }
+        for i in 0..n { self.write_out::<u32>(base.wrapping_add(i.wrapping_mul(DRAGTRANSFER_SIZE)), DRAGTRANSFER_SIZE); }
         self.shared.window_mgr.lock_or_recover().drag.transfers.insert(base, n);
         ApiResult::Normal(base)
     }
@@ -1395,7 +1400,7 @@ impl Loader {
         if matches!(msg, DM_RENDER | DM_RENDERCOMPLETE) || pdxfer != 0 {
             let known = self.shared.window_mgr.lock_or_recover().drag.transfers.keys()
                 .any(|&b| pdxfer >= b && pdxfer < b.saturating_add(DRAGTRANSFER_SIZE * MAX_DRAG_TRANSFERS));
-            if known { let _ = self.guest_write::<u16>(pdxfer.wrapping_add(DT_FS_REPLY), 0); }
+            if known { self.write_out::<u16>(pdxfer.wrapping_add(DT_FS_REPLY), 0); }
         }
     }
 
@@ -1514,7 +1519,7 @@ impl Loader {
             wm.drop_pointer_input();
         }
         if self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)) == Some(0) {
-            let _ = self.guest_write::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE), source);
+            self.write_out::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE), source);
         }
         let at = self.shared.window_mgr.lock_or_recover().key_state.pointer;
         {
@@ -1722,13 +1727,13 @@ impl Loader {
                     }
                     sess.awaiting = false;
                     if hwnd != 0 && !sess.never {
-                        let _ = self.guest_write::<i16>(s.pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
-                        let _ = self.guest_write::<i16>(s.pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
+                        self.write_out::<i16>(s.pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
+                        self.write_out::<i16>(s.pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
                         let op = match self.shared.drag_channel.feed.lock_or_recover().op {
                             0 => self.shared.drag_channel.operation(),
                             op => op,
                         };
-                        let _ = self.guest_write::<u16>(s.pdinfo.wrapping_add(DI_OPERATION), op);
+                        self.write_out::<u16>(s.pdinfo.wrapping_add(DI_OPERATION), op);
                         match self.drag_action(hwnd, pid, DM_DRAGOVER, s.pdinfo, pos, local) {
                             Some(a) => { actions.push(a); sess.awaiting = true; }
                             None => { sess.reply = DOR_NEVERDROP; sess.never = true; }
@@ -1747,10 +1752,10 @@ impl Loader {
                         (f.pos, f.op)
                     };
                     if s.target != 0 && s.reply == DOR_DROP {
-                        let _ = self.guest_write::<i16>(s.pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
-                        let _ = self.guest_write::<i16>(s.pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
+                        self.write_out::<i16>(s.pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
+                        self.write_out::<i16>(s.pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
                         // The keys held when the button came up.
-                        if op != 0 { let _ = self.guest_write::<u16>(s.pdinfo.wrapping_add(DI_OPERATION), op); }
+                        if op != 0 { self.write_out::<u16>(s.pdinfo.wrapping_add(DI_OPERATION), op); }
                         let local = if s.target_pid != 0 { (0, 0) } else {
                             self.shared.window_mgr.lock_or_recover().window_under(pos.0, pos.1)
                                 .filter(|w| w.0 == s.target).map_or((0, 0), |w| (w.1, w.2))
@@ -1969,9 +1974,9 @@ impl Loader {
         }).collect();
         // The system is the source: no window of the program's.
         let Some(pdinfo) = self.file_draginfo(tid, &items, 0) else { return 0 };
-        let _ = self.guest_write::<i16>(pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
-        let _ = self.guest_write::<i16>(pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
-        let _ = self.guest_write::<u16>(pdinfo.wrapping_add(DI_OPERATION), DO_DEFAULT);
+        self.write_out::<i16>(pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
+        self.write_out::<i16>(pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
+        self.write_out::<u16>(pdinfo.wrapping_add(DI_OPERATION), DO_DEFAULT);
         pdinfo
     }
 
@@ -2149,11 +2154,11 @@ mod tests {
         let file = |kind: &str| FileItem { path: b"C:\\A.TXT".to_vec(), kind: Some(kind.as_bytes().to_vec()), target: None, dir: false };
         let pd = l.file_draginfo(0, &[file("Plain Text")], 0).unwrap();
         let over = |pd| match l.accepted_files_message(0, win, DM_DRAGOVER, pd) { Some(ApiResult::Normal(v)) => v, other => panic!("{other:?}") };
-        let _ = l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_DEFAULT);
+        l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_DEFAULT).unwrap();
         assert_eq!(over(pd), DOR_DROP | (DO_MOVE as u32) << 16, "the window's default");
-        let _ = l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_COPY);
+        l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_COPY).unwrap();
         assert_eq!(over(pd), DOR_DROP | (DO_COPY as u32) << 16, "the drag's");
-        let _ = l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_LINK);
+        l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_LINK).unwrap();
         assert_eq!(over(pd), DOR_NODROPOP);
         let other = l.file_draginfo(0, &[file("Bitmap")], 0).unwrap();
         assert_eq!(over(other), DOR_NEVERDROP);
@@ -2847,8 +2852,8 @@ mod tests {
         assert_eq!(ok(l.drg_lazy_drag(0, client, pd)), 1);
         let _ = next(&l);
         let pt = 0x9000;
-        let _ = l.guest_write::<i32>(pt, ox + 20);
-        let _ = l.guest_write::<i32>(pt + 4, oy + 30);
+        l.guest_write::<i32>(pt, ox + 20).unwrap();
+        l.guest_write::<i32>(pt + 4, oy + 30).unwrap();
         assert_eq!(ok(l.drg_lazy_drop(0, client, u32::from(DO_MOVE), pt)), 1);
         let s = next(&l).expect("the drop");
         assert!(matches!(s.kind, SentKind::LazyDrag { stage: LAZY_DROP, .. }));

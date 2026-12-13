@@ -732,8 +732,10 @@ impl Loader {
         let before = (msg.hwnd, msg.msg, msg.mp1, msg.mp2);
         self.translate_queued_accelerator(&mut msg);
         if (msg.hwnd, msg.msg, msg.mp1, msg.mp2) != before {
+            // The QMSG was checked before the message was taken
+            // (`next_message`'s callers, ADR-0193 rule 6).
             for (o, v) in [(QMSG_HWND, msg.hwnd), (QMSG_MSG, msg.msg), (QMSG_MP1, msg.mp1), (QMSG_MP2, msg.mp2)] {
-                let _ = self.guest_write::<u32>(pqmsg.wrapping_add(o), v);
+                self.write_out::<u32>(pqmsg.wrapping_add(o), v);
             }
         }
         msg.msg
@@ -866,6 +868,8 @@ pub const QMSG_MP2: u32 = 12;
 pub const QMSG_TIME: u32 = 16;
 pub const QMSG_PTL_X: u32 = 20;
 pub const QMSG_PTL_Y: u32 = 24;
+/// A `QMSG`'s size: the fields above and `reserved`.
+pub const QMSG_BYTES: usize = 32;
 
 #[cfg(test)]
 mod tests {

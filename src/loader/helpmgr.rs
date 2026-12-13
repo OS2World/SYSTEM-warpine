@@ -271,9 +271,11 @@ impl super::Loader {
             let hmod = self.helpinit_field(phinit, cb, HELPINIT_HMOD_HELP_TABLE);
             inst.tables.push(HelpTable::Memory { at: table, hmod });
         }
-        // Success: no error in the structure.
-        if cb >= HELPINIT_RETURN_CODE + 4 {
-            let _ = self.guest_write::<u32>(phinit.wrapping_add(HELPINIT_RETURN_CODE), 0);
+        // Success: no error in the structure, written before the instance
+        // is made (ADR-0193 rule 6).
+        if cb >= HELPINIT_RETURN_CODE + 4 && self.guest_write::<u32>(phinit.wrapping_add(HELPINIT_RETURN_CODE), 0).is_none() {
+            self.pm_error(tid, PMERR_INVALID_PARM);
+            return 0;
         }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let hmq = wm.thread_queue(tid).unwrap_or(0);

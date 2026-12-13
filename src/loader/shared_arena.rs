@@ -694,7 +694,7 @@ impl super::Loader {
         let align = if flag & OBJ_TILE != 0 { TILE_SIZE } else { PAGE };
         Some(match self.arena_alloc_at(name, cb, flag, align)? {
             Ok(addr) => {
-                let _ = self.guest_write::<u32>(ppb, addr);
+                self.write_out::<u32>(ppb, addr);
                 NO_ERROR
             }
             Err(e) => e,
@@ -727,7 +727,7 @@ impl super::Loader {
     pub(super) fn arena_get_named(&self, ppb: u32, name: &str, flag: u32) -> Option<u32> {
         if !self.guest_output_ok(ppb, 4) { return Some(ERROR_INVALID_PARAMETER); }
         Some(match self.arena_get_named_at(name, flag)? {
-            Ok(addr) => { let _ = self.guest_write::<u32>(ppb, addr); NO_ERROR }
+            Ok(addr) => { self.write_out::<u32>(ppb, addr); NO_ERROR }
             Err(e) => e,
         })
     }

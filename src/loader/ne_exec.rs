@@ -217,23 +217,26 @@ impl super::Loader {
                     let old_offset = if is_additive { self.guest_read::<u16>(patch_addr).unwrap_or(0) } else { 0 };
                     let offset_value = old_offset.wrapping_add(target_offset);
 
+                    // Into the segment the loader has just mapped, before the
+                    // program runs: write_out logs a fixup the file placed
+                    // off it.
                     match reloc.source_type {
                         RELOC_FAR_POINTER => {
                             // Write offset:selector (4 bytes)
-                            let _ = self.guest_write::<u16>(patch_addr, offset_value);
-                            let _ = self.guest_write::<u16>(patch_addr.wrapping_add(2), target_selector);
+                            self.write_out::<u16>(patch_addr, offset_value);
+                            self.write_out::<u16>(patch_addr.wrapping_add(2), target_selector);
                         }
                         RELOC_SELECTOR => {
                             // Write just the selector (2 bytes)
-                            let _ = self.guest_write::<u16>(patch_addr, target_selector);
+                            self.write_out::<u16>(patch_addr, target_selector);
                         }
                         RELOC_OFFSET => {
                             // Write just the offset (2 bytes)
-                            let _ = self.guest_write::<u16>(patch_addr, offset_value);
+                            self.write_out::<u16>(patch_addr, offset_value);
                         }
                         RELOC_LOBYTE => {
                             // Write low byte of offset
-                            let _ = self.guest_write::<u8>(patch_addr, offset_value as u8);
+                            self.write_out::<u8>(patch_addr, offset_value as u8);
                         }
                         _ => {
                             warn!("Unknown NE relocation source type: {}", reloc.source_type);
@@ -561,10 +564,13 @@ impl super::Loader {
                     let Some(data) = self.guest_read_buffer(p_buf, cb_buf as usize) else {
                         return ERROR_INVALID_PARAMETER;
                     };
+                    // The count is checked before anything is written
+                    // (ADR-0193 rule 6).
+                    if pcb_written != 0 && !self.guest_output_ok(pcb_written, 2) { return ERROR_INVALID_PARAMETER; }
                     match self.write_handle(hf as u32, &data) {
                         Ok(actual) => {
                             if pcb_written != 0 {
-                                let _ = self.guest_write::<u16>(pcb_written, actual as u16);
+                                self.write_out::<u16>(pcb_written, actual as u16);
                             }
                             0
                         }
@@ -612,11 +618,13 @@ impl super::Loader {
                 // DosQueryHType, in USHORTs.
                 77 => {
                     let (p_flags, p_type, hf) = (read_far_ptr(0), read_far_ptr(4), read_arg16(8));
+                    let out_ok = |p: u32| p == 0 || self.guest_output_ok(p, 2);
                     match self.handle_type(u32::from(hf)) {
                         None => ERROR_INVALID_HANDLE,
+                        Some(_) if !out_ok(p_type) || !out_ok(p_flags) => ERROR_INVALID_PARAMETER,
                         Some((t, a)) => {
-                            if p_type != 0 { let _ = self.guest_write::<u16>(p_type, t as u16); }
-                            if p_flags != 0 { let _ = self.guest_write::<u16>(p_flags, a as u16); }
+                            if p_type != 0 { self.write_out::<u16>(p_type, t as u16); }
+                            if p_flags != 0 { self.write_out::<u16>(p_flags, a as u16); }
                             0
                         }
                     }
@@ -626,8 +634,12 @@ impl super::Loader {
                 130 => {
                     let (p_len, p_list, length) = (read_far_ptr(0), read_far_ptr(4), read_arg16(8));
                     let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed) as u16;
-                    if p_list != 0 && length >= 2 { let _ = self.guest_write::<u16>(p_list, cp); }
-                    if p_len != 0 { let _ = self.guest_write::<u16>(p_len, 2); }
+                    let list = p_list != 0 && length >= 2;
+                    if (list && !self.guest_output_ok(p_list, 2)) || (p_len != 0 && !self.guest_output_ok(p_len, 2)) {
+                        return ERROR_INVALID_PARAMETER;
+                    }
+                    if list { self.write_out::<u16>(p_list, cp); }
+                    if p_len != 0 { self.write_out::<u16>(p_len, 2); }
                     0
                 }
                 // DosGetHugeShift(pShift:far) — ordinal 41: the selectors of

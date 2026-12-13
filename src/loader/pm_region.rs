@@ -520,6 +520,9 @@ impl Loader {
     }
 
     fn gpi_set_clip_region(&self, tid: u32, hps: u32, hrgn: u32, pold: u32) -> u32 {
+        // The old region's handle goes there: checked before the clip
+        // changes (ADR-0193 rule 6).
+        if pold != 0 && !self.guest_output_ok(pold, 4) { return self.fail_with(tid, PMERR_INVALID_PARAMETERS); }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let err = match wm.ps_map.get(&hps) {
             None => Some(PMERR_INV_HPS),
@@ -529,7 +532,7 @@ impl Loader {
         };
         if let Some(e) = err {
             drop(wm);
-            if pold != 0 { let _ = self.guest_write::<u32>(pold, HRGN_ERROR); }
+            if pold != 0 { self.write_out::<u32>(pold, HRGN_ERROR); }
             return self.fail_with(tid, e);
         }
         let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.fail_with(tid, PMERR_INV_HPS) };
@@ -538,7 +541,7 @@ impl Loader {
         wm.refresh_clip(hps);
         let c = rgn_value(wm.effective_clip(hps).complexity());
         drop(wm);
-        if pold != 0 { let _ = self.guest_write::<u32>(pold, old); }
+        if pold != 0 { self.write_out::<u32>(pold, old); }
         c
     }
 

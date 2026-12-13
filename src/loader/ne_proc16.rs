@@ -43,17 +43,21 @@ impl super::Loader {
         let Some(block) = self.shared.mem_mgr.lock_or_recover().alloc(OUT_BLOCK) else {
             return ERROR_NOT_ENOUGH_MEMORY;
         };
-        let _ = self.guest_write_bytes(block, &[0; OUT_BLOCK as usize]);
+        // Warpine's own block, just taken.
+        self.write_out_bytes(block, &[0; OUT_BLOCK as usize]);
         let rc = f(block);
         self.shared.mem_mgr.lock_or_recover().free(block);
         rc
     }
 
-    /// Copy the ULONG at `from` to the USHORT at `to` (when `to` is given).
+    /// Copy the ULONG at `from` to the USHORT at `to` (when `to` is given),
+    /// after the 32-bit call it wraps acted: `write_out` logs a `to` that
+    /// cannot take it (a call whose effect would be lost checks `to` first,
+    /// ADR-0193 rule 6).
     pub(crate) fn narrow16(&self, from: u32, to: u32) {
         if to != 0 {
             let v = self.guest_read::<u32>(from).unwrap_or(0);
-            let _ = self.guest_write::<u16>(to, v as u16);
+            self.write_out::<u16>(to, v as u16);
         }
     }
 

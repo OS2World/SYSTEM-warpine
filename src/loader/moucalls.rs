@@ -110,6 +110,8 @@ const PTRSHAPE_COL: u32 = 2;
 const PTRSHAPE_ROW: u32 = 4;
 const PTRSHAPE_COLHOT: u32 = 6;
 const PTRSHAPE_ROWHOT: u32 = 8;
+/// Size of `PTRSHAPE` (cb, col, row, colHot, rowHot).
+const PTRSHAPE_SIZE: usize = 10;
 
 /// One `MOUEVENTINFO`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -623,7 +625,8 @@ impl super::Loader {
             Some(MOU_WAIT) => true,
             _ => return self.mou_with(hmou, |_| Err(ERROR_MOUSE_INV_PARMS)),
         };
-        if p_event == 0 || self.guest_read_bytes(p_event, MOUEVENTINFO_SIZE as usize).is_none() {
+        // Checked as an output before an event is taken (ADR-0193 rule 6).
+        if p_event == 0 || !self.guest_output_ok(p_event, MOUEVENTINFO_SIZE as usize) {
             return self.mou_with(hmou, |_| Err(ERROR_MOUSE_INV_PARMS));
         }
         let mut mou = self.shared.mou_mgr.lock_or_recover();
@@ -647,14 +650,14 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// Write a packed MOUEVENTINFO (checked by the caller to be in guest memory).
+    /// Write a packed MOUEVENTINFO (checked by the caller as an output).
     fn write_mou_event(&self, p: u32, ev: MouEvent) {
         let mut rec = [0u8; MOUEVENTINFO_SIZE as usize];
         rec[0..2].copy_from_slice(&ev.fs.to_le_bytes());
         rec[2..6].copy_from_slice(&ev.time.to_le_bytes());
         rec[6..8].copy_from_slice(&ev.row.to_le_bytes());
         rec[8..10].copy_from_slice(&ev.col.to_le_bytes());
-        let _ = self.guest_write_bytes(p, &rec);
+        self.write_out_bytes(p, &rec);
     }
 
     /// MouRemovePtr (ordinal 18): read NOPTRRECT.
@@ -677,10 +680,11 @@ impl super::Loader {
         let Some(cb) = self.guest_read::<u16>(p_shape.wrapping_add(PTRSHAPE_CB)) else { return ERROR_MOUSE_INV_PARMS };
         let fields = [(PTRSHAPE_CB, MOU_TEXT_SHAPE_LEN), (PTRSHAPE_COL, 1), (PTRSHAPE_ROW, 1),
                       (PTRSHAPE_COLHOT, col_hot), (PTRSHAPE_ROWHOT, row_hot)];
-        if self.guest_read_bytes(p_shape, 10).is_none() { return ERROR_MOUSE_INV_PARMS; }
+        // PTRSHAPE is written back: checked as an output (ADR-0193 rule 6).
+        if !self.guest_output_ok(p_shape, PTRSHAPE_SIZE) { return ERROR_MOUSE_INV_PARMS; }
         if cb < MOU_TEXT_SHAPE_LEN {
             // Too small: report the size needed.
-            let _ = self.guest_write::<u16>(p_shape.wrapping_add(PTRSHAPE_CB), MOU_TEXT_SHAPE_LEN);
+            self.write_out::<u16>(p_shape.wrapping_add(PTRSHAPE_CB), MOU_TEXT_SHAPE_LEN);
             return ERROR_MOUSE_INV_PARMS;
         }
         let mut img = [0u8; MOU_TEXT_SHAPE_LEN as usize];
@@ -688,7 +692,7 @@ impl super::Loader {
         img[2..4].copy_from_slice(&xor_mask.to_le_bytes());
         if p_buf == 0 || self.guest_write_bytes(p_buf, &img).is_none() { return ERROR_MOUSE_INV_PARMS; }
         for (off, v) in fields {
-            let _ = self.guest_write::<u16>(p_shape.wrapping_add(off), v);
+            self.write_out::<u16>(p_shape.wrapping_add(off), v);
         }
         NO_ERROR
     }

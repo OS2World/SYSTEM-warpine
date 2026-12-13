@@ -46,6 +46,13 @@ impl super::Loader {
     /// semaphore cleared.
     fn async_io16(&self, write: bool, a: &NeArgs) -> u32 {
         let (p_count, cb, buf, p_err, hsem, hf) = (a.far(0), a.w(4), a.far(6), a.far(10), a.d(14), a.w(18));
+        // The error word and the RAM semaphore are written after the I/O:
+        // both checked before it (ADR-0193 rule 6).
+        let (sel, off) = ((hsem >> 16) as u16, hsem & 0xFFFF);
+        let sem_at = (sel & !3 != 0).then(|| self.gdt_entry_base(sel).wrapping_add(off));
+        if (p_err != 0 && !self.guest_output_ok(p_err, 2)) || sem_at.is_some_and(|at| !self.guest_output_ok(at, 4)) {
+            return ERROR_INVALID_PARAMETER;
+        }
         let rc = self.with_scratch(|s| {
             let rc = if write {
                 self.dos_write(u32::from(hf), buf, u32::from(cb), s + S_OUT1)
@@ -55,11 +62,10 @@ impl super::Loader {
             self.narrow16(s + S_OUT1, p_count);
             rc
         }).unwrap_or(ERROR_NOT_ENOUGH_MEMORY);
-        if p_err != 0 { let _ = self.guest_write::<u16>(p_err, rc as u16); }
+        if p_err != 0 { self.write_out::<u16>(p_err, rc as u16); }
         // The RAM semaphore (a far pointer) is clear once the I/O is done.
-        let (sel, off) = ((hsem >> 16) as u16, hsem & 0xFFFF);
-        if sel & !3 != 0 {
-            let _ = self.guest_write::<u32>(self.gdt_entry_base(sel).wrapping_add(off), 0);
+        if let Some(at) = sem_at {
+            self.write_out::<u32>(at, 0);
             self.shared.sem16.notify();
         }
         NO_ERROR
@@ -68,9 +74,17 @@ impl super::Loader {
     /// `DosFileIO(HFILE, PBYTE cmds, USHORT cb, PLONG pErrOffset)`.
     fn file_io16(&self, hf: u16, cmds: u32, cb: u16, p_err: u32) -> u32 {
         let Some(list) = self.guest_read_bytes(cmds, usize::from(cb).min(MAX_FILE_IO)) else { return ERROR_INVALID_PARAMETER };
+        // The error offset and the list (new positions and counts are
+        // written into it) are outputs: checked before any command runs.
+        if (p_err != 0 && !self.guest_output_ok(p_err, 4)) || (!list.is_empty() && !self.guest_output_ok(cmds, list.len())) {
+            return ERROR_INVALID_PARAMETER;
+        }
         let parsed = match parse_file_io(&list) {
             Ok(c) => c,
-            Err(at) => { let _ = self.guest_write::<u32>(p_err, at as u32); return ERROR_INVALID_PARAMETER; }
+            Err(at) => {
+                if p_err != 0 { self.write_out::<u32>(p_err, at as u32); }
+                return ERROR_INVALID_PARAMETER;
+            }
         };
         let hf = u32::from(hf);
         for (at, cmd) in parsed {
@@ -78,7 +92,7 @@ impl super::Loader {
                 FileIoCmd::Lock { timeout, ranges } => {
                     for &(_, start, len) in ranges {
                         let lock = [start.to_le_bytes(), len.to_le_bytes()].concat();
-                        let _ = self.guest_write_bytes(s.wrapping_add(S_BUF), &[[0u8; 8].as_slice(), &lock].concat());
+                        self.write_out_bytes(s.wrapping_add(S_BUF), &[[0u8; 8].as_slice(), &lock].concat());
                         let rc = self.dos_set_file_locks(hf, s + S_BUF, s + S_BUF + 8, *timeout, 0);
                         if rc != NO_ERROR { return rc; }
                     }
@@ -87,7 +101,7 @@ impl super::Loader {
                 FileIoCmd::Unlock { ranges } => {
                     for &(start, len) in ranges {
                         let unlock = [start.to_le_bytes(), len.to_le_bytes()].concat();
-                        let _ = self.guest_write_bytes(s.wrapping_add(S_BUF), &[unlock.as_slice(), &[0u8; 8]].concat());
+                        self.write_out_bytes(s.wrapping_add(S_BUF), &[unlock.as_slice(), &[0u8; 8]].concat());
                         let rc = self.dos_set_file_locks(hf, s + S_BUF, s + S_BUF + 8, 0, 0);
                         if rc != NO_ERROR { return rc; }
                     }
@@ -96,7 +110,7 @@ impl super::Loader {
                 FileIoCmd::Seek { method, distance, new_position_at } => {
                     let rc = self.dos_set_file_ptr(hf, *distance, u32::from(*method), s + S_OUT1);
                     let pos = self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0);
-                    let _ = self.guest_write::<u32>(cmds.wrapping_add(*new_position_at as u32), pos);
+                    self.write_out::<u32>(cmds.wrapping_add(*new_position_at as u32), pos);
                     rc
                 }
                 FileIoCmd::Read { buffer, len, actual_at } | FileIoCmd::Write { buffer, len, actual_at } => {
@@ -111,7 +125,7 @@ impl super::Loader {
                 }
             }).unwrap_or(ERROR_NOT_ENOUGH_MEMORY);
             if rc != NO_ERROR {
-                let _ = self.guest_write::<u32>(p_err, at as u32);
+                if p_err != 0 { self.write_out::<u32>(p_err, at as u32); }
                 return rc;
             }
         }
@@ -123,8 +137,10 @@ impl super::Loader {
     fn q_fs_attach16(&self, a: &NeArgs) -> u32 {
         let (p_cb, buf, level, ordinal, dev) = (a.far(4), a.far(8), a.w(12), a.w(14), a.far(16));
         let room = self.guest_read::<u16>(p_cb).unwrap_or(0);
+        if !self.guest_output_ok(p_cb, 2) { return ERROR_INVALID_PARAMETER; }
         self.with_scratch(|s| {
-            let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), S_BUF_LEN);
+            // Warpine's scratch block.
+            self.write_out::<u32>(s.wrapping_add(S_OUT1), S_BUF_LEN);
             let rc = self.dos_query_fs_attach(dev, u32::from(ordinal), u32::from(level), s + S_BUF, s + S_OUT1);
             if rc != NO_ERROR { return rc; }
             let r = |o: u32| self.guest_read::<u16>(s.wrapping_add(S_BUF).wrapping_add(o)).unwrap_or(0);
@@ -136,7 +152,7 @@ impl super::Loader {
             let out = [kind.to_le_bytes().to_vec(), cb_name.to_le_bytes().to_vec(), bytes(name_at, cb_name), vec![0],
                        cb_fsd.to_le_bytes().to_vec(), bytes(fsd_at, cb_fsd), vec![0],
                        cb_data.to_le_bytes().to_vec(), bytes(data_at, cb_data)].concat();
-            let _ = self.guest_write::<u16>(p_cb, out.len() as u16);
+            self.write_out::<u16>(p_cb, out.len() as u16);
             if out.len() > usize::from(room) { return ERROR_BUFFER_OVERFLOW; }
             if self.guest_write_bytes(buf, &out).is_none() { ERROR_INVALID_PARAMETER } else { NO_ERROR }
         }).unwrap_or(ERROR_NOT_ENOUGH_MEMORY)
@@ -198,9 +214,11 @@ impl super::Loader {
             // DosSetVec(USHORT vec, PFN routine, PFN FAR *prev)
             89 => {
                 let (p_prev, routine, vec) = (a.far(0), a.d(4), a.w(8));
+                // Checked before the vector changes (ADR-0193 rule 6).
+                if p_prev != 0 && !self.guest_output_ok(p_prev, 4) { return Some(ERROR_INVALID_PARAMETER); }
                 let mut vectors = self.shared.ne_vectors.lock_or_recover();
                 let prev = vectors.insert(vec, routine).unwrap_or(0);
-                if p_prev != 0 { let _ = self.guest_write::<u32>(p_prev, prev); }
+                if p_prev != 0 { self.write_out::<u32>(p_prev, prev); }
                 NO_ERROR
             }
             // DosR2StackRealloc(USHORT)

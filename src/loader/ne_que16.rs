@@ -26,13 +26,22 @@ const COUNTRYINFO32: u32 = 44;
 const CTRY_REST: usize = 32;
 
 impl super::Loader {
-    /// A 16-bit `COUNTRYCODE` at `p` as a 32-bit one at `to` (0 stays 0).
+    /// A 16-bit `COUNTRYCODE` at `p` as a 32-bit one at `to` (Warpine's
+    /// scratch block; 0 stays 0).
     fn country_code32(&self, p: u32, to: u32) -> u32 {
         if p == 0 { return 0; }
         let (c, cp) = (self.guest_read::<u16>(p).unwrap_or(0), self.guest_read::<u16>(p.wrapping_add(2)).unwrap_or(0));
-        let _ = self.guest_write::<u32>(to, u32::from(c));
-        let _ = self.guest_write::<u32>(to.wrapping_add(4), u32::from(cp));
+        self.write_out::<u32>(to, u32::from(c));
+        self.write_out::<u32>(to.wrapping_add(4), u32::from(cp));
         to
+    }
+
+    /// Whether the 16-bit results of a queue read or peek can be written
+    /// (`REQUESTDATA`, count, far data pointer, priority; each when given):
+    /// checked before the element is taken (ADR-0193 rule 6), as a read
+    /// removes it.
+    fn queue_outputs16_ok(&self, p_req: u32, p_cb: u32, pp_buf: u32, p_pri: u32) -> bool {
+        [(p_req, 4), (p_cb, 2), (pp_buf, 4), (p_pri, 1)].iter().all(|&(p, n)| p == 0 || self.guest_output_ok(p, n))
     }
 
     /// After a 32-bit queue read or peek into the scratch block (data
@@ -53,16 +62,17 @@ impl super::Loader {
         let rc = self.dos_alloc_seg16(len.max(1) as u16, s + S_BUF + 12, 0);
         if rc != NO_ERROR { return rc; }
         let sel = self.guest_read::<u16>(s.wrapping_add(S_BUF).wrapping_add(12)).unwrap_or(0);
-        let _ = self.guest_write_bytes(self.gdt_entry_base(sel), &data);
-        if pp_buf != 0 { let _ = self.guest_write::<u32>(pp_buf, u32::from(sel) << 16); }
+        // The segment just allocated; the outputs checked before the read.
+        self.write_out_bytes(self.gdt_entry_base(sel), &data);
+        if pp_buf != 0 { self.write_out::<u32>(pp_buf, u32::from(sel) << 16); }
         self.put16(p_cb, len);
         if p_req != 0 {
             let pid = self.guest_read::<u32>(s.wrapping_add(S_BUF)).unwrap_or(0);
             let event = self.guest_read::<u32>(s.wrapping_add(S_BUF).wrapping_add(4)).unwrap_or(0);
-            let _ = self.guest_write::<u16>(p_req, pid as u16);
-            let _ = self.guest_write::<u16>(p_req.wrapping_add(2), event as u16);
+            self.write_out::<u16>(p_req, pid as u16);
+            self.write_out::<u16>(p_req.wrapping_add(2), event as u16);
         }
-        if p_pri != 0 { let _ = self.guest_write::<u8>(p_pri, self.guest_read::<u8>(s.wrapping_add(S_BUF).wrapping_add(8)).unwrap_or(0)); }
+        if p_pri != 0 { self.write_out::<u8>(p_pri, self.guest_read::<u8>(s.wrapping_add(S_BUF).wrapping_add(8)).unwrap_or(0)); }
         NO_ERROR
     }
 
@@ -73,6 +83,7 @@ impl super::Loader {
             // UCHAR wait, PBYTE pri, HSEM)
             1 => {
                 let (p_pri, wait, elem, pp_buf, p_cb, p_req, hq) = (a.far(4), a.w(8), a.w(10), a.far(12), a.far(16), a.far(20), a.w(24));
+                if !self.queue_outputs16_ok(p_req, p_cb, pp_buf, p_pri) { return Some(ERROR_INVALID_PARAMETER); }
                 self.with_scratch(|s| {
                     let rc = self.dos_read_queue(u32::from(hq), s + S_BUF, s + S_OUT2, s + S_OUT1, u32::from(elem), u32::from(wait & 0xFF), s + S_BUF + 8, 0);
                     if rc != NO_ERROR { return rc; }
@@ -95,9 +106,12 @@ impl super::Loader {
             // UCHAR wait, PBYTE pri, ULONG sem)
             5 => {
                 let (p_pri, wait, p_elem, pp_buf, p_cb, p_req, hq) = (a.far(4), a.w(8), a.far(10), a.far(14), a.far(18), a.far(22), a.w(26));
+                if !self.queue_outputs16_ok(p_req, p_cb, pp_buf, p_pri) || (p_elem != 0 && !self.guest_output_ok(p_elem, 2)) {
+                    return Some(ERROR_INVALID_PARAMETER);
+                }
                 self.with_scratch(|s| {
                     let after = if p_elem != 0 { self.guest_read::<u16>(p_elem).unwrap_or(0) } else { 0 };
-                    let _ = self.guest_write::<u32>(s.wrapping_add(S_BUF).wrapping_add(16), u32::from(after));
+                    self.write_out::<u32>(s.wrapping_add(S_BUF).wrapping_add(16), u32::from(after));
                     let rc = self.dos_peek_queue(u32::from(hq), s + S_BUF, s + S_OUT2, s + S_OUT1, s + S_BUF + 16, u32::from(wait & 0xFF), s + S_BUF + 8);
                     if rc != NO_ERROR { return rc; }
                     self.narrow16(s + S_BUF + 16, p_elem);

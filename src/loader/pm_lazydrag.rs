@@ -280,7 +280,7 @@ impl Loader {
             Err(code) => self.pm_fail(vcpu, code),
             Ok(again) => {
                 if self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)) == Some(0) {
-                    let _ = self.guest_write::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE), source);
+                    self.write_out::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE), source);
                 }
                 if !again { self.show_lazy_pointer(true); }
                 ApiResult::Normal(1)
@@ -359,11 +359,11 @@ impl Loader {
         if !known { return None; }
         let msg = match stage { LAZY_OVER => DM_DRAGOVER, LAZY_DROP => DM_DROP, _ => DM_DRAGLEAVE };
         if msg != DM_DRAGLEAVE {
-            let _ = self.guest_write::<i16>(pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
-            let _ = self.guest_write::<i16>(pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
+            self.write_out::<i16>(pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
+            self.write_out::<i16>(pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
         }
         if msg == DM_DROP && op != DO_DEFAULT {
-            let _ = self.guest_write::<u16>(pdinfo.wrapping_add(DI_OPERATION), op);
+            self.write_out::<u16>(pdinfo.wrapping_add(DI_OPERATION), op);
         }
         self.drag_step(hwnd, msg, pdinfo, pos, local, true)
     }

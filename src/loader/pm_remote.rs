@@ -350,14 +350,15 @@ impl Loader {
     }
 
     /// Text in the calling thread's codepage, written as `WinQueryWindowText`
-    /// does: at most `cch_max - 1` bytes and a null. Returns the bytes copied.
+    /// does: at most `cch_max - 1` bytes and a null. Returns the bytes copied;
+    /// 0 with `PMERR_INVALID_PARAMETERS` when the buffer cannot take them.
     fn write_text(&self, tid: u32, text: &str, cch_max: usize, buf: u32) -> u32 {
-        let bytes = super::codepage::cp_encode(text, self.thread_codepage(tid));
-        let n = bytes.len().min(cch_max.saturating_sub(1));
         if cch_max == 0 || buf == 0 { return 0; }
-        let _ = self.guest_write_bytes(buf, &bytes[..n]);
-        let _ = self.guest_write::<u8>(buf.wrapping_add(n as u32), 0);
-        n as u32
+        let bytes = super::codepage::cp_encode(text, self.thread_codepage(tid));
+        self.write_text_out(buf, cch_max, &bytes).unwrap_or_else(|| {
+            self.pm_error(tid, PMERR_INVALID_PARAMETERS);
+            0
+        })
     }
 
     fn remote_call(&self, tid: u32, ordinal: u32, hwnd: u32, arg: &dyn Fn(u64) -> u32) -> ApiResult {
@@ -405,8 +406,9 @@ impl Loader {
                 let prcl = arg(8);
                 let Some(i) = self.describe_remote(tid, hwnd) else { return done(false) };
                 if prcl != 0 {
-                    for (n, w) in [0, 0, i.cx, i.cy].iter().enumerate() {
-                        let _ = self.guest_write::<i32>(prcl.wrapping_add((n as u32).wrapping_mul(4)), *w);
+                    let rect: Vec<u8> = [0, 0, i.cx, i.cy].iter().flat_map(|v: &i32| v.to_le_bytes()).collect();
+                    if self.guest_write_bytes(prcl, &rect).is_none() {
+                        return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
                     }
                 }
                 done(true)

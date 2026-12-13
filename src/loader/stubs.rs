@@ -202,11 +202,12 @@ impl super::Loader {
         let Some(name) = super::shared_arena::canonical_name(&raw) else {
             return ERROR_INVALID_NAME;
         };
+        if !self.guest_output_ok(ppb, 4) { return ERROR_INVALID_PARAMETER; }
         if let Some(r) = self.arena_get_named(ppb, &name, flag) {
             return r;
         }
         if let Some(addr) = self.shared.shmem_mgr.lock_or_recover().find_by_name(&name) {
-            let _ = self.guest_write::<u32>(ppb, addr);
+            self.write_out::<u32>(ppb, addr);
             NO_ERROR
         } else {
             ERROR_FILE_NOT_FOUND
@@ -330,27 +331,35 @@ impl super::Loader {
         let locale = &self.shared.locale;
         let info_size = 44u32; // Full Watcom COUNTRYINFO size (including reserved fields)
         let write_size = cb.min(info_size);
-        if p_ctry_info != 0 && write_size > 0 {
-            // Zero-fill only the bytes we're allowed to write
-            for i in 0..write_size {
-                let _ = self.guest_write::<u8>(p_ctry_info.wrapping_add(i), 0);
-            }
-            // Write fields from host locale, only if they fit within cb
-            if write_size >= 4 { let _ = self.guest_write::<u32>(p_ctry_info, locale.country); }
-            if write_size >= 8 { let _ = self.guest_write::<u32>(p_ctry_info.wrapping_add(4), self.nls_codepage(p_ctry_code)); }
-            if write_size >= 12 { let _ = self.guest_write::<u32>(p_ctry_info.wrapping_add(8), locale.date_fmt); }
-            if write_size >= 17 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(12), &locale.currency); }
-            if write_size >= 19 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(17), &[locale.thousands_sep, 0]); }
-            if write_size >= 21 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(19), &[locale.decimal_sep, 0]); }
-            if write_size >= 23 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(21), &[locale.date_sep, 0]); }
-            if write_size >= 25 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(23), &[locale.time_sep, 0]); }
-            if write_size >= 26 { let _ = self.guest_write::<u8>(p_ctry_info.wrapping_add(25), locale.currency_fmt); }
-            if write_size >= 27 { let _ = self.guest_write::<u8>(p_ctry_info.wrapping_add(26), locale.decimal_places); }
-            if write_size >= 28 { let _ = self.guest_write::<u8>(p_ctry_info.wrapping_add(27), locale.time_fmt); }
-            if write_size >= 34 { let _ = self.guest_write_bytes(p_ctry_info.wrapping_add(32), &[locale.data_sep, 0]); }
+        // Both outputs are checked first, and the structure written once
+        // (ADR-0193 rule 6).
+        let info_len = if p_ctry_info != 0 { write_size as usize } else { 0 };
+        if (info_len > 0 && !self.guest_output_ok(p_ctry_info, info_len)) || (pcb_actual != 0 && !self.guest_output_ok(pcb_actual, 4)) {
+            return ERROR_INVALID_PARAMETER;
+        }
+        if info_len > 0 {
+            // Zeros, and each field from the host locale only if it fits
+            // whole within cb.
+            let mut info = vec![0u8; info_len];
+            let mut put = |at: usize, bytes: &[u8]| {
+                if let Some(slot) = info.get_mut(at..at + bytes.len()) { slot.copy_from_slice(bytes); }
+            };
+            put(0, &locale.country.to_le_bytes());
+            put(4, &self.nls_codepage(p_ctry_code).to_le_bytes());
+            put(8, &locale.date_fmt.to_le_bytes());
+            put(12, &locale.currency);
+            put(17, &[locale.thousands_sep, 0]);
+            put(19, &[locale.decimal_sep, 0]);
+            put(21, &[locale.date_sep, 0]);
+            put(23, &[locale.time_sep, 0]);
+            put(25, &[locale.currency_fmt]);
+            put(26, &[locale.decimal_places]);
+            put(27, &[locale.time_fmt]);
+            put(32, &[locale.data_sep, 0]);
+            self.write_out_bytes(p_ctry_info, &info);
         }
         if pcb_actual != 0 {
-            let _ = self.guest_write::<u32>(pcb_actual, if p_ctry_info != 0 { write_size } else { 0 });
+            self.write_out::<u32>(pcb_actual, if p_ctry_info != 0 { write_size } else { 0 });
         }
         NO_ERROR
     }
@@ -369,7 +378,7 @@ impl super::Loader {
         debug!("  DosMapCase(cb={}, pStr=0x{:08X})", cb, p_str);
         if p_str != 0 {
             let cp = self.nls_codepage(p_ctry_code);
-            self.map_case_guest_buf(p_str, cb, cp);
+            if !self.map_case_guest_buf(p_str, cb, cp) { return ERROR_INVALID_PARAMETER; }
         }
         NO_ERROR
     }
@@ -381,45 +390,18 @@ impl super::Loader {
     /// following trail byte is consumed as a pair, decoded to Unicode, uppercased
     /// (1:1 only), and re-encoded; the pair index advances by 2.  An orphaned lead
     /// byte at the end of the buffer is left unchanged.
-    pub fn map_case_guest_buf(&self, p_str: u32, cb: u32, cp: u32) {
-        use super::codepage::{cp_map_case_upper, decode_dbcs};
-        use super::locale::is_dbcs_lead_byte;
-
-        // Keep `p_str + i` (and `+ 1`) from overflowing near the top of
-        // the address space; reads there fail anyway.
-        let cb = cb.min(u32::MAX - p_str);
-        let mut i = 0u32;
-        while i < cb {
-            let Some(b) = self.guest_read::<u8>(p_str.wrapping_add(i)) else { break };
-
-            if is_dbcs_lead_byte(b, cp) && i + 1 < cb {
-                // DBCS pair: read trail byte and attempt Unicode case mapping.
-                if let Some(trail) = self.guest_read::<u8>(p_str.wrapping_add(i).wrapping_add(1)) {
-                    let ch = decode_dbcs(b, trail, cp);
-                    if ch != '\u{FFFD}' {
-                        let mut upper_it = ch.to_uppercase();
-                        let upper_ch = upper_it.next().unwrap_or(ch);
-                        let is_single = upper_it.next().is_none();
-                        if is_single && upper_ch != ch {
-                            let encoded = super::codepage::cp_encode(&upper_ch.to_string(), cp);
-                            if encoded.len() == 2 {
-                                let _ = self.guest_write::<u8>(p_str.wrapping_add(i), encoded[0]);
-                                let _ = self.guest_write::<u8>(p_str.wrapping_add(i).wrapping_add(1), encoded[1]);
-                            }
-                        }
-                    }
-                    i += 2;
-                    continue;
-                }
-            }
-
-            // SBCS byte (or orphaned DBCS lead at end of buffer).
-            let upper = cp_map_case_upper(b, cp);
-            if upper != b {
-                let _ = self.guest_write::<u8>(p_str.wrapping_add(i), upper);
-            }
-            i += 1;
-        }
+    ///
+    /// The whole buffer must be readable and writable, else nothing is
+    /// changed and the result is false (ADR-0193 rule 6: a byte-by-byte
+    /// pass stopped at the first bad byte, having changed those before).
+    pub fn map_case_guest_buf(&self, p_str: u32, cb: u32, cp: u32) -> bool {
+        let len = cb as usize;
+        if len == 0 { return true; }
+        if !self.guest_output_ok(p_str, len) { return false; }
+        let Some(mut buf) = self.guest_read_buffer(p_str, len) else { return false };
+        map_case_bytes(&mut buf, cp);
+        self.write_out_bytes(p_str, &buf);
+        true
     }
 
     // ── Step 4: Module Loading Stubs ──
@@ -440,6 +422,13 @@ impl super::Loader {
         use std::collections::HashMap;
         let name = self.read_guest_string(psz_mod_name);
         debug!("  DosLoadModule('{}')", name);
+        // Both outputs are checked before a module is loaded or counted
+        // (ADR-0193 rule 6): its handle, written now or after its
+        // _DLL_InitTerm, and the failing name's buffer.
+        if (phmod != 0 && !self.guest_output_ok(phmod, 4))
+            || (psz_fail_name != 0 && cb_fail_name > 0 && !self.guest_output_ok(psz_fail_name, cb_fail_name as usize)) {
+            return ApiResult::Normal(ERROR_INVALID_PARAMETER);
+        }
 
         // Builtin modules (UCONV, MDM, VIOCALLS, …) have no real DLL file on the
         // host.  Register a synthetic handle so DosQueryProcAddr can resolve their
@@ -452,7 +441,7 @@ impl super::Loader {
             if let Some(existing) = dll_mgr.find_by_name(stem) {
                 let h = existing.handle;
                 drop(dll_mgr);
-                if phmod != 0 { let _ = self.guest_write::<u32>(phmod, h); }
+                if phmod != 0 { self.write_out::<u32>(phmod, h); }
                 return ApiResult::Normal(NO_ERROR);
             }
             let h = dll_mgr.alloc_handle();
@@ -469,7 +458,7 @@ impl super::Loader {
             });
             drop(dll_mgr);
             debug!("  DosLoadModule: registered builtin '{}' as hmod={:#x}", stem, h);
-            if phmod != 0 { let _ = self.guest_write::<u32>(phmod, h); }
+            if phmod != 0 { self.write_out::<u32>(phmod, h); }
             return ApiResult::Normal(NO_ERROR);
         }
 
@@ -499,7 +488,7 @@ impl super::Loader {
                     debug!("  DosLoadModule: injecting _DLL_InitTerm(hmod={:#x}, 0) at 0x{:08X}", h, addr);
                     ApiResult::CallGuest { addr, hmod: h, phmod, object_bases: vec![] }
                 } else {
-                    if phmod != 0 { let _ = self.guest_write::<u32>(phmod, h); }
+                    if phmod != 0 { self.write_out::<u32>(phmod, h); }
                     ApiResult::Normal(NO_ERROR)
                 }
             }
@@ -508,10 +497,11 @@ impl super::Loader {
                 if psz_fail_name != 0 && cb_fail_name > 0 {
                     let bytes = name.as_bytes();
                     let copy_len = bytes.len().min(cb_fail_name as usize - 1);
-                    let _ = self.guest_write_bytes(psz_fail_name, &bytes[..copy_len]);
-                    let _ = self.guest_write::<u8>(psz_fail_name.wrapping_add(copy_len as u32), 0);
+                    let mut out = bytes[..copy_len].to_vec();
+                    out.push(0);
+                    self.write_out_bytes(psz_fail_name, &out);
                 }
-                if phmod != 0 { let _ = self.guest_write::<u32>(phmod, 0); }
+                if phmod != 0 { self.write_out::<u32>(phmod, 0); }
                 ApiResult::Normal(ERROR_MOD_NOT_FOUND)
             }
         }
@@ -558,6 +548,7 @@ impl super::Loader {
     pub fn dos_query_module_handle(&self, psz_mod_name: u32, phmod: u32) -> u32 {
         let name = self.read_guest_string(psz_mod_name);
         debug!("  DosQueryModuleHandle('{}')", name);
+        if phmod != 0 && !self.guest_output_ok(phmod, 4) { return ERROR_INVALID_PARAMETER; }
         // A built-in module is always loaded, as OS/2's system DLLs are: it
         // gets its handle on first use (ADR-0086).
         let upper = name.to_ascii_uppercase();
@@ -570,10 +561,10 @@ impl super::Loader {
         }
         let dll_mgr = self.shared.dll_mgr.lock_or_recover();
         if let Some(dll) = dll_mgr.find_by_name(&name) {
-            if phmod != 0 { let _ = self.guest_write::<u32>(phmod, dll.handle); }
+            if phmod != 0 { self.write_out::<u32>(phmod, dll.handle); }
             NO_ERROR
         } else {
-            if phmod != 0 { let _ = self.guest_write::<u32>(phmod, 0); }
+            if phmod != 0 { self.write_out::<u32>(phmod, 0); }
             ERROR_MOD_NOT_FOUND
         }
     }
@@ -582,6 +573,7 @@ impl super::Loader {
     pub fn dos_query_proc_addr(&self, hmod: u32, ordinal: u32, psz_name: u32, p_pfn: u32) -> u32 {
         let name = if psz_name != 0 { self.read_guest_string(psz_name) } else { String::new() };
         debug!("  DosQueryProcAddr(hmod={:#x}, ord={}, name='{}')", hmod, ordinal, name);
+        if p_pfn != 0 && !self.guest_output_ok(p_pfn, 4) { return ERROR_INVALID_PARAMETER; }
 
         let (maybe_name, maybe_addr) = {
             let dll_mgr = self.shared.dll_mgr.lock_or_recover();
@@ -629,10 +621,10 @@ impl super::Loader {
         };
 
         if let Some(guest_addr) = addr {
-            if p_pfn != 0 { let _ = self.guest_write::<u32>(p_pfn, guest_addr); }
+            if p_pfn != 0 { self.write_out::<u32>(p_pfn, guest_addr); }
             NO_ERROR
         } else {
-            if p_pfn != 0 { let _ = self.guest_write::<u32>(p_pfn, 0); }
+            if p_pfn != 0 { self.write_out::<u32>(p_pfn, 0); }
             ERROR_PROC_NOT_FOUND
         }
     }
@@ -809,6 +801,9 @@ impl super::Loader {
     /// `ERROR_EA_LIST_INCONSISTENT`.
     pub(crate) fn read_set_eas(&self, p_info: u32, cb_info: u32) -> Result<Vec<super::ea_list::Fea2>, u32> {
         if cb_info < EAOP2_SIZE { return Err(ERROR_BUFFER_OVERFLOW); }
+        // oError is written whatever happens: checked before any EA is set
+        // (ADR-0193 rule 6).
+        if !self.guest_output_ok(p_info.wrapping_add(EAOP2_ERROR), 4) { return Err(ERROR_INVALID_PARAMETER); }
         let p_fea = self.guest_read::<u32>(p_info.wrapping_add(EAOP2_FEA2LIST)).filter(|&p| p != 0)
             .ok_or(ERROR_INVALID_PARAMETER)?;
         // cbList first, then that many bytes (never from protected memory).
@@ -816,7 +811,7 @@ impl super::Loader {
         let cb_list = (u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize).min(super::ea_list::MAX_FEA2_LIST);
         let list = self.guest_read_buffer(p_fea, cb_list.max(4)).ok_or(ERROR_INVALID_PARAMETER)?;
         super::ea_list::parse_fea2_list(&list).map_err(|offset| {
-            let _ = self.guest_write::<u32>(p_info.wrapping_add(EAOP2_ERROR), offset);
+            self.write_out::<u32>(p_info.wrapping_add(EAOP2_ERROR), offset);
             ERROR_EA_LIST_INCONSISTENT
         })
     }
@@ -837,7 +832,7 @@ impl super::Loader {
                 if let Err(e) = backend.set_ea(&rel, &entry) { return e.0; }
             }
         }
-        let _ = self.guest_write::<u32>(p_info.wrapping_add(EAOP2_ERROR), 0);
+        self.write_out::<u32>(p_info.wrapping_add(EAOP2_ERROR), 0);
         NO_ERROR
     }
 
@@ -952,11 +947,14 @@ impl super::Loader {
                     },
                     Err(e) => return e.0,
                 };
-                let _ = self.guest_write::<u32>(p_buf,      info.id_filesystem);
-                let _ = self.guest_write::<u32>(p_buf.wrapping_add(4), info.sectors_per_unit);
-                let _ = self.guest_write::<u32>(p_buf.wrapping_add(8), info.total_units);
-                let _ = self.guest_write::<u32>(p_buf.wrapping_add(12), info.available_units);
-                let _ = self.guest_write::<u16>(p_buf.wrapping_add(16), info.bytes_per_sector);
+                // One write of the whole structure; a query whose buffer
+                // cannot take it fails (ADR-0193 rule 6).
+                let mut out = Vec::with_capacity(18);
+                for v in [info.id_filesystem, info.sectors_per_unit, info.total_units, info.available_units] {
+                    out.extend(v.to_le_bytes());
+                }
+                out.extend(info.bytes_per_sector.to_le_bytes());
+                if self.guest_write_bytes(p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
                 NO_ERROR
             }
             2 => {
@@ -969,13 +967,15 @@ impl super::Loader {
                     },
                     Err(e) => return e.0,
                 };
-                let _ = self.guest_write::<u32>(p_buf, info.serial_number);
                 let label = info.label.as_bytes();
                 let label_len = label.len().min(11) as u8;
-                let _ = self.guest_write::<u8>(p_buf.wrapping_add(4), label_len);
-                let _ = self.guest_write_bytes(p_buf.wrapping_add(5), &label[..label_len as usize]);
-                // NUL-terminate
-                let _ = self.guest_write::<u8>(p_buf.wrapping_add(5).wrapping_add(label_len as u32), 0);
+                // The serial number, the label's length, the label and its
+                // NUL, in one write.
+                let mut out = info.serial_number.to_le_bytes().to_vec();
+                out.push(label_len);
+                out.extend_from_slice(&label[..label_len as usize]);
+                out.push(0);
+                if self.guest_write_bytes(p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
                 NO_ERROR
             }
             _ => ERROR_INVALID_FUNCTION,
@@ -1043,28 +1043,31 @@ impl super::Loader {
         // FSQBUFFER2 layout: fixed header (8 bytes) + szName + szFSDName
         let total_size = 8 + dev_name_bytes.len() + 1 + fsd_name_bytes.len() + 1;
 
+        // Both outputs are checked before either is written (ADR-0193
+        // rule 6).
+        if pcb_buf != 0 && !self.guest_output_ok(pcb_buf, 4) { return ERROR_INVALID_PARAMETER; }
         if pcb_buf != 0 {
             let buf_avail = self.guest_read::<u32>(pcb_buf).unwrap_or(0) as usize;
             if buf_avail < total_size {
-                let _ = self.guest_write::<u32>(pcb_buf, total_size as u32);
+                self.write_out::<u32>(pcb_buf, total_size as u32);
                 return ERROR_BUFFER_OVERFLOW;
             }
-            let _ = self.guest_write::<u32>(pcb_buf, total_size as u32);
         }
+        if p_buf != 0 && !self.guest_output_ok(p_buf, total_size) { return ERROR_INVALID_PARAMETER; }
+        if pcb_buf != 0 { self.write_out::<u32>(pcb_buf, total_size as u32); }
 
         if p_buf != 0 {
-            // FSQBUFFER2 layout: lengths first, then variable-length strings
-            let _ = self.guest_write::<u16>(p_buf, 3);  // +0: iType = 3 (local drive)
-            let _ = self.guest_write::<u16>(p_buf.wrapping_add(2), dev_name_bytes.len() as u16); // +2: cbName
-            let _ = self.guest_write::<u16>(p_buf.wrapping_add(4), fsd_name_bytes.len() as u16); // +4: cbFSDName
-            let _ = self.guest_write::<u16>(p_buf.wrapping_add(6), 0); // +6: cbFSAData = 0
-            // +8: szName (null-terminated)
-            let _ = self.guest_write_bytes(p_buf.wrapping_add(8), dev_name_bytes);
-            let _ = self.guest_write::<u8>(p_buf.wrapping_add(8).wrapping_add(dev_name_bytes.len() as u32), 0);
-            // +8+cbName+1: szFSDName (null-terminated)
-            let fsd_off = p_buf + 8 + dev_name_bytes.len() as u32 + 1;
-            let _ = self.guest_write_bytes(fsd_off, fsd_name_bytes);
-            let _ = self.guest_write::<u8>(fsd_off.wrapping_add(fsd_name_bytes.len() as u32), 0);
+            // FSQBUFFER2: iType 3 (a local drive), cbName, cbFSDName,
+            // cbFSAData 0, then szName and szFSDName with their NULs.
+            let mut out = Vec::with_capacity(total_size);
+            for v in [3u16, dev_name_bytes.len() as u16, fsd_name_bytes.len() as u16, 0] {
+                out.extend(v.to_le_bytes());
+            }
+            out.extend_from_slice(dev_name_bytes);
+            out.push(0);
+            out.extend_from_slice(fsd_name_bytes);
+            out.push(0);
+            self.write_out_bytes(p_buf, &out);
         }
 
         NO_ERROR
@@ -1113,7 +1116,7 @@ impl super::Loader {
                 6 => 1, // number of disk drives
                 _ => 0,
             };
-            let _ = self.guest_write::<u8>(p_info, val);
+            if self.guest_write::<u8>(p_info, val).is_none() { return ERROR_INVALID_PARAMETER; }
         }
         NO_ERROR
     }
@@ -1170,6 +1173,7 @@ impl super::Loader {
         }
         // One reading for both halves, so they cannot straddle a carry.
         let time = self.shared.clock.now_secs().max(0) as u64;
+        let mut out = Vec::with_capacity(count as usize * 4);
         for idx in i_start..=i_last {
             let val: u32 = match idx {
                 QSV_MAX_PATH_LENGTH => 260,
@@ -1200,9 +1204,11 @@ impl super::Loader {
                 QSV_MAX_COMP_LENGTH => 255,
                 _ => 0, // unknown index
             };
-            let offset = (idx - i_start) * 4;
-            let _ = self.guest_write::<u32>(p_buf.wrapping_add(offset), val);
+            out.extend(val.to_le_bytes());
         }
+        // One write; a buffer that cannot take it fails the query
+        // (ADR-0193 rule 6).
+        if self.guest_write_bytes(p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
     }
 
@@ -1441,12 +1447,71 @@ fn expand_ext_libpath(value: &str, begin: &str, end: &str) -> String {
     out
 }
 
+/// Upper-case `buf` in place in codepage `cp` (`DosMapCase`): SBCS bytes
+/// by `cp_map_case_upper`; a DBCS lead and its trail decoded, upper-cased
+/// as one Unicode character when that maps to one, and re-encoded as a
+/// pair; an orphaned lead at the end left as it is.
+fn map_case_bytes(buf: &mut [u8], cp: u32) {
+    use super::codepage::{cp_map_case_upper, decode_dbcs};
+    use super::locale::is_dbcs_lead_byte;
+    let mut i = 0;
+    while i < buf.len() {
+        let b = buf[i];
+        if is_dbcs_lead_byte(b, cp) && i + 1 < buf.len() {
+            let ch = decode_dbcs(b, buf[i + 1], cp);
+            if ch != '\u{FFFD}' {
+                let mut upper_it = ch.to_uppercase();
+                let upper_ch = upper_it.next().unwrap_or(ch);
+                if upper_it.next().is_none() && upper_ch != ch {
+                    let encoded = super::codepage::cp_encode(&upper_ch.to_string(), cp);
+                    if let [lead, trail] = encoded[..] { (buf[i], buf[i + 1]) = (lead, trail); }
+                }
+            }
+            i += 2;
+            continue;
+        }
+        buf[i] = cp_map_case_upper(b, cp);
+        i += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Loader;
     use super::super::mutex_ext::MutexExt;
 
     use super::super::constants::*;
+
+    /// ADR-0193 rule 6, round five: an output the call cannot write fails
+    /// it with ERROR_INVALID_PARAMETER, and nothing changes: no country
+    /// information half written, no module counted, no buffer mapped, no
+    /// file-system query answered.
+    #[test]
+    fn unwritable_outputs_fail_nls_module_and_fs_calls() {
+        let loader = Loader::new_mock();
+        let unwritable = GDT_BASE;
+        let buf = loader.alloc_zeroed(0x100).expect("guest memory");
+        // DosQueryCtryInfo: neither the structure nor *pcbActual is written.
+        loader.guest_write::<u32>(buf, 0xAAAA).unwrap();
+        assert_eq!(loader.dos_query_ctry_info(44, 0, unwritable, buf), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.guest_read::<u32>(buf), Some(0xAAAA), "*pcbActual untouched");
+        assert_eq!(loader.dos_query_ctry_info(44, 0, buf.wrapping_add(8), unwritable), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.guest_read::<u32>(buf.wrapping_add(8)), Some(0), "the structure untouched");
+        // DosLoadModule of a built-in module: not registered.
+        loader.guest_write_bytes(buf.wrapping_add(0x40), b"PMWIN\0").unwrap();
+        let rc = loader.dos_load_module(0, 0, buf.wrapping_add(0x40), unwritable);
+        assert!(matches!(rc, super::super::ApiResult::Normal(ERROR_INVALID_PARAMETER)), "{rc:?}");
+        assert!(loader.shared.dll_mgr.lock_or_recover().find_by_name("PMWIN").is_none(), "no module counted");
+        // DosMapCase: the buffer is all or nothing.
+        assert_eq!(loader.dos_map_case(4, 0, unwritable), ERROR_INVALID_PARAMETER);
+        // DosQueryFSInfo and DosDevConfig: queries that cannot answer fail.
+        let drive = tempfile::tempdir().unwrap();
+        let backend = super::super::vfs_hostdir::HostDirBackend::new(drive.path().to_path_buf()).unwrap();
+        loader.shared.drive_mgr.lock_or_recover().mount(2, Box::new(backend));
+        assert_eq!(loader.dos_query_fs_info(3, 1, unwritable, 64), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_query_fs_info(3, 1, buf, 64), NO_ERROR, "a writable buffer still works");
+        assert_eq!(loader.dos_dev_config(unwritable, 3), ERROR_INVALID_PARAMETER);
+    }
 
     fn put(l: &Loader, at: u32, s: &str) -> u32 {
         l.guest_write_bytes(at, s.as_bytes()).unwrap();
@@ -1902,8 +1967,8 @@ mod tests {
     #[test]
     fn test_map_case_at_the_top_of_memory() {
         let loader = Loader::new_mock();
-        loader.map_case_guest_buf(u32::MAX - 1, 16, 932);
-        loader.map_case_guest_buf(u32::MAX, 1, 437);
+        assert!(!loader.map_case_guest_buf(u32::MAX - 1, 16, 932));
+        assert!(!loader.map_case_guest_buf(u32::MAX, 1, 437));
     }
 
     /// Query QSV indexes `first..=last` into a fresh guest buffer.

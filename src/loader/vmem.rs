@@ -725,8 +725,8 @@ impl super::Loader {
     /// sparse as other threads' stacks are (`allocate_stack`). A stack too
     /// small to be sparse is left committed.
     pub(crate) fn sparse_main_stack(&self, stack: MainStack) {
-        let _ = self.guest_write::<u32>(TIB_BASE + TIB_PSTACK_OFFSET, stack.bottom);
-        let _ = self.guest_write::<u32>(TIB_BASE + TIB_PSTACKLIMIT_OFFSET, stack.top);
+        self.write_out::<u32>(TIB_BASE + TIB_PSTACK_OFFSET, stack.bottom);
+        self.write_out::<u32>(TIB_BASE + TIB_PSTACKLIMIT_OFFSET, stack.top);
         let (base, bytes) = stack.sparse_pages();
         if bytes != 0 {
             self.sparse_stack_committing(base, bytes, stack.commit);
@@ -763,7 +763,7 @@ impl super::Loader {
             Some(Ok(o)) => o,
         };
         for &page in &outcome.committed {
-            let _ = self.guest_write_bytes(page, &[0u8; PAGE_SIZE as usize]);
+            self.write_out_bytes(page, &[0u8; PAGE_SIZE as usize]);
         }
         drop(vmem);
         self.apply_page_changes(&outcome.changes);

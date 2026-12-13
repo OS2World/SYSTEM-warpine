@@ -192,7 +192,7 @@ impl super::Loader {
         let rc = self.open_bus_link();
         if rc == NO_ERROR {
             self.bus_notify();
-            let _ = self.guest_write::<u32>(phbus, WRPBUS_HANDLE);
+            self.write_out::<u32>(phbus, WRPBUS_HANDLE);
         }
         rc
     }
@@ -589,6 +589,9 @@ impl super::Loader {
             (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => return e,
         };
         if p_result != 0 && !self.guest_output_ok(p_result, 8) { return ERROR_INVALID_PARAMETER; }
+        // The error name's buffer too, before the call is sent (ADR-0193
+        // rule 6).
+        if p_error != 0 && cb_error > 0 && !self.guest_output_ok(p_error, cb_error as usize) { return ERROR_INVALID_PARAMETER; }
         let args = match self.bus_encode_any(p_args) { Ok(a) => a, Err(e) => return e };
         let wait = if timeout == 0 { DEFAULT_CALL_TIMEOUT } else { Duration::from_millis(u64::from(timeout)).min(MAX_CALL_TIMEOUT) };
         let to = crate::bus::client::Target { destination: dest, path, interface: iface, member };
@@ -621,7 +624,7 @@ impl super::Loader {
                     let mut name = super::codepage::cp_encode(&d.error, self.process_codepage());
                     name.truncate(cb_error as usize - 1);
                     name.push(0);
-                    let _ = self.guest_write_bytes(p_error, &name);
+                    self.write_out_bytes(p_error, &name);
                 }
                 ERROR_GEN_FAILURE
             }

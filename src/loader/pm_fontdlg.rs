@@ -585,8 +585,13 @@ impl Loader {
             .as_deref().and_then(parse_fontdlg) else {
             return ApiResult::Normal(0);
         };
+        // The dialog writes its outcome there, now or when it ends:
+        // checked first (ADR-0193 rule 6), then written with `write_out`.
+        if !self.guest_output_ok(pfntd, FONTDLG_SIZE) {
+            return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
+        }
         let fail = |code: u32| {
-            let _ = self.guest_write::<u32>(pfntd.wrapping_add(FN_LSRC), code);
+            self.write_out::<u32>(pfntd.wrapping_add(FN_LSRC), code);
             ApiResult::Normal(0)
         };
         if (fd.cb_size as usize) < FONTDLG_SIZE {
@@ -902,11 +907,12 @@ impl Loader {
         }
     }
 
-    /// Write `lReturn` = `result`, `lSRC` and, unless cancelled, the choice.
+    /// Write `lReturn` = `result`, `lSRC` and, unless cancelled, the choice
+    /// (into the `FONTDLG` `win_font_dlg` checked when the dialog opened).
     fn font_dlg_write(&self, s: &FontDlgState, result: u32) {
         let p = s.pfontdlg;
-        let _ = self.guest_write::<u32>(p.wrapping_add(FN_LRETURN), result);
-        let _ = self.guest_write::<u32>(p.wrapping_add(FN_LSRC), FNTS_SUCCESSFUL);
+        self.write_out::<u32>(p.wrapping_add(FN_LRETURN), result);
+        self.write_out::<u32>(p.wrapping_add(FN_LSRC), FNTS_SUCCESSFUL);
         if result == DID_CANCEL {
             return;
         }
@@ -916,24 +922,24 @@ impl Loader {
             self.std_write_string(fd.psz_familyname, fd.family_buf_len as usize, family_name(c.family), s.cp);
         }
         let m = font::metrics(c.spec());
-        let _ = self.guest_write::<u32>(p.wrapping_add(FN_FX_POINT_SIZE as u32), c.points << 16);
-        let _ = self.guest_write::<u32>(p.wrapping_add(FN_FL_STYLE as u32), c.selection() as u32);
+        self.write_out::<u32>(p.wrapping_add(FN_FX_POINT_SIZE as u32), c.points << 16);
+        self.write_out::<u32>(p.wrapping_add(FN_FL_STYLE as u32), c.selection() as u32);
         if s.three_state() {
             // The bits the user chose: the style list's always, the
             // emphasis the check boxes not left indeterminate.
             let mask = u32::from(s.mask) | u32::from(FATTR_SEL_BOLD | FATTR_SEL_ITALIC);
-            let _ = self.guest_write::<u32>(p.wrapping_add(FN_FL_STYLE_MASK), mask);
+            self.write_out::<u32>(p.wrapping_add(FN_FL_STYLE_MASK), mask);
         }
-        let _ = self.guest_write::<u32>(p.wrapping_add(FN_FL_TYPE), if c.italic { FTYPE_ITALIC } else { 0 });
-        let _ = self.guest_write::<u32>(p.wrapping_add(FN_FL_FLAGS), FNTF_SCREENFONTSELECTED);
-        let _ = self.guest_write::<i32>(p.wrapping_add(FN_LEM_HEIGHT), m.line_height);
-        let _ = self.guest_write::<i32>(p.wrapping_add(FN_LX_HEIGHT), m.x_height);
-        let _ = self.guest_write::<i32>(p.wrapping_add(FN_LEXTERNAL_LEADING), 0);
-        let _ = self.guest_write::<i16>(p.wrapping_add(FN_SNOMINAL_POINT_SIZE), (c.points * 10) as i16);
-        let _ = self.guest_write::<u16>(p.wrapping_add(FN_US_WEIGHT), if c.bold { FWEIGHT_BOLD } else { FWEIGHT_NORMAL });
-        let _ = self.guest_write::<u16>(p.wrapping_add(FN_US_WIDTH), FWIDTH_NORMAL);
+        self.write_out::<u32>(p.wrapping_add(FN_FL_TYPE), if c.italic { FTYPE_ITALIC } else { 0 });
+        self.write_out::<u32>(p.wrapping_add(FN_FL_FLAGS), FNTF_SCREENFONTSELECTED);
+        self.write_out::<i32>(p.wrapping_add(FN_LEM_HEIGHT), m.line_height);
+        self.write_out::<i32>(p.wrapping_add(FN_LX_HEIGHT), m.x_height);
+        self.write_out::<i32>(p.wrapping_add(FN_LEXTERNAL_LEADING), 0);
+        self.write_out::<i16>(p.wrapping_add(FN_SNOMINAL_POINT_SIZE), (c.points * 10) as i16);
+        self.write_out::<u16>(p.wrapping_add(FN_US_WEIGHT), if c.bold { FWEIGHT_BOLD } else { FWEIGHT_NORMAL });
+        self.write_out::<u16>(p.wrapping_add(FN_US_WIDTH), FWIDTH_NORMAL);
         let codepage = self.guest_read::<u16>(p.wrapping_add((FN_FATTRS + FA_CODEPAGE) as u32)).unwrap_or(0);
-        let _ = self.guest_write_bytes(p.wrapping_add(FN_FATTRS as u32), &fattrs_for(&c, codepage));
+        self.write_out_bytes(p.wrapping_add(FN_FATTRS as u32), &fattrs_for(&c, codepage));
     }
 }
 

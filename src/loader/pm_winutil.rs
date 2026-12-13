@@ -79,7 +79,8 @@ impl super::Loader {
                 // upper case, in place; its length.
                 let (cp, psz) = (self.helper_cp(vcpu_id, read_stack(8)), read_stack(16));
                 let len = self.helper_strlen(psz);
-                if len > 0 { self.map_case_guest_buf(psz, len, cp); }
+                // A string it cannot write is left whole: 0 converted.
+                if len > 0 && !self.map_case_guest_buf(psz, len, cp) { return Some(ApiResult::Normal(0)); }
                 ApiResult::Normal(len)
             }
             894 => {
@@ -160,6 +161,11 @@ impl super::Loader {
                 let (hwnd, pts, n, to_window) = (read_stack(4), read_stack(8), read_stack(12), read_stack(16) != 0);
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return Some(ApiResult::Normal(0)); }
                 if n > MAX_DLG_POINTS || (n > 0 && pts == 0) { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
+                // The points are changed in place: all of them checked
+                // first (ADR-0193 rule 6).
+                if n > 0 && !self.guest_output_ok(pts, (n * POINTL_SIZE) as usize) {
+                    return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
+                }
                 let metrics = crate::gui::font::metrics(crate::gui::font::FontSpec::system());
                 for k in 0..n {
                     // Wrapping: `pts` is the program's (code review 2026-12-04).
@@ -174,8 +180,8 @@ impl super::Loader {
                         (px_to_dlg_units(x, metrics.avg_char_width, DLG_UNITS_PER_CHAR_W),
                          px_to_dlg_units(y, metrics.line_height, DLG_UNITS_PER_CHAR_H))
                     };
-                    let _ = self.guest_write::<i32>(at, x);
-                    let _ = self.guest_write::<i32>(at.wrapping_add(4), y);
+                    self.write_out::<i32>(at, x);
+                    self.write_out::<i32>(at.wrapping_add(4), y);
                 }
                 ApiResult::Normal(1)
             }
@@ -197,6 +203,7 @@ impl super::Loader {
                 if !self.has_msg_queue(vcpu_id) { return Some(self.pm_fail(vcpu_id, PMERR_NO_MSG_QUEUE)); }
                 let dismissed = self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_none_or(|w| w.dialog_dismissed);
                 if dismissed { return Some(ApiResult::Normal(0)); }
+                if !self.qmsg_out_ok(pqmsg) { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
                 match self.next_message(vcpu_id, pqmsg, 0, 0, 0, PM_REMOVE, true, true) {
                     Some(Got::Sent(s)) => self.run_sent(vcpu_id, s, super::pm_remote::AfterSent::Rerun(ordinal)),
                     Some(Got::HitTest(a)) => self.hit_test_chain(vcpu_id, a, super::pm_remote::AfterSent::Rerun(ordinal)),
@@ -301,7 +308,9 @@ impl super::Loader {
                 if !wm.clipboard.contains_key(&fmt) { return Some(ApiResult::Normal(0)); }
                 let info = wm.clipboard_info.get(&fmt).copied().unwrap_or(0);
                 drop(wm);
-                if out != 0 { let _ = self.guest_write::<u32>(out, info); }
+                if out != 0 && self.guest_write::<u32>(out, info).is_none() {
+                    return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
+                }
                 ApiResult::Normal(1)
             }
             980 => {
@@ -922,6 +931,56 @@ mod tests {
         assert_eq!(call(&l, 732, &[hps, i32::MIN as u32, i32::MIN as u32, hptr, 0]), 1);
         // WinMapDlgPoints over the end of the address space fails cleanly.
         assert_eq!(call(&l, 787, &[hwnd, u32::MAX - 3, 2, 1]), 0);
+    }
+
+    /// ADR-0193 rule 6 (round five): a PM call whose output cannot be
+    /// written fails with a PM error and changes nothing: the window's
+    /// position and text queries, a clip region not set, and a message not
+    /// taken from the queue by WinGetMsg (it is still there for the next
+    /// read). The output is in Warpine's protected memory (the thunks).
+    #[test]
+    fn pm_calls_with_an_unwritable_output_fail_and_change_nothing() {
+        use super::super::pm_region::testing::{gpi, last_error, region, setup, win};
+        const RO: u32 = super::super::constants::MAGIC_API_BASE as u32;
+        let (l, hwnd, hps) = setup();
+        assert_eq!(win(&l, 837, &[hwnd, RO]), 0, "WinQueryWindowPos");
+        assert_eq!(last_error(&l), PMERR_PARAMETER_OUT_OF_RANGE);
+        assert_eq!(win(&l, 840, &[hwnd, RO]), 0, "WinQueryWindowRect");
+        assert_eq!(last_error(&l), PMERR_INVALID_PARAMETERS);
+        assert_eq!(win(&l, 841, &[hwnd, 16, RO]), 0, "WinQueryWindowText");
+        assert_eq!(last_error(&l), PMERR_INVALID_PARAMETERS);
+        // GpiSetClipRegion: the clip stays as it was.
+        let rgn = region(&l, hps, &[(0, 0, 10, 10)]);
+        assert_ne!(gpi(&l, 516, &[hps, rgn, RO]), 1, "an unwritable old-region place fails the call");
+        assert_eq!(last_error(&l), PMERR_INVALID_PARAMETERS);
+        assert_eq!(gpi(&l, 436, &[hps]), 0, "no clip region was set (GpiQueryClipRegion)");
+        // WinGetMsg into an unwritable QMSG leaves the message queued.
+        const MSG: u32 = 0x1234;
+        assert_eq!(win(&l, 919, &[hwnd, MSG, 1, 2]), 1, "WinPostMsg");
+        assert_eq!(win(&l, 915, &[0, RO, 0, 0, 0]), 0, "WinGetMsg");
+        assert_eq!(last_error(&l), PMERR_INVALID_PARAMETERS);
+        const QMSG: u32 = 0x3000;
+        assert_eq!(win(&l, 918, &[0, QMSG, 0, 0, 0, PM_REMOVE]), 1, "WinPeekMsg finds it still there");
+        assert_eq!(l.guest_read::<u32>(QMSG + 4), Some(MSG));
+    }
+
+    /// ADR-0193 rule 6 (round five): GPI queries into an unwritable
+    /// output fail with PMERR_INVALID_PARAMETERS instead of TRUE.
+    #[test]
+    fn gpi_queries_with_an_unwritable_output_fail() {
+        use super::super::pm_region::testing::{gpi, last_error, setup};
+        const RO: u32 = super::super::constants::MAGIC_API_BASE as u32;
+        let (l, _, hps) = setup();
+        assert_eq!(gpi(&l, 441, &[hps, RO]), 0, "GpiQueryCurrentPosition");
+        assert_eq!(last_error(&l), PMERR_INVALID_PARAMETERS);
+        assert_eq!(gpi(&l, 453, &[hps, 64, RO]), 0, "GpiQueryFontMetrics");
+        assert_eq!(last_error(&l), PMERR_INVALID_PARAMETERS);
+        // GpiQueryFonts writes neither output when one is unwritable.
+        const REQ: u32 = 0x3000;
+        l.guest_write::<i32>(REQ, 5).unwrap();
+        assert_eq!(gpi(&l, 586, &[hps, 0, 0, REQ, 64, RO]), 0, "GpiQueryFonts");
+        assert_eq!(l.guest_read::<i32>(REQ), Some(5), "its count untouched");
+        assert_eq!(gpi(&l, 453, &[hps, 64, 0x3100]), 1, "a writable one still works");
     }
 
     /// DP_MINI (PM Reference: "Bit map of a mini icon"): a pointer made

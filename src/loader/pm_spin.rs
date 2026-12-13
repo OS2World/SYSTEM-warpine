@@ -408,14 +408,16 @@ impl Loader {
                 let cur = wm.spin_state(hwnd).map_or(0, |s| s.current);
                 (cur, wm.get_window(entry).map(|w| w.text.clone()).unwrap_or_default())
             };
-            if size == 0 {
-                let _ = self.guest_write::<i32>(storage, cur);
+            // An answer the storage cannot take is FALSE (ADR-0193 rule 6).
+            let written = if size == 0 {
+                self.guest_write::<i32>(storage, cur)
             } else {
                 let mut bytes = super::codepage::cp_encode(&text, self.window_codepage(hwnd));
                 bytes.truncate(size - 1);
                 bytes.push(0);
-                let _ = self.guest_write_bytes(storage, &bytes);
-            }
+                self.guest_write_bytes(storage, &bytes)
+            };
+            if written.is_none() { return false; }
         }
         valid.is_some()
     }

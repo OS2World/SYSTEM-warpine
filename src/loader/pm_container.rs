@@ -1579,8 +1579,10 @@ impl Loader {
         self.guest_read::<u32>(rec.wrapping_add(RC_ATTR)).unwrap_or(0)
     }
 
+    /// Records are the container's (its arenas, `alloc_for_warpine`), so
+    /// their fields are written with `write_out` (ADR-0193 rule 6).
     fn set_rec_attr(&self, rec: u32, attr: u32) {
-        let _ = self.guest_write::<u32>(rec.wrapping_add(RC_ATTR), attr);
+        self.write_out::<u32>(rec.wrapping_add(RC_ATTR), attr);
     }
 
     fn snapshot(&self, hwnd: u32) -> Option<Snapshot> {
@@ -1867,8 +1869,8 @@ impl Loader {
         };
         for (i, &a) in addrs.iter().enumerate() {
             if let Some(mut m) = self.guest_slice_mut(a, size as usize) { m.fill(0); }
-            let _ = self.guest_write::<u32>(a, cb);
-            let _ = self.guest_write::<u32>(a.wrapping_add(next), addrs.get(i + 1).copied().unwrap_or(0));
+            self.write_out::<u32>(a, cb);
+            self.write_out::<u32>(a.wrapping_add(next), addrs.get(i + 1).copied().unwrap_or(0));
         }
         addrs[0]
     }
@@ -2611,7 +2613,8 @@ impl Loader {
             let ptr = self.guest_read::<u32>(ppsz).unwrap_or(0);
             bytes.truncate(cb.saturating_sub(1) as usize);
             bytes.push(0);
-            if ptr != 0 { let _ = self.guest_write_bytes(ptr, &bytes); }
+            // The owner's string, at the end of the chain: no error to give.
+            if ptr != 0 { self.write_out_bytes(ptr, &bytes); }
             // The title: the string the cell now names (the owner may
             // have given it a new one).
             if block[2] == 0 && block[6] == CID_CNRTITLEWND {
@@ -2724,8 +2727,8 @@ impl Loader {
                                                snap.line_h),
         };
         for (&r, &(px, py)) in recs.iter().zip(&places) {
-            let _ = self.guest_write::<u32>(r.wrapping_add(RC_PTLX), px as u32);
-            let _ = self.guest_write::<u32>(r.wrapping_add(RC_PTLY), py as u32);
+            self.write_out::<u32>(r.wrapping_add(RC_PTLX), px as u32);
+            self.write_out::<u32>(r.wrapping_add(RC_PTLY), py as u32);
         }
         self.with_cnr(hwnd, |s, _| s.info.origin = (0, 0));
         self.repaint_control(hwnd);

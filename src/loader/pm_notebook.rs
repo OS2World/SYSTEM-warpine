@@ -1024,7 +1024,14 @@ impl Loader {
     fn notebook_query_page_info(&self, hwnd: u32, s: &NotebookState, id: u32, pbpi: u32) -> bool {
         let Some(p) = s.page(id) else { return false };
         let Some(fl) = (pbpi != 0).then(|| self.guest_read::<u32>(pbpi.wrapping_add(BPI_FL))).flatten() else { return false };
-        let wr = |o: u32, v: u32| { let _ = self.guest_write::<u32>(pbpi.wrapping_add(o), v); };
+        // The words asked for, all checked before any is written (ADR-0193
+        // rule 6): the message is FALSE when one cannot take its value.
+        let words: Vec<(u32, u32)> = [
+            (BFA_PAGEDATA, BPI_PAGEDATA, p.data), (BFA_PAGEFROMHWND, BPI_HWNDPAGE, p.hwnd),
+            (BFA_MAJORTABBITMAP, BPI_HBMMAJORTAB, p.bitmap), (BFA_MINORTABBITMAP, BPI_HBMMINORTAB, p.bitmap),
+        ].into_iter().filter(|&(bit, _, _)| fl & bit != 0).map(|(_, o, v)| (o, v)).collect();
+        if !words.iter().all(|&(o, _)| self.guest_output_ok(pbpi.wrapping_add(o), 4)) { return false; }
+        let wr = |o: u32, v: u32| self.write_out::<u32>(pbpi.wrapping_add(o), v);
         let text_into = |cb: u32, psz: u32, text: &str| {
             let (Some(len), Some(buf)) = (self.guest_read::<u32>(pbpi.wrapping_add(cb)), self.guest_read::<u32>(pbpi.wrapping_add(psz)))
             else { return };

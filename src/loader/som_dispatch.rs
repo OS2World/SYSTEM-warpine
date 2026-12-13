@@ -403,6 +403,9 @@ impl Loader {
     /// or no room (unverified: the reference gives no codes).
     pub(crate) fn som_va_buf_add(&self, vb: u32, arg: u32, kind: u32) -> u32 {
         let Some([mut buf, mut cap, used, owned]) = self.som_va_buf(vb) else { return 0 };
+        // The record's four words are written back: checked first (ADR-0193
+        // rule 6), so a buffer is not grown and lost.
+        if !self.guest_output_ok(vb.wrapping_add(4), 16) { return 0; }
         let we = self.is_we();
         let bytes = match kind {
             tk::DOUBLE => self.guest_read_buffer(arg, 8),
@@ -421,7 +424,8 @@ impl Loader {
         if need > cap {
             let new_cap = (cap * 2).max(need).min(MAX_VA_BUF);
             let Some(grown) = self.som_scratch(new_cap) else { return 0 };
-            if let Some(old) = self.guest_read_bytes(buf, used as usize) { let _ = self.guest_write_bytes(grown, &old); }
+            // Warpine's own scratch block, just taken.
+            if let Some(old) = self.guest_read_bytes(buf, used as usize) { self.write_out_bytes(grown, &old); }
             {
                 let mut rt = self.shared.som.lock_or_recover();
                 if let Some(record) = rt.va_buffers.remove(&buf) {
@@ -433,7 +437,7 @@ impl Loader {
         }
         if self.guest_write_bytes(buf.wrapping_add(used), &value).is_none() { return 0; }
         for (i, w) in [buf, cap, need, owned].into_iter().enumerate() {
-            let _ = self.guest_write::<u32>(vb.wrapping_add(4).wrapping_add((i as u32).wrapping_mul(4)), w);
+            self.write_out::<u32>(vb.wrapping_add(4).wrapping_add((i as u32).wrapping_mul(4)), w);
         }
         1
     }
@@ -442,15 +446,18 @@ impl Loader {
     /// va_list of either form: its first word is the pointer).
     pub(crate) fn som_va_buf_get_valist(&self, vb: u32, ap: u32) -> u32 {
         let Some([buf, ..]) = self.som_va_buf(vb) else { return 0 };
+        // The whole va_list or nothing (it returns no error to tell).
         if self.is_we() {
             // A System V va_list whose arguments all lie in the overflow
             // area: no registers left (ADR-0189).
-            let _ = self.guest_write::<u32>(ap, VA_GP_END);
-            let _ = self.guest_write::<u32>(ap.wrapping_add(4), VA_FP_END);
-            let _ = self.guest_write::<u64>(ap.wrapping_add(8), self.we_raise(buf));
-            let _ = self.guest_write::<u64>(ap.wrapping_add(16), 0);
-        } else {
-            let _ = self.guest_write::<u32>(ap, buf);
+            let mut rec = Vec::with_capacity(24);
+            rec.extend(VA_GP_END.to_le_bytes());
+            rec.extend(VA_FP_END.to_le_bytes());
+            rec.extend(self.we_raise(buf).to_le_bytes());
+            rec.extend(0u64.to_le_bytes());
+            if self.guest_write_bytes(ap, &rec).is_none() { log::debug!("  somVaBuf_get_valist: va_list not writable"); }
+        } else if self.guest_write::<u32>(ap, buf).is_none() {
+            log::debug!("  somVaBuf_get_valist: va_list not writable");
         }
         0
     }
@@ -461,7 +468,8 @@ impl Loader {
         let Some([buf, _, _, owned]) = self.som_va_buf(vb) else { return 0 };
         self.shared.som.lock_or_recover().va_buffers.remove(&buf);
         self.som_release(buf);
-        let _ = self.guest_write::<u32>(vb, 0);
+        // Its buffer is gone: write_out logs a record that cannot say so.
+        self.write_out::<u32>(vb, 0);
         if owned != 0 { self.som_release(vb); }
         0
     }
@@ -474,12 +482,13 @@ impl Loader {
         if self.is_we() {
             let Some(at) = SysVArgs::new(self, args).map(|va| va.gp_place()) else { return 0 };
             return match set {
-                Some(v) => { let _ = self.guest_write::<u64>(at, self.we_raise(v)); 0 }
+                // somvalistSetTarget returns nothing: write_out logs a failure.
+                Some(v) => { self.write_out::<u64>(at, self.we_raise(v)); 0 }
                 None => self.guest_read::<u64>(at).map_or(0, |v| u32::try_from(v).ok().or_else(|| self.we_lower(v)).unwrap_or(v as u32)),
             };
         }
         match set {
-            Some(v) => { let _ = self.guest_write::<u32>(args, v); 0 }
+            Some(v) => { self.write_out::<u32>(args, v); 0 }
             None => self.guest_word(args).unwrap_or(0),
         }
     }

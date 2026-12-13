@@ -725,6 +725,9 @@ impl super::Loader {
     fn mle_import(&self, hwnd: u32, pipt: u32, cb: u32) -> u32 {
         let ((buf, size), format) = self.with_mle_value(hwnd, |w| (w.mle.transfer, w.mle.format));
         if buf == 0 || cb == 0 || cb > size { return 0; }
+        // `*pipt` is moved past the import: checked before the text changes
+        // (ADR-0193 rule 6).
+        if !self.guest_output_ok(pipt, 4) { return 0; }
         let (Some(at), Some(bytes)) = (self.guest_read::<u32>(pipt), self.guest_read_bytes(buf, cb as usize)) else { return 0 };
         let text: Vec<char> = import_text(&super::codepage::cp_decode(&bytes, self.window_codepage(hwnd)), format).chars().collect();
         let len = self.with_mle_value(hwnd, |w| w.text.chars().count());
@@ -733,7 +736,7 @@ impl super::Loader {
         let (a, c) = self.edit_selection(hwnd, true);
         let shift = |p: usize| if p >= at { p + text.len() } else { p };
         if !self.mle_replace(hwnd, at, at, &text, (shift(a), shift(c)), true) { return 0; }
-        let _ = self.guest_write::<u32>(pipt, (at + text.len()) as u32);
+        self.write_out::<u32>(pipt, (at + text.len()) as u32);
         cb
     }
 
@@ -742,11 +745,11 @@ impl super::Loader {
     fn mle_export(&self, hwnd: u32, pipt: u32, pcb: u32) -> u32 {
         let (buf, size) = self.with_mle_value(hwnd, |w| w.mle.transfer);
         let (Some(at), Some(want)) = (self.guest_read::<u32>(pipt), self.guest_read::<u32>(pcb)) else { return 0 };
-        if buf == 0 { return 0; }
+        if buf == 0 || !self.guest_output_ok(pipt, 4) || !self.guest_output_ok(pcb, 4) { return 0; }
         let (bytes, next) = self.mle_export_bytes(hwnd, at as usize, None, want.min(size) as usize);
         if self.guest_write_bytes(buf, &bytes).is_none() { return 0; }
-        let _ = self.guest_write::<u32>(pipt, next as u32);
-        let _ = self.guest_write::<u32>(pcb, want - bytes.len() as u32);
+        self.write_out::<u32>(pipt, next as u32);
+        self.write_out::<u32>(pcb, want - bytes.len() as u32);
         bytes.len() as u32
     }
 
@@ -795,7 +798,7 @@ impl super::Loader {
                 let mut out = r.clone();
                 out[8..12].copy_from_slice(&left.saturating_add(hover).to_le_bytes());
                 out[12..16].copy_from_slice(&bottom.saturating_add(vover).to_le_bytes());
-                let _ = self.guest_write_bytes(prcl, &out);
+                let _ = self.guest_write_bytes(prcl, &out); // best effort: the message fails (FALSE) either way
                 return 0;
             }
             self.with_mle(hwnd, |w| { w.mle.format_rect = Some((cx, cy, limits)); 1 });
@@ -936,9 +939,13 @@ impl super::Loader {
             let len = new.len();
             return self.mle_replace(hwnd, 0, chars.len(), &new, (len.min(start), len.min(start)), false) as u32;
         }
+        // Where it was found goes into the MLE_SEARCHDATA (ADR-0193 rule 6).
+        let found_ok = self.guest_output_ok(pdata.wrapping_add(SEARCH_START), 4)
+            && self.guest_output_ok(pdata.wrapping_add(SEARCH_CCH_FOUND), 2);
+        if !found_ok { return 0; }
         let Some(at) = find(&chars, &pat, start, stop, case) else { return 0 };
-        let _ = self.guest_write_bytes(pdata.wrapping_add(SEARCH_START), &(at as i32).to_le_bytes());
-        let _ = self.guest_write_bytes(pdata.wrapping_add(SEARCH_CCH_FOUND), &(pat.len() as u16).to_le_bytes());
+        self.write_out_bytes(pdata.wrapping_add(SEARCH_START), &(at as i32).to_le_bytes());
+        self.write_out_bytes(pdata.wrapping_add(SEARCH_CCH_FOUND), &(pat.len() as u16).to_le_bytes());
         if flags & MLFSEARCH_SELECTMATCH != 0 {
             self.edit_set_selection(hwnd, true, at, at + pat.len());
         }

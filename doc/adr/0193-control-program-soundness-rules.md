@@ -71,3 +71,13 @@ Rule 5's two waits left by round three:
 - **A profile writer**: `pmshapi::take_write_lock` names the file under the profile table's lock, lets it go, and waits for the cross-process lock with no lock of the process held; `ProfileTable::holding` then adopts it for the call, and the writes inside nest in it as before.
 
 Tests: `a_mixed_muxwait_list_waits_for_the_session_without_the_manager` (`shared_sem.rs`), and the profile test's waiter leaving the table free (`pmshapi.rs`).
+
+## Addendum 2026-12-13: rule 6 everywhere (round five, K1)
+
+- **Done:** every guest write in Warpine's sources that dropped its result (about 430 across 60 modules: DOSCALLS' remaining NLS, module, file-system and EA calls, UCONV, REXX, MMPM, the bus, asynchronous I/O, PMWIN, PMGPI, the dialogs, drag and drop, the controls, KBD, VIO, MOU, TCP/IP, SOM and the 16-bit calls) now either checks its output first (`guest_output_ok`) and fails its call with the module's error, fails on its one write when it is a pure query, or writes with `write_out` where the output was checked already or is Warpine's own block (logged if another thread took the page meanwhile).
+- **Message reads keep the message:** `WinGetMsg`, `WinPeekMsg` and `WinGetDlgMsg` check the `QMSG` before a message is taken off the queue; `KbdCharIn` / `KbdPeek` check the key record before a key is taken; `WrpIoWait` checks its outputs before completions are taken.
+- **Best effort, named:** four writes keep `let _ =` with a reason on the line: `putshort` / `putlong` (void in `<arpa/nameser.h>`), the 16-bit `DosLoadModule`'s failure name (the load's own error is the result), and three PM size-needed or overflow writes whose call fails either way.
+- **Enforced:** `guest_mem.rs`'s `no_guest_write_drops_its_result_without_a_reason` scans the sources: a dropped guest write without a "best effort" reason on its line or the two above fails the build's tests.
+- **Changed for programs:** `getsockname` / `getpeername` with an unwritable length fail with `SOCEFAULT`; single-output KBD / VIO queries (`KbdGetStatus`, `VioGetMode` …) fail for a bad pointer instead of returning `NO_ERROR`; `DosMapCase` and `WinUpper` refuse a buffer they cannot write whole; `WinQueryWindowText` / `WinQueryDlgItemText` with a zero-length buffer write nothing.
+- **Warpine's own (unverified):** the errors for unwritable outputs where the reference names none: `RXSHV_BADF` (`RexxVariablePool`), `RXQUEUE_STORAGE` (`RexxCreateQueue`), `MCIERR_INVALID_BUFFER` (`mciSendString`, `MCI_OPEN`), `SOCEFAULT` for the socket calls, and each subsystem's invalid-parameter code.
+

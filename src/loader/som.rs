@@ -1251,7 +1251,7 @@ impl Loader {
         if size == 0 { self.som_free_mem(at); return 0; }
         let Some(new) = self.som_malloc(size) else { return 0 };
         if let Some(bytes) = self.guest_read_bytes(at, old.min(size) as usize) {
-            let _ = self.guest_write_bytes(new, &bytes);
+            self.write_out_bytes(new, &bytes);
         }
         self.som_free_mem(at);
         new
@@ -1260,7 +1260,7 @@ impl Loader {
     /// A NUL-terminated guest copy of `s`.
     fn som_string(&self, s: &str) -> u32 {
         let Some(at) = self.som_malloc(s.len() as u32 + 1) else { return 0 };
-        let _ = self.guest_write_bytes(at, s.as_bytes());
+        self.write_out_bytes(at, s.as_bytes());
         at
     }
 
@@ -1520,7 +1520,7 @@ impl Loader {
         }
         let mut flags = vec![1u8; count as usize];
         if let Some(last) = flags.last_mut() { *last = 0; }
-        let _ = self.guest_write_bytes(mask, &flags);
+        self.write_out_bytes(mask, &flags);
         ctrl
     }
 
@@ -1559,7 +1559,9 @@ impl Loader {
         let w = self.som_w();
         let Some(len) = size.checked_sub(w).filter(|&n| n > 0 && n <= MAX_INSTANCE_DATA + w) else { return };
         if let Some(bytes) = self.guest_read_bytes(from.wrapping_add(w), len as usize) {
-            let _ = self.guest_write_bytes(to.wrapping_add(w), &bytes);
+            // A live instance; the copy returns nothing, so write_out logs
+            // a page taken from it meanwhile.
+            self.write_out_bytes(to.wrapping_add(w), &bytes);
         }
     }
 
@@ -1606,7 +1608,7 @@ impl Loader {
         if procs.iter().all(|&p| p == root) { return None; }
         let ctrl = self.som_init_ctrl_new(cls);
         if ctrl == 0 { return None; }
-        let _ = self.guest_write_bytes(ctrl.wrapping_add(SOM_INIT_CTRL_WORDS * self.som_w()), &vec![0u8; count as usize]);
+        self.write_out_bytes(ctrl.wrapping_add(SOM_INIT_CTRL_WORDS * self.som_w()), &vec![0u8; count as usize]);
         if destruct { procs.reverse(); }
         let steps = procs.into_iter().map(|p| match (p == root, destruct) {
             (true, false) => CallStep::hook(self.som_resolve(obj, TOKEN_SOM_INIT), vec![obj], false),
@@ -1641,7 +1643,7 @@ impl Loader {
         let w = self.som_w();
         let Some(id) = self.som_malloc(w + name.len() as u32 + 1) else { return 0 };
         let _ = self.set_som_word(id, id + w);
-        let _ = self.guest_write_bytes(id.wrapping_add(w), name.as_bytes());
+        self.write_out_bytes(id.wrapping_add(w), name.as_bytes());
         self.shared.som.lock_or_recover().ids.insert(name.to_string(), id);
         id
     }
@@ -2498,7 +2500,7 @@ impl Loader {
         let rid = if name.starts_with("::") { name } else { format!("::{name}") };
         let text = format!("{rid}\0{DLLNAME_MODIFIER}\0");
         let block = self.som_malloc(text.len() as u32)?;
-        let _ = self.guest_write_bytes(block, text.as_bytes());
+        self.write_out_bytes(block, text.as_bytes());
         let modifier = block + rid.len() as u32 + 1;
         let step = CallStep::hook(method, vec![repo, env, block, modifier], false);
         Some(Box::new(CallChain::new(vcpu, vec![step], false, ChainThen::SomDllName { id, block, why })))
@@ -2628,8 +2630,8 @@ impl Loader {
         let mut at = block + 4;
         let mut ptrs = Vec::new();
         for s in strings {
-            let _ = self.guest_write_bytes(at, s.as_bytes());
-            let _ = self.guest_write::<u8>(at.wrapping_add(s.len() as u32), 0);
+            self.write_out_bytes(at, s.as_bytes());
+            self.write_out::<u8>(at.wrapping_add(s.len() as u32), 0);
             ptrs.push(at);
             at += s.len() as u32 + 1;
         }
@@ -2638,7 +2640,7 @@ impl Loader {
         if loader == thunk(SOM_DEFAULT_LOAD_MODULE) {
             match self.som_module_steps(&file, Some(func), name, ptrs[0], major, minor) {
                 Ok((hmod, steps, inits, entry)) => {
-                    let _ = self.guest_write::<u32>(block, hmod);
+                    self.write_out::<u32>(block, hmod);
                     self.start_chain(CallChain::new(vcpu, steps, false,
                         ChainThen::SomClassLoaded { id, block, how: SomLoad::Default { inits, entry }, first, major, minor }))
                 }
@@ -3284,7 +3286,7 @@ impl Loader {
                     (0, None) => {
                         let text = format!("{REPOSITORY_CLASS}\0{REPOSITORY_FILE}\0");
                         let Some(block) = self.som_malloc(text.len() as u32) else { return ok(0) };
-                        let _ = self.guest_write_bytes(block, text.as_bytes());
+                        self.write_out_bytes(block, text.as_bytes());
                         let id = self.som_id(REPOSITORY_CLASS);
                         let file = block.wrapping_add(REPOSITORY_CLASS.len() as u32).wrapping_add(1);
                         let step = CallStep::hook(thunk(3403), vec![a[0], id, 0, 0, file], false);

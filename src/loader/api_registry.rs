@@ -572,8 +572,9 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| {
                    // a[0]=cb, a[1]=pcc, a[2]=pch
                    let cp = l.nls_codepage(a[1]);
-                   l.map_case_guest_buf(a[2], a[0], cp);
-                   ApiResult::Normal(0)
+                   // A buffer it cannot write is refused whole (ADR-0193 rule 6).
+                   let ok = l.map_case_guest_buf(a[2], a[0], cp);
+                   ApiResult::Normal(if ok { 0 } else { super::constants::ERROR_INVALID_PARAMETER })
                } },
     ApiEntry { ordinal: NLS_BASE + 8, module: "NLS", name: "DosQueryCollate",  argc: 4,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_collate(a[0],a[1],a[2],a[3])) },

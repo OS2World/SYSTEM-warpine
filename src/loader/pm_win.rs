@@ -246,6 +246,11 @@ impl super::Loader {
                 let hmod = read_stack(28);
                 let id_resources = read_stack(32);
                 let phwnd_client_ptr = read_stack(36);
+                // The client's handle goes there: checked before anything is
+                // made (ADR-0193 rule 6).
+                if phwnd_client_ptr != 0 && !self.guest_output_ok(phwnd_client_ptr, 4) {
+                    return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+                }
                 let class_name = self.read_guest_string(psz_class_name_ptr);
                 let title = if psz_title_ptr != 0 {
                     self.read_guest_string_cp(psz_title_ptr, self.thread_codepage(vcpu_id))
@@ -376,7 +381,7 @@ impl super::Loader {
                 }
 
                 if phwnd_client_ptr != 0 {
-                    let _ = self.guest_write::<u32>(phwnd_client_ptr, h_client);
+                    self.write_out::<u32>(phwnd_client_ptr, h_client);
                 }
 
                 // Dispatch WM_CREATE synchronously to the client window procedure
@@ -403,6 +408,9 @@ impl super::Loader {
                 // The input hooks (pm_hook.rs) see the message before it is
                 // returned and accelerators are translated.
                 let pqmsg = read_stack(8);
+                // Checked before a message is taken, which an unwritable
+                // QMSG would lose (ADR-0193 rule 6).
+                if !self.qmsg_out_ok(pqmsg) { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
                 let hooks = self.input_hooks(vcpu_id, pqmsg);
                 let recorders = self.journal_record_hooks(vcpu_id, pqmsg);
                 let found = self.next_message(vcpu_id, pqmsg, read_stack(12), read_stack(16),
@@ -428,6 +436,7 @@ impl super::Loader {
                 // fl is PM_REMOVE or PM_NOREMOVE; other bits are invalid.
                 if read_stack(24) & !PM_REMOVE != 0 { return self.pm_fail(vcpu_id, PMERR_INVALID_FLAG); }
                 let (pqmsg, fl) = (read_stack(8), read_stack(24));
+                if !self.qmsg_out_ok(pqmsg) { return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS); }
                 let hooks = self.input_hooks(vcpu_id, pqmsg);
                 let recorders = if fl & PM_REMOVE != 0 { self.journal_record_hooks(vcpu_id, pqmsg) } else { Vec::new() };
                 let found = self.next_message(vcpu_id, pqmsg, read_stack(12), read_stack(16),
@@ -787,14 +796,14 @@ impl super::Loader {
                 let prcl_ptr = read_stack(8);
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
                 if prcl_ptr != 0 {
-                    let wm = self.shared.window_mgr.lock_or_recover();
-                    let (cx, cy) = wm.get_window(hwnd)
+                    let (cx, cy) = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
                         .map(|w| (w.cx, w.cy))
                         .unwrap_or((640, 480));
-                    let _ = self.guest_write::<i32>(prcl_ptr, 0);       // xLeft
-                    let _ = self.guest_write::<i32>(prcl_ptr.wrapping_add(4), 0);   // yBottom
-                    let _ = self.guest_write::<i32>(prcl_ptr.wrapping_add(8), cx);  // xRight
-                    let _ = self.guest_write::<i32>(prcl_ptr.wrapping_add(12), cy); // yTop
+                    // RECTL: xLeft, yBottom, xRight, yTop.
+                    let rect: Vec<u8> = [0, 0, cx, cy].iter().flat_map(|v| v.to_le_bytes()).collect();
+                    if self.guest_write_bytes(prcl_ptr, &rect).is_none() {
+                        return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+                    }
                 }
                 ApiResult::Normal(1) // TRUE
             }
@@ -982,8 +991,9 @@ impl super::Loader {
                 let list = read_stack(12);
                 let cps = super::stubs::pm_codepages();
                 if list != 0 {
-                    for (i, &cp) in cps.iter().take(max).enumerate() {
-                        let _ = self.guest_write::<u32>(list.wrapping_add((i as u32).wrapping_mul(4)), cp);
+                    let out: Vec<u8> = cps.iter().take(max).flat_map(|cp| cp.to_le_bytes()).collect();
+                    if self.guest_write_bytes(list, &out).is_none() {
+                        return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
                     }
                 }
                 ApiResult::Normal(cps.len() as u32)
@@ -1254,14 +1264,14 @@ impl super::Loader {
                 // empty string.
                 if item.is_none() {
                     self.pm_error(vcpu_id, PMERR_INVALID_HWND);
-                    if cch_max > 0 { let _ = self.guest_write::<u8>(buffer_ptr, 0); }
+                    // The empty string, where there is room.
+                    if cch_max > 0 { let _ = self.guest_write::<u8>(buffer_ptr, 0); } // best effort: the call fails with PMERR_INVALID_HWND either way
                     return ApiResult::Normal(0);
                 }
-                let bytes = super::codepage::cp_encode(&text, cp);
-                let copy_len = bytes.len().min(cch_max.saturating_sub(1));
-                let _ = self.guest_write_bytes(buffer_ptr, &bytes[..copy_len]);
-                let _ = self.guest_write::<u8>(buffer_ptr.wrapping_add(copy_len as u32), 0);
-                ApiResult::Normal(copy_len as u32)
+                match self.write_text_out(buffer_ptr, cch_max, &super::codepage::cp_encode(&text, cp)) {
+                    Some(n) => ApiResult::Normal(n),
+                    None => self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS),
+                }
             }
             828 => {
                 // WinQuerySysPointer(HWND hwndDesktop, LONG iptr, BOOL fCopy)
@@ -1300,11 +1310,10 @@ impl super::Loader {
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let text = wm.get_window(wm.text_window(hwnd)).map(|w| w.text.clone()).unwrap_or_default();
                 drop(wm);
-                let bytes = super::codepage::cp_encode(&text, cp);
-                let copy_len = bytes.len().min(cch_max.saturating_sub(1));
-                let _ = self.guest_write_bytes(buffer_ptr, &bytes[..copy_len]);
-                let _ = self.guest_write::<u8>(buffer_ptr.wrapping_add(copy_len as u32), 0);
-                ApiResult::Normal(copy_len as u32)
+                match self.write_text_out(buffer_ptr, cch_max, &super::codepage::cp_encode(&text, cp)) {
+                    Some(n) => ApiResult::Normal(n),
+                    None => self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS),
+                }
             }
             834 => {
                 // WinQueryWindow(HWND hwnd, LONG lCode)
@@ -1569,10 +1578,11 @@ impl super::Loader {
                     .and_then(|t| t.iter().find(|e| super::pm_dialog::accel_matches(e, mp1, mp2)).cloned());
                 let Some(entry) = entry else { return ApiResult::Normal(0) };
                 let (msg, mp1, mp2) = super::pm_dialog::accel_message(&entry);
-                let _ = self.guest_write::<u32>(pqmsg, hwnd);
-                let _ = self.guest_write::<u32>(pqmsg.wrapping_add(4), msg);
-                let _ = self.guest_write::<u32>(pqmsg.wrapping_add(8), mp1);
-                let _ = self.guest_write::<u32>(pqmsg.wrapping_add(12), mp2);
+                // The QMSG's hwnd, msg, mp1 and mp2, rewritten in one piece.
+                let out: Vec<u8> = [hwnd, msg, mp1, mp2].iter().flat_map(|v| v.to_le_bytes()).collect();
+                if self.guest_write_bytes(pqmsg, &out).is_none() {
+                    return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+                }
                 ApiResult::Normal(1)
             }
             892 => {
@@ -1829,15 +1839,13 @@ impl super::Loader {
                 // fl: position and size, minimized / maximized, active.
                 let fl = wm.query_swp_flags(hwnd);
                 drop(wm);
-                let _ = self.guest_write::<u32>(pswp_ptr,      fl);                  // fl
-                let _ = self.guest_write::<i32>(pswp_ptr.wrapping_add(4), cy);                  // cy
-                let _ = self.guest_write::<i32>(pswp_ptr.wrapping_add(8), cx);                  // cx
-                let _ = self.guest_write::<i32>(pswp_ptr.wrapping_add(12), y);                   // y
-                let _ = self.guest_write::<i32>(pswp_ptr.wrapping_add(16), x);                   // x
-                let _ = self.guest_write::<u32>(pswp_ptr.wrapping_add(20), 0);                   // hwndInsertBehind
-                let _ = self.guest_write::<u32>(pswp_ptr.wrapping_add(24), hwnd);                // hwnd
-                let _ = self.guest_write::<u32>(pswp_ptr.wrapping_add(28), 0);                   // ulReserved1
-                let _ = self.guest_write::<u32>(pswp_ptr.wrapping_add(32), 0);                   // ulReserved2
+                // The SWP in one piece (ADR-0193 rule 6): fl, cy, cx, y, x,
+                // hwndInsertBehind, hwnd, the two reserved words.
+                let swp: Vec<u8> = [fl, cy as u32, cx as u32, y as u32, x as u32, 0, hwnd, 0, 0]
+                    .iter().flat_map(|v| v.to_le_bytes()).collect();
+                if self.guest_write_bytes(pswp_ptr, &swp).is_none() {
+                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
+                }
                 ApiResult::Normal(1) // TRUE
             }
             913 => {
@@ -2085,6 +2093,25 @@ impl super::Loader {
     /// (silent otherwise, as headless). An unknown kind is refused with
     /// PMERR_INVALID_FLAG (TODO(unverified): the PM Reference gives no
     /// error for it).
+    /// Whether `pqmsg` may take the QMSG a message call writes (NULL: none
+    /// is written), checked before a message is taken from the queue.
+    pub(super) fn qmsg_out_ok(&self, pqmsg: u32) -> bool {
+        pqmsg == 0 || self.guest_output_ok(pqmsg, super::pm_hook::QMSG_BYTES)
+    }
+
+    /// A text output of at most `cch_max` bytes, its NUL included, at
+    /// `buf` (ADR-0193 rule 6): `text` cut to fit and written in one piece.
+    /// The bytes copied, NUL not counted; `None` when the buffer cannot
+    /// take them. Nothing is written for a buffer of no bytes.
+    pub(super) fn write_text_out(&self, buf: u32, cch_max: usize, text: &[u8]) -> Option<u32> {
+        if cch_max == 0 { return Some(0); }
+        let n = text.len().min(cch_max - 1);
+        let mut out = text[..n].to_vec();
+        out.push(0);
+        self.guest_write_bytes(buf, &out)?;
+        Some(n as u32)
+    }
+
     pub(super) fn win_alarm(&self, vcpu_id: u32, kind: u32) -> bool {
         let Some((spec, pcm)) = crate::gui::assets::alarm(kind) else {
             self.pm_error(vcpu_id, PMERR_INVALID_FLAG);
@@ -2291,15 +2318,11 @@ impl super::Loader {
         Some(match self.take_message(vcpu_id, hwnd_filter, first, last, fl, wait, translate)? {
             Taken::Message(msg) => {
                 if pqmsg != 0 {
-                    let _ = self.guest_write::<u32>(pqmsg, msg.hwnd);
-                    let _ = self.guest_write::<u32>(pqmsg.wrapping_add(4), msg.msg);
-                    let _ = self.guest_write::<u32>(pqmsg.wrapping_add(8), msg.mp1);
-                    let _ = self.guest_write::<u32>(pqmsg.wrapping_add(12), msg.mp2);
-                    let _ = self.guest_write::<u32>(pqmsg.wrapping_add(16), msg.time);
-                    // ptl is a POINTL (two LONGs), then ulReserved.
-                    let _ = self.guest_write::<i32>(pqmsg.wrapping_add(20), msg.x);
-                    let _ = self.guest_write::<i32>(pqmsg.wrapping_add(24), msg.y);
-                    let _ = self.guest_write::<u32>(pqmsg.wrapping_add(28), 0);
+                    // hwnd, msg, mp1, mp2, time, ptl (two LONGs), reserved;
+                    // the callers checked the QMSG (`qmsg_out_ok`).
+                    let q: Vec<u8> = [msg.hwnd, msg.msg, msg.mp1, msg.mp2, msg.time, msg.x as u32, msg.y as u32, 0]
+                        .iter().flat_map(|v| v.to_le_bytes()).collect();
+                    self.write_out_bytes(pqmsg, &q);
                     // Whole for the WE program that posted them (ADR-0188
                     // addendum 2): the call boundary writes its 64-bit QMSG.
                     if let Some(wide) = msg.wide { super::we_exec::note_qmsg_mparams(wide); }

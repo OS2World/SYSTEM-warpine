@@ -177,7 +177,7 @@ impl super::Loader {
     /// records, nor the next thread on this vCPU meet them.
     pub(crate) fn we_reset_handlers(&self, vcpu_id: u32) {
         if let Some(head_at) = self.we_chain_head_at(vcpu_id) {
-            let _ = self.guest_write::<u64>(head_at, u64::MAX);
+            self.write_out::<u64>(head_at, u64::MAX);
         }
         self.shared.we_xcpt.lock_or_recover().remove(&vcpu_id);
     }
@@ -311,7 +311,7 @@ impl super::Loader {
         let flags = match d.kind { Kind::Unwind { .. } => EH_UNWINDING, Kind::Exception => 0 };
         if flags != 0 {
             let old = self.guest_read::<u32>(d.report + report::FLAGS).unwrap_or(0);
-            let _ = self.guest_write::<u32>(d.report + report::FLAGS, old | flags);
+            self.write_out::<u32>(d.report + report::FLAGS, old | flags);
         }
         regs.rip = handler;
         regs.rsp = d.ret_slot;
@@ -388,9 +388,9 @@ impl super::Loader {
             }
             Kind::Unwind { target } => {
                 // The handler is unwound: its record leaves the chain.
-                if let Some(head_at) = self.we_chain_head_at(vcpu_id) { let _ = self.guest_write::<u64>(head_at, prev); }
+                if let Some(head_at) = self.we_chain_head_at(vcpu_id) { self.write_out::<u64>(head_at, prev); }
                 if prev == target || chain_end(prev) {
-                    if let Some(head_at) = self.we_chain_head_at(vcpu_id) { let _ = self.guest_write::<u64>(head_at, target); }
+                    if let Some(head_at) = self.we_chain_head_at(vcpu_id) { self.write_out::<u64>(head_at, target); }
                     // Handler calls whose records were unwound (a handler
                     // left by longjmp) are over (code review 2026-12-11:
                     // they stayed, flagging later calls as nested).
@@ -455,7 +455,7 @@ impl super::Loader {
         let head = self.we_chain_head(vcpu_id).unwrap_or(0);
         if head == target || chain_end(head) {
             // Nothing above the target: on at once.
-            if let Some(head_at) = self.we_chain_head_at(vcpu_id) { let _ = self.guest_write::<u64>(head_at, target); }
+            if let Some(head_at) = self.we_chain_head_at(vcpu_id) { self.write_out::<u64>(head_at, target); }
             return if self.we_resume_context(vcpu, &ctx, &[]) { None } else { Some(ERROR_INVALID_PARAMETER) };
         }
         let (num, params) = match self.we_lower(p_report).filter(|_| p_report != 0)

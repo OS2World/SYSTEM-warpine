@@ -119,13 +119,12 @@ impl Loader {
         psz != 0 && self.guest_read::<u8>(psz).is_some_and(|b| b != 0)
     }
 
-    /// Write 0 to each of the guest ULONGs at `ptrs` that is not NULL.
-    fn spl_zero(&self, ptrs: &[u32]) {
-        for &p in ptrs {
-            if p != 0 {
-                let _ = self.guest_write::<u32>(p, 0);
-            }
-        }
+    /// Write 0 to each of the guest ULONGs at `ptrs` that is not NULL;
+    /// false, nothing written, when one cannot take it (ADR-0193 rule 6).
+    fn spl_zero(&self, ptrs: &[u32]) -> bool {
+        if !ptrs.iter().all(|&p| p == 0 || self.guest_output_ok(p, 4)) { return false; }
+        for &p in ptrs.iter().filter(|&&p| p != 0) { self.write_out::<u32>(p, 0); }
+        true
     }
 
     /// `SplEnumQueue` / `SplEnumDevice` / `SplEnumDriver` / … : an empty list.
@@ -133,8 +132,8 @@ impl Loader {
     pub fn spl_enum(&self, kind: SplEnum, psz_computer: u32, level: u32,
                     pc_returned: u32, pc_total: u32, pcb_needed: u32) -> u32 {
         let rc = enum_result(kind, level, self.spl_named(psz_computer));
-        if rc == NO_ERROR {
-            self.spl_zero(&[pc_returned, pc_total, pcb_needed]);
+        if rc == NO_ERROR && !self.spl_zero(&[pc_returned, pc_total, pcb_needed]) {
+            return ERROR_INVALID_PARAMETER;
         }
         rc
     }
@@ -144,7 +143,8 @@ impl Loader {
         if self.spl_named(psz_computer) {
             return NERR_InvalidComputer;
         }
-        self.spl_zero(&[pcb_needed]);
+        // The call fails either way; the size is a courtesy.
+        let _ = self.spl_zero(&[pcb_needed]);
         not_found
     }
 

@@ -559,8 +559,13 @@ impl Loader {
             .as_deref().and_then(parse_filedlg) else {
             return ApiResult::Normal(0);
         };
+        // The dialog writes its outcome there, now or when it ends:
+        // checked first (ADR-0193 rule 6), then written with `write_out`.
+        if !self.guest_output_ok(pfild, FILEDLG_SIZE) {
+            return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
+        }
         let fail = |code: u32| {
-            let _ = self.guest_write::<u32>(pfild.wrapping_add(FD_LSRC), code);
+            self.write_out::<u32>(pfild.wrapping_add(FD_LSRC), code);
             ApiResult::Normal(0)
         };
         if (fd.cb_size as usize) < FILEDLG_SIZE {
@@ -1065,19 +1070,21 @@ impl Loader {
         }
     }
 
-    /// Write `lReturn` = `result`, `lSRC` and, for OK / Apply, the files.
+    /// Write `lReturn` = `result`, `lSRC` and, for OK / Apply, the files
+    /// (into the `FILEDLG` `win_file_dlg` checked when the dialog opened;
+    /// the file list is Warpine's own block).
     fn file_dlg_write(&self, s: &FileDlgState, result: u32, files: &[String]) {
         let p = s.pfiledlg;
-        let _ = self.guest_write::<u32>(p.wrapping_add(FD_LRETURN), result);
-        let _ = self.guest_write::<u32>(p.wrapping_add(FD_LSRC), FDS_SUCCESSFUL);
+        self.write_out::<u32>(p.wrapping_add(FD_LRETURN), result);
+        self.write_out::<u32>(p.wrapping_add(FD_LSRC), FDS_SUCCESSFUL);
         if result == DID_CANCEL || files.is_empty() {
             return;
         }
         self.std_write_string(p + FD_SZ_FULL_FILE as u32, CCHMAXPATH, &files[0], s.cp);
-        let _ = self.guest_write::<u32>(p.wrapping_add(FD_UL_FQF_COUNT), files.len() as u32);
+        self.write_out::<u32>(p.wrapping_add(FD_UL_FQF_COUNT), files.len() as u32);
         if s.fl & FDS_MULTIPLESEL != 0 {
             let list = self.alloc_file_list(files, s.cp);
-            let _ = self.guest_write::<u32>(p.wrapping_add(FD_PAPSZ_FQ_FILENAME), list);
+            self.write_out::<u32>(p.wrapping_add(FD_PAPSZ_FQ_FILENAME), list);
         }
     }
 
@@ -1090,7 +1097,7 @@ impl Loader {
         let names = block.wrapping_add((n as u32).wrapping_mul(4));
         for (i, f) in files.iter().take(n).enumerate() {
             let at = names.wrapping_add((i * CCHMAXPATH) as u32);
-            let _ = self.guest_write::<u32>(block.wrapping_add((i as u32).wrapping_mul(4)), at);
+            self.write_out::<u32>(block.wrapping_add((i as u32).wrapping_mul(4)), at);
             self.std_write_string(at, CCHMAXPATH, f, cp);
         }
         self.shared.window_mgr.lock_or_recover().std_dialogs.add_file_list(block);

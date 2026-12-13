@@ -466,7 +466,8 @@ impl Loader {
             }
         }
         bytes.extend(strings_out);
-        let _ = self.guest_write_bytes(block, &bytes);
+        // Warpine's own block (som_malloc).
+        self.write_out_bytes(block, &bytes);
         let mut rt = self.shared.som.lock_or_recover();
         let recs = &mut rt.typecodes.recs;
         // Every child still there, and the free ones not taken meanwhile.
@@ -561,7 +562,7 @@ impl Loader {
         let have = self.shared.som.lock_or_recover().typecodes.bounds_name;
         if have != 0 { return have; }
         let Some(at) = self.som_malloc(EX_TYPECODE_BOUNDS.len() as u32 + 1) else { return 0 };
-        let _ = self.guest_write_bytes(at, EX_TYPECODE_BOUNDS.as_bytes());
+        self.write_out_bytes(at, EX_TYPECODE_BOUNDS.as_bytes());
         let mut rt = self.shared.som.lock_or_recover();
         if rt.typecodes.bounds_name == 0 { rt.typecodes.bounds_name = at; return at; }
         let kept = rt.typecodes.bounds_name;

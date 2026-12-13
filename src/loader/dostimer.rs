@@ -153,7 +153,7 @@ fn run_timer(shared: Arc<SharedState>, stop: Arc<TimerStop>, h: u32, hsem: u32, 
 impl super::Loader {
     /// DosAsyncTimer (ordinal 350) / DosStartTimer (351).
     pub fn dos_start_timer(&self, msec: u32, hsem: u32, phtimer: u32, periodic: bool) -> u32 {
-        if phtimer == 0 || self.guest_read::<u32>(phtimer).is_none() {
+        if !self.guest_output_ok(phtimer, 4) {
             return ERROR_INVALID_PARAMETER;
         }
         if !self.shared.sem_mgr.lock_or_recover().is_shared_event(hsem) {
@@ -179,7 +179,7 @@ impl super::Loader {
         }
         debug!("  {}({} ms → {:?}, hsem={:#x}) → htimer {:#x}",
                if periodic { "DosStartTimer" } else { "DosAsyncTimer" }, msec, interval, hsem, h);
-        let _ = self.guest_write::<u32>(phtimer, h);
+        self.write_out::<u32>(phtimer, h);
         NO_ERROR
     }
 

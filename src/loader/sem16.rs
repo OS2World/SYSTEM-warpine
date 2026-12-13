@@ -59,6 +59,8 @@ const SYSTEM_BIT: u32 = 0x8000_0000;
 const FS_PID: u32 = 2;
 const FS_TID: u32 = 4;
 const FS_USAGE: u32 = 6;
+/// The owner fields from `FS_PID` through `FS_USAGE`, in bytes.
+const FS_OWNER_LEN: usize = 6;
 const FS_SEM: u32 = 10;
 
 /// The process's 1.x semaphore state.
@@ -167,6 +169,8 @@ impl super::Loader {
     fn mux_sem_wait16(&self, p_index: u32, p_list: u32, timeout: i32) -> u32 {
         let Some(n) = self.guest_read::<u16>(p_list) else { return ERROR_INVALID_PARAMETER };
         if n == 0 || n as usize > MAX_MUX16 { return ERROR_INVALID_LIST_FORMAT; }
+        // The index's place is checked before the wait (ADR-0193 rule 6).
+        if p_index != 0 && !self.guest_output_ok(p_index, 2) { return ERROR_INVALID_PARAMETER; }
         let mut sems = Vec::new();
         for i in 0..u32::from(n) {
             let Some(h) = self.guest_read::<u32>(p_list.wrapping_add(2).wrapping_add(i.wrapping_mul(6)).wrapping_add(2)) else { return ERROR_INVALID_PARAMETER };
@@ -175,7 +179,7 @@ impl super::Loader {
         self.sem16_wait(timeout, || {
             for (i, &s) in sems.iter().enumerate() {
                 if self.sem16_is_clear(s)? {
-                    if p_index != 0 { let _ = self.guest_write::<u16>(p_index, i as u16); }
+                    if p_index != 0 { self.write_out::<u16>(p_index, i as u16); }
                     return Ok(Some(NO_ERROR));
                 }
             }
@@ -217,11 +221,14 @@ impl super::Loader {
             return ERROR_INVALID_PARAMETER;
         };
         if owner_pid != pid || u32::from(owner_tid) != tid || usage == 0 { return ERROR_EXCL_SEM_ALREADY_OWNED; }
+        // The owner fields (pid, tid, usage) must be writable before either
+        // change (ADR-0193 rule 6).
+        if !self.guest_output_ok(p.wrapping_add(FS_PID), FS_OWNER_LEN) { return ERROR_INVALID_PARAMETER; }
         if usage > 1 {
-            let _ = self.guest_write::<u16>(p.wrapping_add(FS_USAGE), usage - 1);
+            self.write_out::<u16>(p.wrapping_add(FS_USAGE), usage - 1);
             return NO_ERROR;
         }
-        let _ = self.guest_write_bytes(p.wrapping_add(FS_PID), &[0; 6]);
+        self.write_out_bytes(p.wrapping_add(FS_PID), &[0; FS_OWNER_LEN]);
         self.ram_store(p + FS_SEM, 0)
     }
 

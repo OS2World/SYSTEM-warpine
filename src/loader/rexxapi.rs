@@ -28,7 +28,7 @@ use log::debug;
 
 use super::mutex_ext::MutexExt;
 use super::pm_hook::{CallChain, CallStep, ChainEnd, ChainThen};
-use super::rexx::embed::{PoolAnswer, PoolRequest, RXSHV_NEXTV, RXSHV_TRUNC};
+use super::rexx::embed::{PoolAnswer, PoolRequest, RXSHV_BADF, RXSHV_MEMFL, RXSHV_NEXTV, RXSHV_TRUNC};
 use super::rexx::interp::{CallType, MAX_STRING};
 use super::{ApiResult, Loader};
 
@@ -103,6 +103,14 @@ const ERROR_INVALID_PARAMETER: u32 = 87;
 
 /// The most arguments RexxStart passes on.
 pub const MAX_ARGS: u32 = 1024;
+/// An RXSTRING: its length, then its pointer.
+const RXSTRING_SIZE: usize = 8;
+/// An SHVBLOCK's fields through `shvret` (offset 29).
+const SHVBLOCK_SIZE: usize = 30;
+/// The longest queue name (`queue_name`).
+const MAX_QUEUE_NAME: usize = 250;
+/// A registration's user area (`UCHAR[8]`).
+const USER_AREA_SIZE: usize = 8;
 /// The largest program RexxStart reads.
 pub const MAX_SOURCE: usize = 4 * 1024 * 1024;
 /// The most SHVBLOCKs one RexxVariablePool call follows.
@@ -209,7 +217,7 @@ enum Wait {
 /// letters, digits and `.!?_` (unverified).
 fn queue_name(name: &[u8]) -> Option<Vec<u8>> {
     let upper = name.to_ascii_uppercase();
-    let valid = !upper.is_empty() && upper.len() <= 250
+    let valid = !upper.is_empty() && upper.len() <= MAX_QUEUE_NAME
         && upper.iter().all(|c| c.is_ascii_alphanumeric() || b".!?_".contains(c));
     valid.then_some(upper)
 }
@@ -302,6 +310,11 @@ impl Loader {
             return ApiResult::Normal(ERROR_INVALID_PARAMETER);
         }
         let Some(args) = self.rx_args(argv, argc) else { return ApiResult::Normal(ERROR_INVALID_PARAMETER) };
+        // The return code's SHORT and the result's RXSTRING are checked
+        // before the program runs (ADR-0193 rule 6).
+        if (retc != 0 && !self.guest_output_ok(retc, 2)) || (result != 0 && !self.guest_output_ok(result, RXSTRING_SIZE)) {
+            return ApiResult::Normal(ERROR_INVALID_PARAMETER);
+        }
         let name = self.rx_cstr(procname);
         // The program: in storage, or a file.
         let (source, source_name) = match instore {
@@ -422,11 +435,15 @@ impl Loader {
                     return Wait::Chain(CallChain::new(session.tid, vec![step], false, ChainThen::Rexx { session: session.id }));
                 }
                 Ok(ToVcpu::Done { rc, retc, result }) => {
-                    if session.retc_ptr != 0 { let _ = self.guest_write::<i16>(session.retc_ptr, retc); }
+                    if session.retc_ptr != 0 { self.write_out::<i16>(session.retc_ptr, retc); }
                     if session.result_ptr != 0 {
                         match result {
-                            Some(v) => { self.rx_string_out(session.result_ptr, &v); }
-                            None => { let _ = self.guest_write::<u32>(session.result_ptr, 0); }
+                            Some(v) => {
+                                if !self.rx_string_out(session.result_ptr, &v) {
+                                    log::warn!("RexxStart: the result could not be given back");
+                                }
+                            }
+                            None => self.write_out::<u32>(session.result_ptr, 0),
                         }
                     }
                     self.rexx_end_session(session, true);
@@ -493,6 +510,10 @@ impl Loader {
         while at != 0 && blocks.len() < MAX_SHV_BLOCKS && bytes <= MAX_CALL_BYTES {
             // Field addresses wrap rather than overflow (code review
             // 2026-12-04); a wrapped one does not read.
+            // A block whose answers cannot be written fails the call before
+            // any request is sent (ADR-0193 rule 6; RXSHV_BADF is
+            // Warpine's choice, unverified).
+            if !self.guest_output_ok(at, SHVBLOCK_SIZE) { return u32::from(RXSHV_BADF); }
             let code = self.guest_read::<u8>(at.wrapping_add(28)).unwrap_or(u8::MAX);
             let name = self.rx_string(at.wrapping_add(4)).unwrap_or_default();
             // Only a set's value is read.
@@ -523,7 +544,7 @@ impl Loader {
             if let Some(n) = &answer.name && self.guest_read::<u8>(field(28)) == Some(RXSHV_NEXTV) {
                 ret |= self.shv_out(field(4), field(20), n);
             }
-            let _ = self.guest_write::<u8>(field(29), ret);
+            self.write_out::<u8>(field(29), ret);
             all |= ret as u32;
         }
         all
@@ -535,17 +556,21 @@ impl Loader {
     fn shv_out(&self, at: u32, len_at: u32, value: &[u8]) -> u8 {
         let ptr = self.guest_read::<u32>(at.wrapping_add(4)).unwrap_or(0);
         if ptr == 0 {
-            let Some(p) = self.alloc_zeroed((value.len() as u32).max(1)) else { return super::rexx::embed::RXSHV_MEMFL };
-            let _ = self.guest_write_bytes(p, value);
-            let _ = self.guest_write::<u32>(at, value.len() as u32);
-            let _ = self.guest_write::<u32>(at.wrapping_add(4), p);
-            let _ = self.guest_write::<u32>(len_at, value.len() as u32);
+            let Some(p) = self.alloc_zeroed((value.len() as u32).max(1)) else { return RXSHV_MEMFL };
+            // New memory, and the block's fields checked when the chain was
+            // read.
+            self.write_out_bytes(p, value);
+            self.write_out::<u32>(at, value.len() as u32);
+            self.write_out::<u32>(at.wrapping_add(4), p);
+            self.write_out::<u32>(len_at, value.len() as u32);
             return 0;
         }
         let room = self.guest_read::<u32>(len_at).unwrap_or(0) as usize;
         let n = value.len().min(room);
-        let _ = self.guest_write_bytes(ptr, &value[..n]);
-        let _ = self.guest_write::<u32>(at, n as u32);
+        // The program's own buffer: one it cannot be given is a memory
+        // failure (unverified).
+        if self.guest_write_bytes(ptr, &value[..n]).is_none() { return RXSHV_MEMFL; }
+        self.write_out::<u32>(at, n as u32);
         if n < value.len() { RXSHV_TRUNC } else { 0 }
     }
 
@@ -606,11 +631,16 @@ impl Loader {
     /// RexxQuerySubcom / RexxQueryExit (`flag`, `user`), RexxQueryFunction.
     pub fn rexx_query(&self, kind: Kind, name: u32, flag: u32, user: u32) -> u32 {
         let name = self.rx_cstr(name).to_ascii_uppercase();
+        // A query: its outputs are checked first, and a bad one fails it
+        // (ADR-0193 rule 6).
+        if (flag != 0 && !self.guest_output_ok(flag, 2)) || (user != 0 && !self.guest_output_ok(user, USER_AREA_SIZE)) {
+            return kind.bad();
+        }
         let found = kind.table(&mut self.rexx_api()).get(&name).cloned();
-        if flag != 0 { let _ = self.guest_write::<u16>(flag, u16::from(found.is_some())); }
+        if flag != 0 { self.write_out::<u16>(flag, u16::from(found.is_some())); }
         match found {
             Some(h) => {
-                if user != 0 { let _ = self.guest_write_bytes(user, &h.user); }
+                if user != 0 { self.write_out_bytes(user, &h.user); }
                 kind.codes().0
             }
             None => kind.not_registered(),
@@ -650,6 +680,13 @@ impl Loader {
             Some(w) => match queue_name(&w) { Some(n) => Some(n), None => return RXQUEUE_BADQNAME },
             None => None,
         };
+        // The name's buffer (as far as any name reaches) and the flag are
+        // checked before a queue is made (ADR-0193 rule 6;
+        // RXQUEUE_STORAGE is Warpine's choice, unverified).
+        let name_room = (buflen as usize).min(MAX_QUEUE_NAME + 1);
+        if (name_room > 0 && !self.guest_output_ok(buffer, name_room)) || (dupflag != 0 && !self.guest_output_ok(dupflag, 4)) {
+            return RXQUEUE_STORAGE;
+        }
         let mut api = self.rexx_api();
         if api.queues.len() >= MAX_REGISTERED { return RXQUEUE_STORAGE; }
         let mut dup = false;
@@ -669,8 +706,8 @@ impl Loader {
         drop(api);
         let mut out = name.clone();
         out.push(0);
-        let _ = self.guest_write_bytes(buffer, &out);
-        if dupflag != 0 { let _ = self.guest_write::<u32>(dupflag, u32::from(dup)); }
+        self.write_out_bytes(buffer, &out);
+        if dupflag != 0 { self.write_out::<u32>(dupflag, u32::from(dup)); }
         if dup { RXQUEUE_DUP } else { RXQUEUE_OK }
     }
 
@@ -691,7 +728,7 @@ impl Loader {
             None => return RXQUEUE_NOTREG,
         };
         drop(api);
-        if count != 0 { let _ = self.guest_write::<u32>(count, n as u32); }
+        if count != 0 && self.guest_write::<u32>(count, n as u32).is_none() { return RXQUEUE_STORAGE; }
         RXQUEUE_OK
     }
 
@@ -788,6 +825,23 @@ mod tests {
         let l = Loader::new_mock();
         let buf = l.alloc_zeroed(len).expect("guest memory");
         (l, buf)
+    }
+
+    /// ADR-0193 rule 6, round five: RexxCreateQueue with a name buffer it
+    /// cannot write makes no queue, and RexxQuery* with an unwritable flag
+    /// fails before answering.
+    #[test]
+    fn unwritable_outputs_make_no_queue_and_answer_no_query() {
+        let (l, buf) = with_memory(0x100);
+        let unwritable = super::super::constants::GDT_BASE;
+        let before = l.rexx_api().queues.len();
+        assert_eq!(l.rexx_create_queue(unwritable, 32, 0, 0), RXQUEUE_STORAGE);
+        assert_eq!(l.rexx_create_queue(buf, 32, 0, unwritable), RXQUEUE_STORAGE);
+        assert_eq!(l.rexx_api().queues.len(), before, "no queue made");
+        assert_eq!(l.rexx_create_queue(buf, 32, 0, 0), RXQUEUE_OK, "a writable buffer still works");
+        assert_eq!(l.rexx_api().queues.len(), before + 1);
+        l.guest_write_bytes(buf.wrapping_add(0x40), b"NONE\0").unwrap();
+        assert_eq!(l.rexx_query(Kind::Subcom, buf.wrapping_add(0x40), unwritable, 0), Kind::Subcom.bad());
     }
 
     #[test]

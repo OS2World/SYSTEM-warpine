@@ -1422,13 +1422,13 @@ impl super::Loader {
                                         if result != 0 {
                                             debug!("  [VCPU {}] _DLL_InitTerm(hmod={:#x}) succeeded", vcpu_id, hmod);
                                             if phmod != 0 {
-                                                let _ = self.guest_write::<u32>(phmod, hmod);
+                                                self.write_out::<u32>(phmod, hmod);
                                             }
                                             regs.rax = NO_ERROR as u64;
                                         } else {
                                             warn!("  [VCPU {}] _DLL_InitTerm(hmod={:#x}) returned 0 — init failed", vcpu_id, hmod);
                                             if phmod != 0 {
-                                                let _ = self.guest_write::<u32>(phmod, 0);
+                                                self.write_out::<u32>(phmod, 0);
                                             }
                                             regs.rax = ERROR_INIT_ROUTINE_FAILED as u64;
                                         }
@@ -1716,7 +1716,7 @@ impl super::Loader {
                                 // the callback's return address and arguments.
                                 let pswp = guest_data_below(self, regs.rsp, pm_minmax::SWP_STRUCT_SIZE as u64) as u32;
                                 for (i, v) in pm_minmax::minmax_swp(frame, op, target).into_iter().enumerate() {
-                                    let _ = self.guest_write::<u32>(pswp.wrapping_add((i as u32).wrapping_mul(4)), v);
+                                    self.write_out::<u32>(pswp.wrapping_add((i as u32).wrapping_mul(4)), v);
                                 }
                                 set_up_guest_call(&mut *vcpu, self, &mut regs, u64::from(pswp), wnd_proc,
                                                   &[client, WM_MINMAXFRAME, pswp, 0], CALLBACK_RET_TRAP);
@@ -1844,7 +1844,7 @@ impl super::Loader {
                                 };
                                 self.write_context_record(unwind.ctx, &caller);
                                 if unwind.own_report {
-                                    let _ = self.guest_write::<u32>(unwind.report.wrapping_add(ERR_ADDR), return_addr);
+                                    self.write_out::<u32>(unwind.report.wrapping_add(ERR_ADDR), return_addr);
                                 }
                                 let target_ip = unwind.target_ip;
                                 unwind.resume = FaultContext { eip: if target_ip != 0 { target_ip } else { return_addr }, ..caller };
@@ -1870,9 +1870,9 @@ impl super::Loader {
                                 // Push: [CALLBACK_RET_TRAP][hmod][flag] = 12 bytes.
                                 regs.rsp -= 12;
                                 let sp = regs.rsp as u32;
-                                let _ = self.guest_write::<u32>(sp,     CALLBACK_RET_TRAP);
-                                let _ = self.guest_write::<u32>(sp.wrapping_add(4), hmod);
-                                let _ = self.guest_write::<u32>(sp.wrapping_add(8), flag);
+                                self.write_out::<u32>(sp,     CALLBACK_RET_TRAP);
+                                self.write_out::<u32>(sp.wrapping_add(4), hmod);
+                                self.write_out::<u32>(sp.wrapping_add(8), flag);
                                 regs.rip = addr as u64;
                                 skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
@@ -2094,9 +2094,9 @@ fn set_up_guest_call<A: Copy + Into<u64>>(vcpu: &mut dyn VcpuBackend, loader: &s
         let extra = args.len().saturating_sub(6) as u64;
         let sp = ((top - WE_RED_ZONE - 8 * extra) & !0xF) - 8;
         if let Some(at) = loader.we_lower(sp) {
-            let _ = loader.guest_write::<u64>(at, u64::from(trap));
+            loader.write_out::<u64>(at, u64::from(trap));
             for (i, a) in args.iter().skip(6).enumerate() {
-                let _ = loader.guest_write::<u64>(at + 8 * (1 + i as u32), *a);
+                loader.write_out::<u64>(at + 8 * (1 + i as u32), *a);
             }
         }
         let arg = |i: usize| args.get(i).copied().unwrap_or(0);
@@ -2108,9 +2108,9 @@ fn set_up_guest_call<A: Copy + Into<u64>>(vcpu: &mut dyn VcpuBackend, loader: &s
         regs.rsp = sp;
     } else {
         let sp = (top as u32).wrapping_sub(4 * (args.len() as u32 + 1));
-        let _ = loader.guest_write::<u32>(sp, trap);
+        loader.write_out::<u32>(sp, trap);
         for (i, a) in args.iter().enumerate() {
-            let _ = loader.guest_write::<u32>(sp.wrapping_add(4 * (i as u32 + 1)), *a as u32);
+            loader.write_out::<u32>(sp.wrapping_add(4 * (i as u32 + 1)), *a as u32);
         }
         regs.rsp = u64::from(sp);
     }
@@ -2186,7 +2186,7 @@ fn setup_exception_dispatch(
     // Build the handler call on the guest stack: 5 × u32 = 20 bytes.
     regs.rsp = u64::from(sp);
     for (i, w) in [XCPT_RET_TRAP, exc_report, reg_rec, ctx_record, 0].into_iter().enumerate() {
-        let _ = loader.guest_write::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), w); // the last: pDispCtx
+        loader.write_out::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), w); // the last: pDispCtx
     }
     regs.rip = handler_addr as u64;
     // Too deep: the handler is taken to return XCPT_CONTINUE_SEARCH (0).
@@ -2226,7 +2226,7 @@ fn drive_unwind(
             });
             let sp = r.esp.wrapping_sub(20);
             for (i, v) in [XCPT_RET_TRAP, report, rec, ctx, 0].into_iter().enumerate() {
-                let _ = loader.guest_write::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), v);
+                loader.write_out::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), v);
             }
             regs.rsp = sp as u64;
             regs.rip = handler as u64;
@@ -2688,7 +2688,7 @@ fn continue_owner_draw(
                 let block_at = guest_data_below(loader, return_slot(loader, saved_rsp), u64::from(room)) as u32;
                 let block_len = block.len().min((room / 4) as usize) as u32;
                 for (i, w) in block.iter().take(block_len as usize).enumerate() {
-                    let _ = loader.guest_write::<u32>(block_at.wrapping_add((i as u32).wrapping_mul(4)), *w);
+                    loader.write_out::<u32>(block_at.wrapping_add((i as u32).wrapping_mul(4)), *w);
                 }
                 // CM_PAINTBACKGROUND: mp1 → the OWNERBACKGROUND, mp2 0.
                 let background = matches!(call.kind, OwnerCallKind::ContainerBackground);
@@ -2704,7 +2704,7 @@ fn continue_owner_draw(
                 // after it (block words 12 and 13).
                 if let OwnerCallKind::ContainerDrawItem { .. } = call.kind
                     && block_len >= 14 {
-                    let _ = loader.guest_write::<u32>(block_at.wrapping_add(44), block_at + 48);
+                    loader.write_out::<u32>(block_at.wrapping_add(44), block_at + 48);
                 }
                 let made = push_frame(callback_stack, CallbackFrame {
                     saved_rip,
@@ -2775,7 +2775,7 @@ fn continue_call_chain(
                 };
                 let words = block.len().min((CHAIN_BLOCK_BYTES / 4) as usize);
                 for (i, w) in block.iter().take(words).enumerate() {
-                    let _ = loader.guest_write::<u32>(block_at.wrapping_add((i as u32).wrapping_mul(4)), *w);
+                    loader.write_out::<u32>(block_at.wrapping_add((i as u32).wrapping_mul(4)), *w);
                 }
                 if words > 0 && block_arg < args.len() {
                     args[block_arg] = block_at;
@@ -2821,13 +2821,13 @@ fn continue_call_chain(
             // called it from where the chain began.
             if loader.is_we() {
                 let sp = saved_rsp - 8;
-                if let Some(at) = loader.we_lower(sp) { let _ = loader.guest_write::<u64>(at, saved_rip); }
+                if let Some(at) = loader.we_lower(sp) { loader.write_out::<u64>(at, saved_rip); }
                 (regs.rdi, regs.rsi) = (u64::from(super::threads::EXIT_PROCESS), u64::from(result));
                 regs.rsp = sp;
             } else {
                 let sp = saved_rsp as u32 - 12;
                 for (i, v) in [saved_rip as u32, super::threads::EXIT_PROCESS, result].into_iter().enumerate() {
-                    let _ = loader.guest_write::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), v);
+                    loader.write_out::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), v);
                 }
                 regs.rsp = sp as u64;
             }
@@ -3987,9 +3987,9 @@ pub(super) mod tests {
         let loader = super::super::Loader::new_mock();
         // Handler = the exit trap, so that the "call" ends the thread.
         let rec = 0x6000u32;
-        let _ = loader.guest_write::<u32>(rec, XCPT_CHAIN_END);
-        let _ = loader.guest_write::<u32>(rec.wrapping_add(4), EXIT_TRAP_ADDR);
-        let _ = loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, rec);
+        loader.guest_write::<u32>(rec, XCPT_CHAIN_END).unwrap();
+        loader.guest_write::<u32>(rec.wrapping_add(4), EXIT_TRAP_ADDR).unwrap();
+        loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, rec).unwrap();
         loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
         assert_eq!(loader.dos_send_signal_exception(PROCESS_ID, XCPT_SIGNAL_INTR), NO_ERROR);
         let mut vcpu = vcpu_at(0x1_0000, 0);

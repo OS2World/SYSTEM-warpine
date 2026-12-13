@@ -992,4 +992,34 @@ mod tests {
         // Pointer past the end of memory → empty string, no panic
         assert_eq!(loader.read_guest_string(2 * 1024 * 1024), "");
     }
+
+    /// ADR-0193 rule 6, enforced: no guest write in Warpine's sources drops
+    /// its result unless the line, or the two above it, says why it is
+    /// best effort (round five's K1 converted the rest).
+    #[test]
+    fn no_guest_write_drops_its_result_without_a_reason() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() { walk(&p, out); continue; }
+                if p.extension().is_none_or(|x| x != "rs") { continue; }
+                let text = std::fs::read_to_string(&p).unwrap();
+                let lines: Vec<&str> = text.lines().collect();
+                // The pattern in pieces, so this test does not find itself.
+                let (drop, write) = (["let _", " ="].concat(), ["guest", "_write"].concat());
+                for (k, l) in lines.iter().enumerate() {
+                    // The statement after each `let _ =`, up to its `;`.
+                    let dropped = l.match_indices(drop.as_str())
+                        .any(|(at, _)| l[at..].split(';').next().is_some_and(|stmt| stmt.contains(write.as_str())));
+                    if !dropped { continue; }
+                    let reason = lines[k.saturating_sub(2)..=k].iter().any(|l| l.contains("best effort"));
+                    if !reason { out.push(format!("{}:{}", p.display(), k + 1)); }
+                }
+            }
+        }
+        let mut bare = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bare);
+        assert!(bare.is_empty(), "guest writes dropping their result without a reason: {bare:#?}");
+    }
+
 }

@@ -76,6 +76,8 @@ impl super::Loader {
                         Err((rc, failed)) => {
                             if p_fail != 0 && cb > 0 {
                                 let n = failed.len().min(usize::from(cb) - 1);
+                                // best effort: the load failed with rc, which is the result; a
+                                // name buffer that cannot take the failing name does not change it.
                                 let _ = self.guest_write_bytes(p_fail, &[&failed.as_bytes()[..n], &[0]].concat());
                             }
                             rc

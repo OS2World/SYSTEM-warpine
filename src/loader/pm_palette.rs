@@ -240,7 +240,9 @@ impl super::Loader {
         if !self.shared.window_mgr.lock_or_recover().ps_map.contains_key(&hps) {
             return self.pm_fail_value(tid, PMERR_INV_HPS, PAL_ERROR);
         }
-        if pcclr != 0 { let _ = self.guest_write::<u32>(pcclr, 0); }
+        if pcclr != 0 && self.guest_write::<u32>(pcclr, 0).is_none() {
+            return self.pm_fail_value(tid, super::constants::PMERR_INVALID_PARAMETERS, PAL_ERROR);
+        }
         0
     }
 }

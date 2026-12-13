@@ -183,14 +183,13 @@ impl super::Loader {
         debug!("  VioGetMode(p_mode=0x{:08X}, hvio={})", p_mode, _hvio);
         let console = self.shared.console_mgr.lock_or_recover();
         if p_mode != 0 {
-            // VIOMODEINFO struct (minimal): length=12, type=1, color=4, col, row, hres, vres
-            let _ = self.guest_write::<u16>(p_mode, 12);         // cb (struct size)
-            let _ = self.guest_write::<u8>(p_mode.wrapping_add(2), 1);       // fbType: text mode
-            let _ = self.guest_write::<u8>(p_mode.wrapping_add(3), 4);       // color: 16 colors
-            let _ = self.guest_write::<u16>(p_mode.wrapping_add(4), console.cols);
-            let _ = self.guest_write::<u16>(p_mode.wrapping_add(6), console.rows);
-            let _ = self.guest_write::<u16>(p_mode.wrapping_add(8), console.cols * 8);  // hres
-            let _ = self.guest_write::<u16>(p_mode.wrapping_add(10), console.rows * 16); // vres
+            // VIOMODEINFO struct (minimal): length=12, type=1 (text), color=4
+            // (16 colours), col, row, hres, vres.
+            let mut rec = vec![12, 0, 1, 4];
+            for v in [console.cols, console.rows, console.cols * 8, console.rows * 16] {
+                rec.extend(v.to_le_bytes());
+            }
+            if self.guest_write_bytes(p_mode, &rec).is_none() { return ERROR_VIO_INVALID_PARMS; }
         }
         NO_ERROR
     }
@@ -233,8 +232,12 @@ impl super::Loader {
     fn vio_get_cur_pos(&self, p_row: u32, p_col: u32, _hvio: u32) -> u32 {
         debug!("  VioGetCurPos");
         let console = self.shared.console_mgr.lock_or_recover();
-        if p_row != 0 { let _ = self.guest_write::<u16>(p_row, console.cursor_row); }
-        if p_col != 0 { let _ = self.guest_write::<u16>(p_col, console.cursor_col); }
+        // Both outputs checked before either is written (ADR-0193 rule 6).
+        if (p_row != 0 && !self.guest_output_ok(p_row, 2)) || (p_col != 0 && !self.guest_output_ok(p_col, 2)) {
+            return ERROR_VIO_INVALID_PARMS;
+        }
+        if p_row != 0 { self.write_out::<u16>(p_row, console.cursor_row); }
+        if p_col != 0 { self.write_out::<u16>(p_col, console.cursor_col); }
         NO_ERROR
     }
 
@@ -386,10 +389,10 @@ impl super::Loader {
         if p_cur_data != 0 {
             let console = self.shared.console_mgr.lock_or_recover();
             let attr: u16 = if console.cursor_visible { 0 } else { 0xFFFF };
-            let _ = self.guest_write::<u16>(p_cur_data,     console.cursor_start as u16);
-            let _ = self.guest_write::<u16>(p_cur_data.wrapping_add(2), console.cursor_end   as u16);
-            let _ = self.guest_write::<u16>(p_cur_data.wrapping_add(4), 0); // cx: default width
-            let _ = self.guest_write::<u16>(p_cur_data.wrapping_add(6), attr);
+            // yStart, cEnd, cx (the default width), attr.
+            let rec: Vec<u8> = [console.cursor_start as u16, console.cursor_end as u16, 0, attr]
+                .iter().flat_map(|v| v.to_le_bytes()).collect();
+            if self.guest_write_bytes(p_cur_data, &rec).is_none() { return ERROR_VIO_INVALID_PARMS; }
         }
         NO_ERROR
     }
@@ -414,7 +417,7 @@ impl super::Loader {
         debug!("  VioGetAnsi");
         if p_flag == 0 { return ERROR_VIO_INVALID_PARMS; }
         let on = self.shared.console_mgr.lock_or_recover().ansi_mode;
-        let _ = self.guest_write::<u16>(p_flag, if on { ANSI_ON } else { ANSI_OFF });
+        if self.guest_write::<u16>(p_flag, if on { ANSI_ON } else { ANSI_OFF }).is_none() { return ERROR_VIO_INVALID_PARMS; }
         NO_ERROR
     }
 
@@ -444,7 +447,7 @@ impl super::Loader {
                 CellKind::DbcsLead => 2,
                 CellKind::DbcsTail => 3,
             };
-            let _ = self.guest_write::<u16>(p_type, type_val);
+            if self.guest_write::<u16>(p_type, type_val).is_none() { return ERROR_VIO_INVALID_PARMS; }
         }
         NO_ERROR
     }
@@ -491,10 +494,12 @@ impl super::Loader {
     fn vio_read_char_str(&self, pch: u32, pcb: u32, row: u32, col: u32) -> u32 {
         let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
         let Some(max) = self.guest_read::<u16>(pcb) else { return ERROR_VIO_INVALID_PARMS };
+        // The count is written back: checked as an output first.
+        if !self.guest_output_ok(pcb, 2) { return ERROR_VIO_INVALID_PARMS; }
         debug!("  VioReadCharStr(cb={max}, row={row}, col={col})");
         let data = self.shared.console_mgr.lock_or_recover().read_chars(row, col, max as usize);
         if self.guest_write_bytes(pch, &data).is_none() { return ERROR_VIO_INVALID_PARMS; }
-        let _ = self.guest_write::<u16>(pcb, data.len() as u16);
+        self.write_out::<u16>(pcb, data.len() as u16);
         NO_ERROR
     }
 
@@ -665,11 +670,12 @@ impl super::Loader {
     fn vio_get_config(&self, _config_id: u32, p_config: u32) -> u32 {
         debug!("  VioGetConfig");
         if p_config != 0 {
-            // VIOCONFIGINFO struct (minimal)
-            let _ = self.guest_write::<u16>(p_config, 10);    // cb
-            let _ = self.guest_write::<u16>(p_config.wrapping_add(2), 3); // adapter type: VGA
-            let _ = self.guest_write::<u16>(p_config.wrapping_add(4), 3); // display type: VGA color
-            let _ = self.guest_write::<u32>(p_config.wrapping_add(6), 0x10000); // adapter memory: 64KB
+            // VIOCONFIGINFO struct (minimal): cb 10, adapter VGA (3), display
+            // VGA colour (3), adapter memory 64 KB.
+            let mut rec = Vec::with_capacity(10);
+            for v in [10u16, 3, 3] { rec.extend(v.to_le_bytes()); }
+            rec.extend(0x10000u32.to_le_bytes());
+            if self.guest_write_bytes(p_config, &rec).is_none() { return ERROR_VIO_INVALID_PARMS; }
         }
         NO_ERROR
     }
@@ -697,6 +703,23 @@ mod tests {
         for (i, &arg) in args.iter().enumerate() {
             loader.guest_write::<u32>(esp + 4 + i as u32 * 4, arg).unwrap();
         }
+    }
+
+    /// ADR-0193 rule 6: VIO queries whose output cannot be written fail
+    /// with ERROR_VIO_INVALID_PARMS; VioGetCurPos writes neither output
+    /// when one of the two cannot take it.
+    #[test]
+    fn vio_queries_with_an_unwritable_output_fail() {
+        const BAD: u32 = 0xFFFF_FFF0;
+        let loader = Loader::new_mock();
+        assert_eq!(loader.vio_get_mode(BAD, 0), ERROR_VIO_INVALID_PARMS);
+        assert_eq!(loader.vio_get_cur_type(BAD, 0), ERROR_VIO_INVALID_PARMS);
+        assert_eq!(loader.vio_get_config(0, BAD), ERROR_VIO_INVALID_PARMS);
+        assert_eq!(loader.vio_get_ansi(BAD, 0), ERROR_VIO_INVALID_PARMS);
+        loader.guest_write::<u16>(0x2000, 0xBEEF).unwrap();
+        assert_eq!(loader.vio_get_cur_pos(0x2000, BAD, 0), ERROR_VIO_INVALID_PARMS);
+        assert_eq!(loader.guest_read::<u16>(0x2000), Some(0xBEEF), "the row was not written");
+        assert_eq!(loader.vio_get_cur_pos(0x2000, 0x2002, 0), NO_ERROR);
     }
 
     #[test]

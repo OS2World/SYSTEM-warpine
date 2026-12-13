@@ -56,6 +56,8 @@ pub const SOCBASEERR: u32 = 10000;
 pub const FIRST_SOCKET: u32 = 1;
 /// `MAXSOCKETS` (Open Watcom's `types.h`): socket numbers stay below it.
 pub const MAXSOCKETS: u32 = 32768;
+/// The largest guest sockaddr written back (`sockaddr_storage`, 128 bytes).
+const MAX_GUEST_SOCKADDR: usize = 128;
 /// `BSDMAXSOCKETS` (Open Watcom's `types.h`): the most bits a BSD
 /// `select` mask (`bsdselect`) holds.
 pub const BSDMAXSOCKETS: u32 = 2048;
@@ -896,11 +898,23 @@ impl super::Loader {
     /// Write host sockaddr `host` to the guest's `name_ptr` as the guest's,
     /// cut to the length at `namelen_ptr`, which then holds the whole
     /// length (`accept`, `recvfrom`, `getsockname`, `getpeername`).
+    /// Both checked by [`Self::sockaddr_out_ok`] before the call acted.
     fn write_sockaddr(&self, host: &[u8], name_ptr: u32, namelen_ptr: u32) {
         let guest = self.guest_sockaddr(host);
         let room = self.guest_read::<u32>(namelen_ptr).unwrap_or(0) as usize;
-        let _ = self.guest_write_bytes(name_ptr, &guest[..guest.len().min(room)]);
-        let _ = self.guest_write::<u32>(namelen_ptr, guest.len() as u32);
+        let part = &guest[..guest.len().min(room)];
+        if !part.is_empty() { self.write_out_bytes(name_ptr, part); }
+        self.write_out::<u32>(namelen_ptr, guest.len() as u32);
+    }
+
+    /// Whether a sockaddr and its length can be written back to `name_ptr`
+    /// / `namelen_ptr` (as much of the room `*namelen_ptr` gives as a
+    /// sockaddr takes): checked before the call acts (ADR-0193 rule 6), so
+    /// that an accepted connection or a received datagram is not lost.
+    fn sockaddr_out_ok(&self, name_ptr: u32, namelen_ptr: u32) -> bool {
+        if !self.guest_output_ok(namelen_ptr, 4) { return false; }
+        let room = (self.guest_read::<u32>(namelen_ptr).unwrap_or(0) as usize).min(MAX_GUEST_SOCKADDR);
+        room == 0 || self.guest_output_ok(name_ptr, room)
     }
 
     // ── bind (ordinal 2) ─────────────────────────────────────────────────────
@@ -1149,6 +1163,9 @@ impl super::Loader {
         debug!("accept(s=0x{:X}, addr=0x{:X}, addrlen_ptr=0x{:X})", s, addr_ptr, addrlen_ptr);
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         let fd = sock.as_raw_fd();
+        if addr_ptr != 0 && addrlen_ptr != 0 && !self.sockaddr_out_ok(addr_ptr, addrlen_ptr) {
+            return self.so_fail(SOCE_FAULT);
+        }
         if let Err(e) = self.so_wait(fd, libc::POLLIN, 0) { return self.so_fail(e); }
 
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
@@ -1353,6 +1370,9 @@ impl super::Loader {
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
         let fd = sock.as_raw_fd();
         let Some(mut buf) = self.so_recv_buffer(buf_ptr, len) else { return SOCK_ERROR; };
+        if from_ptr != 0 && fromlen_ptr != 0 && !self.sockaddr_out_ok(from_ptr, fromlen_ptr) {
+            return self.so_fail(SOCE_FAULT);
+        }
 
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let mut from_len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
@@ -1400,10 +1420,11 @@ impl super::Loader {
         };
         if !self.so_recv_deliver(buf_ptr, &datagram) { return SOCK_ERROR; }
         if from_ptr != 0 && fromlen_ptr != 0 {
+            // Checked by so_recvfrom (sockaddr_out_ok) before the receive.
             let addr = from;
             let room = (self.guest_read::<u32>(fromlen_ptr).unwrap_or(0) as usize).min(addr.len());
-            let _ = self.guest_write_bytes(from_ptr, &addr[..room]);
-            let _ = self.guest_write::<u32>(fromlen_ptr, addr.len() as u32);
+            if room > 0 { self.write_out_bytes(from_ptr, &addr[..room]); }
+            self.write_out::<u32>(fromlen_ptr, addr.len() as u32);
         }
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         datagram.len() as u32
@@ -1459,6 +1480,7 @@ impl super::Loader {
     pub fn so_getsockname(&self, s: u32, name_ptr: u32, namelen_ptr: u32) -> u32 {
         debug!("getsockname(s=0x{:X})", s);
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        if !self.sockaddr_out_ok(name_ptr, namelen_ptr) { return self.so_fail(SOCE_FAULT); }
         let fd = sock.as_raw_fd();
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
@@ -1482,6 +1504,7 @@ impl super::Loader {
     pub fn so_getpeername(&self, s: u32, name_ptr: u32, namelen_ptr: u32) -> u32 {
         debug!("getpeername(s=0x{:X})", s);
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        if !self.sockaddr_out_ok(name_ptr, namelen_ptr) { return self.so_fail(SOCE_FAULT); }
         let fd = sock.as_raw_fd();
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
@@ -1573,6 +1596,8 @@ impl super::Loader {
             return SOCK_SUCCESS;
         }
         let buf_len = self.guest_read::<u32>(optlen_ptr).unwrap_or(0);
+        // The length is written back: checked as an output first.
+        if !self.guest_output_ok(optlen_ptr, 4) { return self.so_fail(SOCE_FAULT); }
         let Some(mut buf) = self.guest_slice_mut(optval_ptr, buf_len as usize) else {
             self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_FAULT);
             return SOCK_ERROR;
@@ -1590,7 +1615,7 @@ impl super::Loader {
             self.shared.socket_mgr.lock_or_recover().set_errno(e);
             return SOCK_ERROR;
         }
-        let _ = self.guest_write::<u32>(optlen_ptr, actual_len as u32);
+        self.write_out::<u32>(optlen_ptr, actual_len as u32);
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         SOCK_SUCCESS
     }
@@ -2131,20 +2156,19 @@ impl super::Loader {
             proto_name
         };
 
-        // Write strings.
-        let name_bytes: Vec<u8> = host_name.bytes().chain(std::iter::once(0)).collect();
-        let _ = self.guest_write_bytes(sname_base, &name_bytes);
-        let proto_bytes: Vec<u8> = host_proto.bytes().chain(std::iter::once(0)).collect();
-        let _ = self.guest_write_bytes(sproto_base, &proto_bytes);
-
-        // Write alias list: [null].
-        let _ = self.guest_write::<u32>(alias_base, 0);
-
-        // Write servent struct.
-        let _ = self.guest_write::<u32>(servent_base,        sname_base);  // s_name
-        let _ = self.guest_write::<u32>(servent_base.wrapping_add(0x04), alias_base);  // s_aliases
-        let _ = self.guest_write::<i32>(servent_base.wrapping_add(0x08), port);         // s_port
-        let _ = self.guest_write::<u32>(servent_base.wrapping_add(0x0C), sproto_base); // s_proto
+        // One image of the region: the servent (s_name, s_aliases, s_port,
+        // s_proto), its empty alias list at +0x14, then the two strings.
+        let mut image = vec![0u8; 0x18];
+        for (at, v) in [(0x00, sname_base), (0x04, alias_base), (0x08, port as u32), (0x0C, sproto_base)] {
+            image[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        image.extend(host_name.bytes().chain(std::iter::once(0)));
+        image.extend(host_proto.bytes().chain(std::iter::once(0)));
+        // Warpine's own scratch block; a failure is reported as no buffer.
+        if self.guest_write_bytes(servent_base, &image).is_none() {
+            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOBUFS);
+            return 0;
+        }
 
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         debug!("  → servent at 0x{:X}, port={}", servent_base, i16::from_be(port as i16));
@@ -2190,13 +2214,16 @@ impl super::Loader {
         let base = scratch + SCRATCH_NETENT;
         let (alias_base, name_base) = (base + 0x10, base + 0x14);
         let room = (SCRATCH_REGION - 0x14 - 1) as usize;
-        let name_bytes: Vec<u8> = name.bytes().take(room).chain(std::iter::once(0)).collect();
-        let _ = self.guest_write_bytes(name_base, &name_bytes);
-        let _ = self.guest_write::<u32>(alias_base, 0);
-        let _ = self.guest_write::<u32>(base, name_base);
-        let _ = self.guest_write::<u32>(base.wrapping_add(0x04), alias_base);
-        let _ = self.guest_write::<i32>(base.wrapping_add(0x08), libc::AF_INET);
-        let _ = self.guest_write::<u32>(base.wrapping_add(0x0C), net);
+        // One image: the netent, its empty alias list at +0x10, the name.
+        let mut image = vec![0u8; 0x14];
+        for (at, v) in [(0x00, name_base), (0x04, alias_base), (0x08, libc::AF_INET as u32), (0x0C, net)] {
+            image[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        image.extend(name.bytes().take(room).chain(std::iter::once(0)));
+        if self.guest_write_bytes(base, &image).is_none() {
+            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOBUFS);
+            return 0;
+        }
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         base
     }
@@ -2451,6 +2478,29 @@ mod tests {
         loader.so_close(h);
     }
 
+    /// ADR-0193 rule 6: getsockname / getpeername / getsockopt whose
+    /// length cannot be written back fail with SOCEFAULT before they act,
+    /// as does accept, so no connection is taken and lost.
+    #[test]
+    fn socket_calls_with_an_unwritable_length_fail_with_efault() {
+        const BAD: u32 = 0xFFFF_FFF0;
+        let loader = Loader::new_mock();
+        let h = loader.so_socket(libc::AF_INET as u32, libc::SOCK_STREAM as u32, 0);
+        assert_ne!(h, SOCK_ERROR);
+        let fault = SOCBASEERR + SOCE_FAULT as u32;
+        assert_eq!(loader.so_getsockname(h, 0x2000, BAD), SOCK_ERROR);
+        assert_eq!(loader.so_sock_errno(), fault);
+        assert_eq!(loader.so_getpeername(h, 0x2000, BAD), SOCK_ERROR);
+        assert_eq!(loader.so_sock_errno(), fault);
+        assert_eq!(loader.so_accept(h, 0x2000, BAD), SOCK_ERROR);
+        assert_eq!(loader.so_sock_errno(), fault, "refused before waiting for a connection");
+        // A writable length: the address and its length come back.
+        loader.guest_write::<u32>(0x2100, 16).unwrap();
+        assert_eq!(loader.so_getsockname(h, 0x2000, 0x2100), SOCK_SUCCESS);
+        assert!(loader.guest_read::<u32>(0x2100).is_some_and(|n| n > 0));
+        loader.so_close(h);
+    }
+
     #[test]
     fn test_so_socket_invalid_domain_sets_errno() {
         let loader = Loader::new_mock();
@@ -2470,8 +2520,8 @@ mod tests {
         let loader = Loader::new_mock();
         // Allocate a timeval with 0,0 (immediate timeout).
         let tv_addr = loader.shared.mem_mgr.lock_or_recover().alloc(8).unwrap();
-        let _ = loader.guest_write::<u32>(tv_addr,     0); // tv_sec
-        let _ = loader.guest_write::<u32>(tv_addr.wrapping_add(4), 0); // tv_usec
+        loader.guest_write::<u32>(tv_addr,     0).unwrap(); // tv_sec
+        loader.guest_write::<u32>(tv_addr.wrapping_add(4), 0).unwrap(); // tv_usec
 
         // select with no fd_sets and zero timeout must return 0 (no events, timed out).
         let rc = loader.so_select(0, 0, 0, 0, tv_addr);

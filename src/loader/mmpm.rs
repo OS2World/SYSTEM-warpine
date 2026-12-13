@@ -516,12 +516,18 @@ impl super::Loader {
         let cmd = self.read_guest_string(psz_cmd).to_ascii_lowercase();
         debug!("  mciSendString('{}')", cmd);
 
+        // The return string's buffer is checked before the command runs
+        // (ADR-0193 rule 6).
+        if psz_ret != 0 && cb_ret > 0 && !self.guest_output_ok(psz_ret, cb_ret as usize) {
+            return MCIERR_INVALID_BUFFER;
+        }
         let write_ret = |s: &str| {
             if psz_ret != 0 && cb_ret > 0 {
                 let bytes = s.as_bytes();
                 let n = bytes.len().min(cb_ret as usize - 1);
-                let _ = self.guest_write_bytes(psz_ret, &bytes[..n]);
-                let _ = self.guest_write::<u8>(psz_ret.wrapping_add(n as u32), 0);
+                let mut out = bytes[..n].to_vec();
+                out.push(0);
+                self.write_out_bytes(psz_ret, &out);
             }
         };
 
@@ -773,6 +779,10 @@ impl super::Loader {
         if param2 == 0 {
             return MCIERR_CANNOT_LOAD_DRIVER;
         }
+        // The device ID's place, before a device is opened (ADR-0193 rule 6).
+        if !self.guest_output_ok(param2.wrapping_add(OPEN_PARMS_DEVICE_ID), 2) {
+            return MCIERR_INVALID_BUFFER;
+        }
         let psz_type = self.guest_read::<u32>(param2.wrapping_add(OPEN_PARMS_TYPE)).unwrap_or(0);
         let psz_elem = if param1 & MCI_OPEN_ELEMENT != 0 {
             self.guest_read::<u32>(param2.wrapping_add(OPEN_PARMS_ELEMENT)).unwrap_or(0)
@@ -805,7 +815,7 @@ impl super::Loader {
         let rc = self.mci_open_internal(&device_type, &element_name, &alias);
         if rc == MCIERR_SUCCESS {
             let id = self.shared.mmpm_mgr.lock_or_recover().last_opened;
-            let _ = self.guest_write::<u16>(param2.wrapping_add(OPEN_PARMS_DEVICE_ID), id);
+            self.write_out::<u16>(param2.wrapping_add(OPEN_PARMS_DEVICE_ID), id);
         }
         rc
     }
@@ -1124,7 +1134,7 @@ impl super::Loader {
                 MCI_STATUS_VOLUME => u32::from(dev.volume[0]) | u32::from(dev.volume[1]) << 16,
                 _ => 0,
             };
-            let _ = self.guest_write::<u32>(param2.wrapping_add(4), val);
+            if self.guest_write::<u32>(param2.wrapping_add(4), val).is_none() { return MCIERR_INVALID_BUFFER; }
             MCIERR_SUCCESS
         } else {
             MCIERR_INVALID_DEVICE_ID

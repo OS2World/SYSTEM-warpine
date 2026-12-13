@@ -303,6 +303,13 @@ impl super::Loader {
     //   args[4] = pOutCharsLeft (ptr to u32 UniChar count)
     //   args[5] = pNumSubs      (ptr to u32, may be null)
 
+    /// Whether a conversion's in / out pointers and counts, and its
+    /// substitution count when given, can all be written: checked before
+    /// any output is written (ADR-0193 rule 6).
+    fn conversion_outputs_ok(&self, places: &[u32], p_subs: u32) -> bool {
+        places.iter().all(|&p| self.guest_output_ok(p, 4)) && (p_subs == 0 || self.guest_output_ok(p_subs, 4))
+    }
+
     pub fn uni_uconv_to_ucs(
         &self,
         uobj: u32,
@@ -319,6 +326,7 @@ impl super::Loader {
         let in_left  = match self.guest_read::<u32>(p_in_left) { Some(v) => v, None => return ULS_INVALID };
         let out_ptr  = match self.guest_read::<u32>(pp_out)    { Some(v) => v, None => return ULS_INVALID };
         let out_left = match self.guest_read::<u32>(p_out_left){ Some(v) => v, None => return ULS_INVALID };
+        if !self.conversion_outputs_ok(&[pp_in, p_in_left, pp_out, p_out_left], p_subs) { return ULS_INVALID; }
 
         debug!("UniUconvToUcs uobj=0x{:X} cp={} in=0x{:X} inLeft={} out=0x{:X} outLeft={}",
                uobj, cp, in_ptr, in_left, out_ptr, out_left);
@@ -348,11 +356,11 @@ impl super::Loader {
         if !out.is_empty() && self.guest_write_bytes(out_ptr, &out).is_none() { return ULS_INVALID; }
 
         // Update caller's pointers and counts.
-        let _ = self.guest_write::<u32>(pp_in,   in_end);
-        let _ = self.guest_write::<u32>(p_in_left, in_left - consumed);
-        let _ = self.guest_write::<u32>(pp_out,  out_end);
-        let _ = self.guest_write::<u32>(p_out_left, out_left - produced);
-        if p_subs != 0 { let _ = self.guest_write::<u32>(p_subs, 0); }
+        self.write_out::<u32>(pp_in,   in_end);
+        self.write_out::<u32>(p_in_left, in_left - consumed);
+        self.write_out::<u32>(pp_out,  out_end);
+        self.write_out::<u32>(p_out_left, out_left - produced);
+        if p_subs != 0 { self.write_out::<u32>(p_subs, 0); }
 
         rc
     }
@@ -391,6 +399,7 @@ impl super::Loader {
         let in_left  = match self.guest_read::<u32>(p_in_left) { Some(v) => v, None => return ULS_INVALID };
         let out_ptr  = match self.guest_read::<u32>(pp_out)    { Some(v) => v, None => return ULS_INVALID };
         let out_left = match self.guest_read::<u32>(p_out_left){ Some(v) => v, None => return ULS_INVALID };
+        if !self.conversion_outputs_ok(&[pp_in, p_in_left, pp_out, p_out_left], p_subs) { return ULS_INVALID; }
 
         debug!("UniUconvFromUcs uobj=0x{:X} cp={} in=0x{:X} inLeft={} out=0x{:X} outLeft={}",
                uobj, cp, in_ptr, in_left, out_ptr, out_left);
@@ -414,11 +423,11 @@ impl super::Loader {
         };
         if !bytes.is_empty() && self.guest_write_bytes(out_ptr, &bytes).is_none() { return ULS_INVALID; }
 
-        let _ = self.guest_write::<u32>(pp_in,   in_end);
-        let _ = self.guest_write::<u32>(p_in_left, in_left - consumed);
-        let _ = self.guest_write::<u32>(pp_out,  out_end);
-        let _ = self.guest_write::<u32>(p_out_left, out_left - produced);
-        if p_subs != 0 { let _ = self.guest_write::<u32>(p_subs, subs as u32); }
+        self.write_out::<u32>(pp_in,   in_end);
+        self.write_out::<u32>(p_in_left, in_left - consumed);
+        self.write_out::<u32>(pp_out,  out_end);
+        self.write_out::<u32>(p_out_left, out_left - produced);
+        if p_subs != 0 { self.write_out::<u32>(p_subs, subs as u32); }
 
         rc
     }

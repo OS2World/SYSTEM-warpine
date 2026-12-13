@@ -239,13 +239,18 @@ impl super::Loader {
                 let (sig, action, p_action, p_prev, pfn) = (a.w(0), a.w(2), a.far(4), a.far(8), (a.w(14), a.w(12)));
                 if sig == 0 || sig > MAX_SIGNAL16 || sig == 2 { return Some(ERROR_INVALID_SIGNAL_NUMBER); }
                 if action > SIGA_ACKNOWLEDGE { return Some(ERROR_INVALID_FUNCTION_16); }
+                // The previous handler and action are written back: checked
+                // before the handler changes (ADR-0193 rule 6).
+                if (p_prev != 0 && !self.guest_output_ok(p_prev, 4)) || (p_action != 0 && !self.guest_output_ok(p_action, 2)) {
+                    return Some(ERROR_INVALID_PARAMETER);
+                }
                 let mut s = self.shared.sig16.lock_or_recover();
                 let (old_action, old) = s.actions[usize::from(sig)];
                 if p_prev != 0 {
                     let far = old.map_or(0, |(sel, off)| (u32::from(sel) << 16) | u32::from(off));
-                    let _ = self.guest_write::<u32>(p_prev, far);
+                    self.write_out::<u32>(p_prev, far);
                 }
-                if p_action != 0 { let _ = self.guest_write::<u16>(p_action, old_action); }
+                if p_action != 0 { self.write_out::<u16>(p_action, old_action); }
                 match action {
                     SIGA_ACKNOWLEDGE => { self.shared.threads.signals.lock_or_recover().acknowledge(u32::from(sig)); }
                     SIGA_ACCEPT if pfn.0 == 0 => return Some(ERROR_INVALID_PARAMETER),

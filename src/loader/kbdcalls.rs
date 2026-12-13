@@ -16,6 +16,10 @@ use super::ne_sub16::Sub;
 
 /// `KBDINFO`'s size, its `cb`.
 const KBDINFO_SIZE: u16 = 10;
+/// Size of `KBDKEYINFO` (chChar, chScan, fbStatus, bNlsShift, fsState, time).
+const KBDKEYINFO_SIZE: usize = 10;
+/// The most bytes `KbdStringIn` reads.
+const KBD_STRING_IN_MAX: u32 = 255;
 /// The most typed-ahead bytes `KbdFlushBuffer` reads from the terminal.
 const MAX_FLUSHED_BYTES: usize = 4096;
 /// `KBDHWID`'s size, and the least `cb` it takes: cb and idKbd.
@@ -116,6 +120,9 @@ impl super::Loader {
     /// shift state(u16), time(u32) at +6 — total 10 bytes.
     fn kbd_char_in(&self, p_key_info: u32, wait: u32, _hkbd: u32) -> u32 {
         debug!("  KbdCharIn(wait={})", wait);
+        // The record is checked before a key is taken (ADR-0193 rule 6):
+        // a key read into a record that cannot be written would be lost.
+        if !self.key_info_ok(p_key_info) { return ERROR_KBD_PARAMETER; }
         // A cursor position report (`ESC[6n`) comes before any key.
         let reply = self.shared.console_mgr.lock_or_recover().ansi_reply.pop_front();
         if let Some(b) = reply {
@@ -131,14 +138,7 @@ impl super::Loader {
                 if let Some(ki) = super::key_relay::take_key(&self.shared, &mut queue) { break ki; }
                 if wait == 1 {
                     // IO_NOWAIT: return immediately with status 0 (no char)
-                    if p_key_info != 0 {
-                        let _ = self.guest_write::<u8>(p_key_info, 0);
-                        let _ = self.guest_write::<u8>(p_key_info.wrapping_add(1), 0);
-                        let _ = self.guest_write::<u8>(p_key_info.wrapping_add(2), 0);
-                        let _ = self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
-                        let _ = self.guest_write::<u16>(p_key_info.wrapping_add(4), 0);
-                        let _ = self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
-                    }
+                    self.write_key_info(p_key_info, 0, 0, 0, 0);
                     return NO_ERROR;
                 }
                 // IO_WAIT: sleep on the condvar, which a key, the process's
@@ -148,20 +148,13 @@ impl super::Loader {
                     .unwrap();
                 queue = new_queue;
             };
-            if p_key_info != 0 {
-                // fbStatus: 0x40 = final ASCII char; 0x02 = secondary conversion
-                // (extended/function key).  4OS2's GetKeystroke checks fbStatus & 0x02
-                // together with chChar == 0 to distinguish extended keys: when both are
-                // true it returns (chScan | 0x100) so arrow keys and F-keys are
-                // recognised.  Regular printable keys and backspace keep 0x40.
-                let fb_status: u8 = if ki.ch == 0 { 0x02 } else { 0x40 };
-                let _ = self.guest_write::<u8>(p_key_info,     ki.ch);
-                let _ = self.guest_write::<u8>(p_key_info.wrapping_add(1), ki.scan);
-                let _ = self.guest_write::<u8>(p_key_info.wrapping_add(2), fb_status);
-                let _ = self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
-                let _ = self.guest_write::<u16>(p_key_info.wrapping_add(4), ki.state);
-                let _ = self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
-            }
+            // fbStatus: 0x40 = final ASCII char; 0x02 = secondary conversion
+            // (extended/function key).  4OS2's GetKeystroke checks fbStatus & 0x02
+            // together with chChar == 0 to distinguish extended keys: when both are
+            // true it returns (chScan | 0x100) so arrow keys and F-keys are
+            // recognised.  Regular printable keys and backspace keep 0x40.
+            let fb_status: u8 = if ki.ch == 0 { 0x02 } else { 0x40 };
+            self.write_key_info(p_key_info, ki.ch, ki.scan, fb_status, ki.state);
             return NO_ERROR;
         }
 
@@ -218,14 +211,7 @@ impl super::Loader {
             }
 
             if wait == IO_NOWAIT {
-                if p_key_info != 0 {
-                    let _ = self.guest_write::<u8>(p_key_info, 0);
-                    let _ = self.guest_write::<u8>(p_key_info.wrapping_add(1), 0);
-                    let _ = self.guest_write::<u8>(p_key_info.wrapping_add(2), 0);
-                    let _ = self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
-                    let _ = self.guest_write::<u16>(p_key_info.wrapping_add(4), 0);
-                    let _ = self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
-                }
+                self.write_key_info(p_key_info, 0, 0, 0, 0);
                 return NO_ERROR;
             }
 
@@ -239,9 +225,9 @@ impl super::Loader {
         debug!("  KbdGetStatus");
         if p_status != 0 {
             let k = self.shared.console_mgr.lock_or_recover().kbd.clone();
-            for (off, v) in [(0, KBDINFO_SIZE), (2, k.mask), (4, k.turnaround), (6, k.interim), (8, k.shift)] {
-                let _ = self.guest_write::<u16>(p_status.wrapping_add(off), v);
-            }
+            let bytes: Vec<u8> = [KBDINFO_SIZE, k.mask, k.turnaround, k.interim, k.shift]
+                .iter().flat_map(|v| v.to_le_bytes()).collect();
+            if self.guest_write_bytes(p_status, &bytes).is_none() { return ERROR_KBD_PARAMETER; }
         }
         NO_ERROR
     }
@@ -254,16 +240,19 @@ impl super::Loader {
         self.write_key_info(p, key.ch, key.scan, status, key.state);
     }
 
+    /// Whether a `KBDKEYINFO` at `p` can take a key (NULL: none is asked
+    /// for, the key is dropped as before).
+    fn key_info_ok(&self, p: u32) -> bool {
+        p == 0 || self.guest_output_ok(p, KBDKEYINFO_SIZE)
+    }
+
     /// Fill a `KBDKEYINFO` (chChar, chScan, fbStatus, bNlsShift, fsState,
-    /// time; 10 bytes).
+    /// time; 10 bytes), checked by [`Self::key_info_ok`] first.
     fn write_key_info(&self, p: u32, ch: u8, scan: u8, status: u8, shift: u16) {
         if p == 0 { return; }
-        let _ = self.guest_write::<u8>(p, ch);
-        let _ = self.guest_write::<u8>(p.wrapping_add(1), scan);
-        let _ = self.guest_write::<u8>(p.wrapping_add(2), status);
-        let _ = self.guest_write::<u8>(p.wrapping_add(3), 0);
-        let _ = self.guest_write::<u16>(p.wrapping_add(4), shift);
-        let _ = self.guest_write::<u32>(p.wrapping_add(6), 0);
+        let mut rec = [ch, scan, status, 0, 0, 0, 0, 0, 0, 0];
+        rec[4..6].copy_from_slice(&shift.to_le_bytes());
+        self.write_out_bytes(p, &rec);
     }
 
     /// KbdPeek (ordinal 22): the next key without taking it; a record of
@@ -271,6 +260,7 @@ impl super::Loader {
     fn kbd_peek(&self, p_key_info: u32, hkbd: u32) -> u32 {
         debug!("  KbdPeek");
         if !self.shared.console_mgr.lock_or_recover().kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
+        if !self.key_info_ok(p_key_info) { return ERROR_KBD_PARAMETER; }
         let reply = self.shared.console_mgr.lock_or_recover().ansi_reply.front().copied();
         if let Some(b) = reply {
             self.write_key_info(p_key_info, b, 0, 0x40, 0);
@@ -395,10 +385,8 @@ impl super::Loader {
         // cb itself and idKbd at least.
         if cb < KBDHWID_MIN { return ERROR_KBD_PARAMETER; }
         let cb = cb.min(KBDHWID_SIZE);
-        let fields = [cb, id, second, 0];
-        for (off, v) in (0u32..).step_by(2).zip(fields).take(usize::from(cb / 2)) {
-            let _ = self.guest_write::<u16>(p_hwid.wrapping_add(off), v);
-        }
+        let bytes: Vec<u8> = [cb, id, second, 0].iter().take(usize::from(cb / 2)).flat_map(|v| v.to_le_bytes()).collect();
+        if self.guest_write_bytes(p_hwid, &bytes).is_none() { return ERROR_KBD_PARAMETER; }
         NO_ERROR
     }
 
@@ -513,6 +501,13 @@ impl super::Loader {
         } else {
             return ERROR_INVALID_FUNCTION;
         };
+        // The buffer and the count are checked before keys are taken
+        // (ADR-0193 rule 6): keys read into a line that cannot be written
+        // would be lost.
+        let room = max_len.min(KBD_STRING_IN_MAX) as usize;
+        if !self.guest_output_ok(p_length, 4) || (room > 0 && !self.guest_output_ok(p_buf, room)) {
+            return ERROR_KBD_PARAMETER;
+        }
         if self.shared.use_sdl_text.load(Ordering::Relaxed) {
             // An SDL window: the keys it queued, by scan code.
             let binary = self.string_in_binary();
@@ -569,7 +564,7 @@ impl super::Loader {
     fn kbd_string_in_keys(&self, p_buf: u32, p_length: u32, max_len: u32, wait: u32,
                           mut next: impl FnMut() -> KeyIn) -> u32 {
         use super::vio_text::{KEYBOARD_BINARY_MODE, KEYBOARD_ECHO_ON};
-        const MAX_STRING_IN: u32 = 255;
+        const MAX_STRING_IN: u32 = KBD_STRING_IN_MAX;
         let (binary, echo, turnaround) = {
             let k = &self.shared.console_mgr.lock_or_recover().kbd;
             (k.mask & KEYBOARD_BINARY_MODE != 0, k.mask & KEYBOARD_ECHO_ON != 0, (k.turnaround & 0x00FF) as u8)
@@ -614,9 +609,10 @@ impl super::Loader {
                 KeyIn::Empty => std::thread::sleep(std::time::Duration::from_millis(10)),
             }
         }
-        if self.guest_write_bytes(p_buf, &line.line).is_none() { return ERROR_KBD_PARAMETER; }
+        // Checked by kbd_string_in before any key was read.
+        self.write_out_bytes(p_buf, &line.line);
         if p_length != 0 {
-            let _ = self.guest_write::<u16>(p_length.wrapping_add(2), line.line.len() as u16); // cchIn (actual count read)
+            self.write_out::<u16>(p_length.wrapping_add(2), line.line.len() as u16); // cchIn (actual count read)
         }
         NO_ERROR
     }
@@ -649,6 +645,24 @@ mod tests {
     }
 
     // ── kbdcalls_arg_bytes ───────────────────────────────────────────────────
+
+    /// ADR-0193 rule 6: a KBDKEYINFO that cannot be written fails KbdCharIn
+    /// and KbdPeek with ERROR_KBD_PARAMETER before a key is taken, so the
+    /// key is still there for the next read.
+    #[test]
+    fn an_unwritable_key_record_fails_and_keeps_the_key() {
+        const BAD: u32 = 0xFFFF_FFF0;
+        let loader = Loader::new_mock();
+        loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
+        loader.shared.kbd_queue.lock().unwrap().push_back(KbdKeyInfo { ch: b'A', scan: 0x1E, state: 0 });
+        assert_eq!(loader.kbd_char_in(BAD, 0, 0), super::super::constants::ERROR_KBD_PARAMETER);
+        assert_eq!(loader.kbd_peek(BAD, 0), super::super::constants::ERROR_KBD_PARAMETER);
+        assert_eq!(loader.shared.kbd_queue.lock().unwrap().len(), 1, "the key was not taken");
+        // A record that can be written takes it.
+        assert_eq!(loader.kbd_char_in(0x2000, 0, 0), 0);
+        assert_eq!(loader.guest_read::<u8>(0x2000), Some(b'A'));
+        assert!(loader.shared.kbd_queue.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn test_kbdcalls_arg_bytes() {

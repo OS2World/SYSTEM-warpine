@@ -83,6 +83,9 @@ fn swcntrl_to16(c: &SwControl) -> [u8; SWCNTRL16] {
     b
 }
 
+/// Size of a 16-bit `PRFPROFILE` (cchUserName, far pszUserName, cchSysName, far pszSysName).
+const PRFPROFILE16_SIZE: usize = 16;
+
 impl super::Loader {
     /// The 16-bit `SWCNTRL` at `p` as a 32-bit one at `to`.
     fn swcntrl32_at(&self, p: u32, to: u32) -> bool {
@@ -97,11 +100,12 @@ impl super::Loader {
         self.guest_write_bytes(p, &swcntrl_to16(&SwControl::from_bytes(&arr))).is_some()
     }
 
-    /// `PRFPROFILE` (far pointers) at `p` as the 32-bit one at `to`.
+    /// `PRFPROFILE` (far pointers) at `p` as the 32-bit one at `to`
+    /// (Warpine's scratch block).
     fn prfprofile32_at(&self, p: u32, to: u32) {
         let far = |o: u32| { let v = self.guest_read::<u32>(p.wrapping_add(o)).unwrap_or(0); if v == 0 { 0 } else { self.gdt_entry_base((v >> 16) as u16).wrapping_add(v & 0xFFFF) } };
         let w = [self.guest_read::<u32>(p).unwrap_or(0), far(4), self.guest_read::<u32>(p.wrapping_add(8)).unwrap_or(0), far(12)];
-        let _ = self.guest_write_bytes(to, &w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        self.write_out_bytes(to, &w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
     }
 
     /// Run PMSHAPI ordinal `ord`; `None` when it is not one of these.
@@ -115,7 +119,7 @@ impl super::Loader {
             5 | 6 => {
                 let (p_cb, buf, key, app) = if ord == 5 { (a.far(0), 0, a.far(4), a.far(8)) } else { (a.far(0), a.far(4), a.far(8), a.far(12)) };
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), u32::from(self.guest_read::<u16>(p_cb).unwrap_or(0)));
+                    self.write_out::<u32>(s.wrapping_add(S_OUT1), u32::from(self.guest_read::<u16>(p_cb).unwrap_or(0)));
                     let ok = if ord == 5 {
                         self.prf_query_profile_size(tid, user, app, key, s + S_OUT1)
                     } else {
@@ -137,12 +141,15 @@ impl super::Loader {
             // PrfReset / PrfQueryProfile(HAB, PPRFPROFILE)
             42 | 43 => {
                 let p = a.far(0);
+                // The lengths are written back: checked first (ADR-0193
+                // rule 6), so the profile is not reset or read for nothing.
+                if !self.guest_output_ok(p, PRFPROFILE16_SIZE) { return Some(0); }
                 self.with_scratch(|s| {
                     self.prfprofile32_at(p, s + S_BUF);
                     let r = if ord == 42 { self.prf_reset(tid, a.d(4), s + S_BUF) } else { self.prf_query_profile(tid, a.d(4), s + S_BUF) };
                     // The lengths come back.
-                    let _ = self.guest_write::<u32>(p, self.guest_read::<u32>(s.wrapping_add(S_BUF)).unwrap_or(0));
-                    let _ = self.guest_write::<u32>(p.wrapping_add(8), self.guest_read::<u32>(s.wrapping_add(S_BUF).wrapping_add(8)).unwrap_or(0));
+                    self.write_out::<u32>(p, self.guest_read::<u32>(s.wrapping_add(S_BUF)).unwrap_or(0));
+                    self.write_out::<u32>(p.wrapping_add(8), self.guest_read::<u32>(s.wrapping_add(S_BUF).wrapping_add(8)).unwrap_or(0));
                     r
                 })?
             }
@@ -177,6 +184,8 @@ impl super::Loader {
                 // otherwise let 78 KB of entries overrun the 4 KB block
                 // (code review 2026-12-04).
                 let room = (cb.saturating_sub(2) / SWENTRY16).min(SCRATCH_ROOM);
+                // The list's room is checked before it is gathered.
+                if p != 0 && !self.guest_output_ok(p, 2 + room * SWENTRY16) { return Some(0); }
                 self.with_scratch(|s| {
                     let n = self.win_query_switch_list(tid, s + S_BUF, (4 + room * SWENTRY32) as u32).min(room as u32);
                     let mut out = (n as u16).to_le_bytes().to_vec();
@@ -187,7 +196,7 @@ impl super::Loader {
                         let arr: [u8; SWCNTRL_SIZE] = b.try_into().unwrap_or([0; SWCNTRL_SIZE]);
                         out.extend(swcntrl_to16(&SwControl::from_bytes(&arr)));
                     }
-                    if p != 0 && out.len() <= cb { let _ = self.guest_write_bytes(p, &out); }
+                    if p != 0 && out.len() <= cb { self.write_out_bytes(p, &out); }
                     n
                 })?
             }

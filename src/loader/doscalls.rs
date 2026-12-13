@@ -1302,7 +1302,7 @@ impl super::Loader {
         let names = match super::ea_list::parse_gea2_list(&gea) {
             Ok(n) => n,
             Err(offset) => {
-                let _ = self.guest_write::<u32>(p_eaop.wrapping_add(EAOP2_ERROR), offset);
+                self.write_out::<u32>(p_eaop.wrapping_add(EAOP2_ERROR), offset);
                 return ERROR_EA_LIST_INCONSISTENT;
             }
         };
@@ -1315,7 +1315,7 @@ impl super::Loader {
         let list = super::ea_list::build_fea2_list(&wanted);
         if list.len() > room as usize { return ERROR_BUFFER_OVERFLOW; }
         if self.guest_write_bytes(p_fea, &list).is_none() { return ERROR_INVALID_PARAMETER; }
-        let _ = self.guest_write::<u32>(p_eaop.wrapping_add(EAOP2_ERROR), 0);
+        self.write_out::<u32>(p_eaop.wrapping_add(EAOP2_ERROR), 0);
         NO_ERROR
     }
 
@@ -1454,7 +1454,7 @@ impl super::Loader {
         let names = match super::ea_list::parse_gea2_list(&gea) {
             Ok(n) => n,
             Err(offset) => {
-                let _ = self.guest_write::<u32>(buf_ptr.wrapping_add(error_at), offset);
+                self.write_out::<u32>(buf_ptr.wrapping_add(error_at), offset);
                 return (ERROR_EA_LIST_INCONSISTENT, 0);
             }
         };
@@ -1509,7 +1509,7 @@ impl super::Loader {
             count += 1;
         }
         if pc_found_ptr != 0 { self.write_out::<u32>(pc_found_ptr, count); }
-        if count > 0 { let _ = self.guest_write::<u32>(buf_ptr.wrapping_add(error_at), 0); }
+        if count > 0 { self.write_out::<u32>(buf_ptr.wrapping_add(error_at), 0); }
         (if count == 0 { ERROR_BUFFER_OVERFLOW } else { NO_ERROR }, count as usize)
     }
 
@@ -2620,7 +2620,7 @@ impl super::Loader {
         if p_cur_max_fh != 0 && !self.guest_output_ok(p_cur_max_fh, 4) { return ERROR_INVALID_PARAMETER; }
         let cur_max = self.shared.drive_mgr.lock_or_recover().add_max_file_handles(req_count);
         if p_cur_max_fh != 0 {
-            let _ = self.guest_write::<u32>(p_cur_max_fh, cur_max);
+            self.write_out::<u32>(p_cur_max_fh, cur_max);
         }
         NO_ERROR
     }
@@ -3163,7 +3163,9 @@ mod tests {
                     let _ = tx.send(None); return;
                 };
                 l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(backend));
-                for (a, bytes) in zero { let _ = l.guest_write_bytes(a, &bytes); }
+                for (a, bytes) in zero {
+                    if l.guest_write_bytes(a, &bytes).is_none() { let _ = tx.send(None); return; }
+                }
                 for (i, what) in made {
                     match make(l, what) {
                         Some(h) => args[i] = h,

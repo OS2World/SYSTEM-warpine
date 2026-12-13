@@ -162,12 +162,12 @@ impl super::Loader {
     /// DosSubAllocMem (ordinal 345).
     pub fn dos_sub_alloc_mem(&self, base: u32, pp_block: u32, size: u32) -> u32 {
         // The result must be writable before a block is taken.
-        if pp_block == 0 || self.guest_read::<u32>(pp_block).is_none() {
+        if !self.guest_output_ok(pp_block, 4) {
             return ERROR_INVALID_PARAMETER;
         }
         match self.with_pools(base, |t, _, _| t.alloc(base, size)) {
             Ok(block) => {
-                let _ = self.guest_write::<u32>(pp_block, block);
+                self.write_out::<u32>(pp_block, block);
                 NO_ERROR
             }
             Err(e) => e,

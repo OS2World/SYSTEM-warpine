@@ -157,6 +157,12 @@ impl super::Loader {
         if count > MAX_LISTIO_ENTRIES { return ERROR_INVALID_PARAMETER; }
         // Field offsets; the LONGLONG offset moves the rest by 4.
         let (size, shift) = if large { (LISTIOL_SIZE, 4) } else { (LISTIO_SIZE, 0) };
+        // Every entry's Actual and RetCode are checked before any I/O, so
+        // a list with an unwritable output does nothing (ADR-0193 rule 6).
+        for i in 0..count {
+            let Some(e) = i.checked_mul(size).and_then(|o| plist.checked_add(o)) else { return ERROR_INVALID_PARAMETER };
+            if !self.guest_output_ok(e.wrapping_add(20 + shift), 8) { return ERROR_INVALID_PARAMETER; }
+        }
         let mut first_error = NO_ERROR;
         for i in 0..count {
             let Some(e) = i.checked_mul(size).and_then(|o| plist.checked_add(o)) else { return ERROR_INVALID_PARAMETER };
@@ -170,7 +176,7 @@ impl super::Loader {
                 return ERROR_INVALID_PARAMETER;
             };
             let actual = field(20 + shift);
-            let _ = self.guest_write::<u32>(actual, 0);
+            self.write_out::<u32>(actual, 0);
             let rc = match cmd & (LISTIO_READ | LISTIO_WRITE) {
                 LISTIO_READ | LISTIO_WRITE => match self.dos_set_file_ptr_l(hf, offset, cmd & SEEK_METHOD, 0) {
                     NO_ERROR if cmd & LISTIO_READ != 0 => self.dos_read(hf, buf, len, actual),
@@ -179,7 +185,7 @@ impl super::Loader {
                 },
                 _ => ERROR_INVALID_PARAMETER,
             };
-            let _ = self.guest_write::<u32>(field(24 + shift), rc);
+            self.write_out::<u32>(field(24 + shift), rc);
             if first_error == NO_ERROR { first_error = rc; }
         }
         first_error

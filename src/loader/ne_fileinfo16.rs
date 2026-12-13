@@ -60,7 +60,9 @@ impl super::Loader {
                     let rc = self.filestatus16(s + S_BUF, buf);
                     if level == FIL_QUERYEASIZE && rc == NO_ERROR {
                         let cb_list = self.guest_read::<u32>(s.wrapping_add(S_BUF).wrapping_add(FILESTATUS3)).unwrap_or(0);
-                        let _ = self.guest_write::<u32>(buf.wrapping_add(FILESTATUS16), cb_list);
+                        if self.guest_write::<u32>(buf.wrapping_add(FILESTATUS16), cb_list).is_none() {
+                            return ERROR_INVALID_PARAMETER;
+                        }
                     }
                     rc
                 }).unwrap_or(ERROR_NOT_ENOUGH_MEMORY)
@@ -90,7 +92,8 @@ impl super::Loader {
                 let (p_new, hf) = (a.far(0), a.w(4));
                 let wanted = if p_new != 0 { self.guest_read::<u16>(p_new).unwrap_or(0xFFFF) } else { 0xFFFF };
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), handle32(wanted));
+                    // Warpine's scratch block.
+                    self.write_out::<u32>(s.wrapping_add(S_OUT1), handle32(wanted));
                     let rc = self.dos_dup_handle(u32::from(hf), s + S_OUT1);
                     if rc == NO_ERROR { self.narrow16(s + S_OUT1, p_new); }
                     rc
@@ -146,7 +149,7 @@ impl super::Loader {
                 self.with_scratch(|s| {
                     let rc = self.dos_query_path_info(name, 1, s + S_BUF, S_BUF_LEN);
                     if rc != NO_ERROR { return rc; }
-                    let _ = self.guest_write::<u32>(s.wrapping_add(S_BUF).wrapping_add(DATES_AND_SIZES), u32::from(attr));
+                    self.write_out::<u32>(s.wrapping_add(S_BUF).wrapping_add(DATES_AND_SIZES), u32::from(attr));
                     self.dos_set_path_info(name, 1, s + S_BUF, FILESTATUS3, 0)
                 })?
             }
