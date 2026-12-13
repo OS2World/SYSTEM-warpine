@@ -1340,7 +1340,7 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
     let target = match queue.front()? {
         Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
         | Input::Button { x, y, .. } => model.pointer_target(*x, *y),
-        Input::Key { .. } | Input::Text(_) => model.key_target(),
+        Input::Key { .. } | Input::Text(_) | Input::Compose { .. } => model.key_target(),
     };
     if let Some(slot) = target && !in_flight.may_send(slot, Instant::now()) {
         return None;

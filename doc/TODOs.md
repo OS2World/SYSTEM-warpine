@@ -175,7 +175,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] Step 5, what is left (ADR-0159 addenda; programs' icons from their bitmap arrays' larger entries, `DP_MINI`, stretched and fractional-scale blits and memory bitmaps' host copies done 2026-12-13): the host pointer at the scale (SDL's alternate cursor images, `SDL_AddSurfaceAlternateImage`, are not in the safe `sdl3` API, and need a real display to check); a stretched blit whose source rectangle passes its surface's edge, and bitmaps past `MAX_BITMAP_HOST_PX`, stay their pels enlarged.
 
 **Input methods** (the host's fcitx5 / IBus through SDL3: committed text already reaches `WM_CHAR` in each program's codepage, DBCS ones included, and the caret's area goes to `SDL_SetTextInputArea`)
-- [ ] **Inline preedit**: draw the text being composed (SDL's `TextEditing`, ignored today) at the caret, underlined with the input method's cursor, in entry fields, MLEs, combo boxes and VIO windows, through the desktop server too; a GUI-script test simulating composition.
+- [ ] **Inline preedit, the rest** (ADR-0197: entry fields, MLEs and combo boxes show the composition through either desktop): VIO windows; the control's own font and colours.
 - [ ] **Per-control switching**: the input method on in text controls, off in password fields, other controls and programs reading raw keys (start and stop on focus changes).
 - [ ] **Candidate placement everywhere**: VIO windows, the out-of-process desktop server, scrolled controls, HiDPI, several monitors.
 - [ ] 🚧 **An input method API for programs**: query and switch the input mode, as OS/2's DBCS editions offered; public documentation first, otherwise Warpine's own calls in `WARPINE.DLL` (an ADR).

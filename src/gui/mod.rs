@@ -32,6 +32,7 @@ pub mod vio_window;
 pub mod vio_switch;
 pub mod vio_view;
 pub mod popup_menu;
+pub mod preedit;
 pub mod system_menu;
 pub mod frame_track;
 pub mod cursor;

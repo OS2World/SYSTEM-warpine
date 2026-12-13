@@ -10578,6 +10578,32 @@ fn gui_typing_into_controls_matches_golden() {
          1600 click 200 470\n1800 key enter\n1900 text three\n2500 dump {dump}\n2600 quit\n");
 }
 
+/// Inline preedit (ADR-0197): an input method's composition shows
+/// underlined at the entry field's caret, over the window, and the program
+/// sees nothing of it; once committed (`text`), the field holds the text and
+/// the composition is gone.
+#[test]
+fn gui_an_input_methods_composition_shows_at_the_caret() {
+    let sample = "samples/pm_controls_test/pm_controls_test.exe";
+    if !kvm_available() || !sample_exists(sample) {
+        eprintln!("skipping: KVM or {sample} not available");
+        return;
+    }
+    // café: codepage 437 has é, so the commit lands in the field.
+    let steps = "700 click 230 300\n900 text Hi\n1200 compose caf\u{e9}\n1600 dump {dump0}\n\
+                 1700 text caf\u{e9}\n2100 dump {dump1}\n2200 quit\n";
+    // Through the desktop server (Input::Compose, protocol 24), then the
+    // in-process desktop: the same pictures.
+    for (env, writes) in [(&[][..], true), (&[("WARPINE_DESKTOP", "local")][..], false)] {
+        let frames = run_gui_sample_dumps_env(sample, steps, 2, env);
+        let (w, h, composing) = &frames[0];
+        let (_, _, committed) = &frames[1];
+        assert_ne!(composing, committed, "the composition is drawn, then gone once committed ({env:?})");
+        assert_matches_golden("pm_preedit_composing", *w, *h, composing, writes);
+        assert_matches_golden("pm_preedit_committed", *w, *h, committed, writes);
+    }
+}
+
 /// A frame being moved from the keyboard (Alt+F7) shows no text cursor:
 /// after typing into pm_controls_test's multi-line field, the desktop
 /// before Alt+F7 and while the move runs differ only in a few pels (the

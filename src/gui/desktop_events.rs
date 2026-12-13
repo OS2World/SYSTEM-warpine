@@ -41,11 +41,22 @@ pub fn to_input(event: &Event) -> Option<Input> {
             mods: keymod.bits(), repeat: *repeat,
         },
         Event::TextInput { text, .. } => Input::Text(text.clone()),
+        // A composition past the protocol's bound is cut at a character.
+        Event::TextEditing { text, start, length, .. } => Input::Compose {
+            text: cut_text(text, crate::desktop::proto::MAX_COMPOSE_TEXT), start: *start, length: *length,
+        },
         Event::MouseWheel { y, integer_y, direction, mouse_x, mouse_y, .. } => Input::Wheel {
             x: pel(*mouse_x), y: pel(*mouse_y), steps: wheel_steps(*y, *integer_y, *direction),
         },
         _ => return None,
     })
+}
+
+/// `text` cut to at most `max` bytes, at a character's start.
+fn cut_text(text: &str, max: usize) -> String {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) { end -= 1; }
+    text[..end].to_string()
 }
 
 /// The SDL event for protocol input `input`; `None` for a drop of host
@@ -76,6 +87,9 @@ pub fn to_event(input: &Input) -> Option<Event> {
             }
         }
         Input::Text(text) => Event::TextInput { timestamp, window_id, text: text.clone() },
+        Input::Compose { text, start, length } => Event::TextEditing {
+            timestamp, window_id, text: text.clone(), start: *start, length: *length,
+        },
         Input::Wheel { x, y, steps } => Event::MouseWheel {
             timestamp, window_id, which, x: 0.0, y: *steps as f32,
             direction: sdl3::mouse::MouseWheelDirection::Normal,
@@ -131,6 +145,7 @@ mod tests {
             Input::Key { down: false, scancode: Scancode::F10 as i32, keycode: Keycode::F10 as u32,
                          mods: 0, repeat: true },
             Input::Text("é日".into()),
+            Input::Compose { text: "かな".into(), start: 2, length: 0 },
             Input::Wheel { x: 5, y: 6, steps: -2 },
         ];
         for input in events {
@@ -138,6 +153,13 @@ mod tests {
         }
         assert_eq!(to_event(&Input::Drop { x: 0, y: 0, paths: vec!["/a".into()] }), None);
         assert_eq!(to_input(&Event::Quit { timestamp: 0 }), None);
+        // A composition past the protocol's bound is cut at a character.
+        let long = "あ".repeat(crate::desktop::proto::MAX_COMPOSE_TEXT);
+        match to_input(&Event::TextEditing { timestamp: 0, window_id: 0, text: long, start: 0, length: 0 }) {
+            Some(Input::Compose { text, .. }) => assert!(text.len() <= crate::desktop::proto::MAX_COMPOSE_TEXT
+                                                         && text.chars().all(|c| c == 'あ')),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

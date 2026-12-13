@@ -1353,6 +1353,12 @@ pub struct SdlRenderer {
     overlay_changed: bool,
     /// Counts overlay changes (the layered compositor re-uploads on a change).
     overlay_generation: u64,
+    /// The text an input method is composing (ADR-0197), shown at the
+    /// focused control's caret when no pop-up menu is open.
+    composition: Option<super::preedit::Composition>,
+    /// Its picture as last drawn: its place (desktop pels), its pels and,
+    /// at a scale, its host pixels.
+    preedit_picture: Option<(Rect, Vec<u32>, Option<Vec<u32>>)>,
     /// The PM text cursor shown on each frame at the last composite.
     cursor_marks: HashMap<u32, CursorMark>,
     /// The frame whose cursor was hidden at the last composite, being
@@ -1637,6 +1643,42 @@ impl SdlRenderer {
         self.popup_selected = menu.selected_id();
         self.show_popup(menu, PopupOwner::Menu { owner: req.owner, menu: req.menu, styles });
         self.popup_buttons = req.buttons;
+    }
+
+    /// The composition's picture brought up to date (ADR-0197): given up when
+    /// the focus moved to another window; placed at the focused text
+    /// control's caret (`text_input_area`, desktop pels from the top), in the
+    /// system font fitted to the caret's line; none without a caret.
+    fn refresh_preedit(&mut self, shared: &SharedState, dh: i32) {
+        let (focus, area) = {
+            let wm = shared.window_mgr.lock_or_recover();
+            (wm.focus_hwnd, wm.text_input_area(dh))
+        };
+        let kept = super::preedit::keep_for_focus(self.composition.clone(), focus);
+        if kept != self.composition {
+            self.composition = kept;
+            self.overlay_changed = true;
+        }
+        let picture = match (&self.composition, area) {
+            (Some(c), Some(((left, top, _, line_h), cursor))) => {
+                let base = super::font::FontSpec::system();
+                let face = super::font::FontSpec { px: base.px.min(line_h.clamp(1, u16::MAX as i32) as u16), ..base };
+                let dp = f64::from(super::scale::active_dp());
+                let ((w, h), pixels) = c.render(face, 1.0);
+                let hires = (dp != 1.0).then(|| c.render(face, dp).1);
+                Some((Rect::at(left + cursor, top, w, h), pixels, hires))
+            }
+            _ => None,
+        };
+        let same = match (&picture, &self.preedit_picture) {
+            (Some((r, p, _)), Some((r0, p0, _))) => r == r0 && p == p0,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.preedit_picture = picture;
+            self.overlay_changed = true;
+        }
     }
 
     /// Close the pop-up menu, if one is open; a `WinPopupMenu` menu's owner
@@ -2118,6 +2160,8 @@ impl SdlRenderer {
             overlay_placed: Rect::EMPTY,
             overlay_changed: false,
             overlay_generation: 0,
+            composition: None,
+            preedit_picture: None,
             cursor_marks: HashMap::new(),
             cursor_hidden_for: None,
             swallow_release: false,
@@ -2548,8 +2592,17 @@ impl SdlRenderer {
 
         let placements = self.place_snaps(&snaps, dh);
         let full = self.frame_damage(&mut damage, &placements, &snaps, &cursor_marks, &dirty_frames, &chrome_changed);
-        // The pop-up menu: where it was and where it is now.
-        let overlay_rect = self.popup.as_ref().map_or(Rect::EMPTY, PopupMenu::rect);
+        // The composition (ADR-0197) when no pop-up menu is open: given up
+        // when the focus moved, drawn at the focused control's caret.
+        if self.popup.is_none() {
+            self.refresh_preedit(shared, dh);
+        }
+        // The pop-up menu, or the composition: where it was and where it is now.
+        let overlay_rect = match (&self.popup, &self.preedit_picture) {
+            (Some(p), _) => p.rect(),
+            (None, Some((r, _, _))) => *r,
+            (None, None) => Rect::EMPTY,
+        };
         if std::mem::take(&mut self.overlay_changed) {
             self.overlay_generation += 1;
             damage.add(self.overlay_placed);
@@ -2565,11 +2618,18 @@ impl SdlRenderer {
             cursor: cursor_marks.get(&p.hwnd).copied(), shadow: s.shadow,
         }).collect();
         let dp = f64::from(super::scale::active_dp());
-        let overlay = self.popup.as_mut().map(|p| {
-            let parts = p.parts();
-            let (pixels, hires) = p.pictures(dp);
-            Overlay { rect: overlay_rect, parts, pixels, hires, generation: self.overlay_generation }
-        });
+        let overlay = match (self.popup.as_mut(), &self.preedit_picture) {
+            (Some(p), _) => {
+                let parts = p.parts();
+                let (pixels, hires) = p.pictures(dp);
+                Some(Overlay { rect: overlay_rect, parts, pixels, hires, generation: self.overlay_generation, shadow: true })
+            }
+            (None, Some((r, pixels, hires))) => Some(Overlay {
+                rect: *r, parts: vec![Rect::at(0, 0, r.width(), r.height())], pixels, hires: hires.as_deref(),
+                generation: self.overlay_generation, shadow: false,
+            }),
+            (None, None) => None,
+        };
         let scene = Scene { frames, damage: &damage, chrome_changed: &chrome_changed, full, overlay };
         let present = match &mut self.host {
             Host::Local(l) => l.desktop.compose(&scene),
@@ -2732,9 +2792,22 @@ impl SdlRenderer {
             // printable character, so nothing is delivered twice. Each
             // character is encoded in the codepage of the queue that reads it.
             Event::TextInput { text, .. } => {
+                // A commit ends the composition (ADR-0197).
+                if self.composition.take().is_some() { self.overlay_changed = true; }
                 let mut wm = shared.window_mgr.lock_or_recover();
                 for ch in text.chars().filter(|ch| !ch.is_control()) {
                     wm.post_input(InputEvent::Char(ch));
+                }
+            }
+            // The text an input method is composing (ADR-0197): shown at the
+            // focused control's caret; the program sees nothing until it is
+            // committed. An empty text gives it up.
+            Event::TextEditing { text, start, length, .. } => {
+                let focus = shared.window_mgr.lock_or_recover().focus_hwnd;
+                let next = super::preedit::Composition::from_editing(focus, &text, start, length);
+                if next != self.composition {
+                    self.composition = next;
+                    self.overlay_changed = true;
                 }
             }
             Event::MouseMotion { x, y, .. } => return self.on_mouse_motion(shared, dh, x, y),
@@ -4284,6 +4357,10 @@ pub(crate) fn script_input_to_event(input: &gui_script::Input) -> Option<Event> 
                            repeat: false, which, raw: 0 }
         }
         Input::TextInput(text) => Event::TextInput { timestamp, window_id, text: text.clone() },
+        // As an input method composes (ADR-0197): the cursor at the end.
+        Input::TextEditing(text) => Event::TextEditing {
+            timestamp, window_id, text: text.clone(), start: text.chars().count() as i32, length: 0,
+        },
         Input::Drop { .. } => return None,
         Input::Wheel { x, y, steps } => Event::MouseWheel {
             timestamp, window_id, which, x: 0.0, y: *steps as f32,

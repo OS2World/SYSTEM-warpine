@@ -78,6 +78,10 @@
 //!   character arrives as a text-input event alone, the way an input method
 //!   commits it. Leading and trailing blanks are not part of the string (use
 //!   `key space`).
+//! * `compose STRING` — an input method composing the rest of the line, not
+//!   committed (SDL's text-editing event, the cursor at its end; ADR-0197):
+//!   it shows at the focused control's caret; a later `text` commits it.
+//!   `compose` alone gives the composition up.
 //! * `dump PATH` — write the desktop as a binary PPM (P6) image. The path is
 //!   the rest of the line.
 //! * `pdump PATH` — the same with the pointer drawn in (the host cursor is
@@ -271,6 +275,9 @@ pub enum Action {
     /// A key pressed at its own time, inside a drag too (`dragkey NAME`).
     DragKey { key: Key, mods: Mods },
     Text(String),
+    /// `compose STRING`: an input method composing the string (ADR-0197);
+    /// `compose` alone gives the composition up.
+    Compose(String),
     /// `dump PATH` (`false`), or `pdump PATH` (`true`: the pointer drawn in).
     Dump(PathBuf, bool),
     Quit,
@@ -294,6 +301,8 @@ pub enum Input {
     KeyUp { key: Key, mods: Mods },
     /// Text committed by the keyboard or an input method.
     TextInput(String),
+    /// Text an input method is composing, not committed (empty: given up).
+    TextEditing(String),
     /// The wheel turned `steps` notches (up positive) at `(x, y)`.
     Wheel { x: i32, y: i32, steps: i32 },
     /// Host file `path` dropped at `(x, y)`.
@@ -449,6 +458,7 @@ impl Action {
                     }
                 }
             }
+            Action::Compose(text) => out.push((at, Input::TextEditing(text.clone()))),
             // pdump's place is filled in from the moves before it (GuiScript::new).
             Action::Dump(path, pointer) => out.push((at, Input::Dump(path.clone(), pointer.then_some((-1, -1))))),
             Action::Quit => out.push((at, Input::Quit)),
@@ -567,13 +577,15 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             // contain spaces.
             "text" if args.is_empty() => return Err(err("text needs a string")),
             "text" => Action::Text(args.to_string()),
+            // The rest of the line; none gives the composition up.
+            "compose" => Action::Compose(args.to_string()),
             "dump" | "pdump" if args.is_empty() => return Err(err("dump needs a file path")),
             "dump" => Action::Dump(PathBuf::from(args), false),
             "pdump" => Action::Dump(PathBuf::from(args), true),
             "quit" if args.is_empty() => Action::Quit,
             "quit" => return Err(err("unexpected extra arguments")),
             _ => return Err(err(
-                "unknown action (expected click, MOD+click, rclick, MOD+rclick, dblclick, drag, key, dragkey, text, dump or quit)")),
+                "unknown action (expected click, MOD+click, rclick, MOD+rclick, dblclick, drag, key, dragkey, text, compose, dump or quit)")),
         };
         steps.push(Step { at_ms, action });
     }
@@ -832,7 +844,9 @@ mod tests {
             4 key alt+f4\n\
             5 text Hello, wörld  日本 \n\
             6   dump   /tmp/a b.ppm\n\
-            7 move 12 34\n").unwrap().into_iter().map(|s| s.action).collect();
+            7 move 12 34\n\
+            8 compose にほん\n\
+            9 compose\n").unwrap().into_iter().map(|s| s.action).collect();
         assert_eq!(actions, vec![
             Action::RClick { x: 300, y: -4 },
             Action::Drag { x1: 100, y1: 42, x2: 400, y2: 300 },
@@ -842,8 +856,11 @@ mod tests {
             // Runs of blanks before the action do not leak into its argument.
             Action::Dump(PathBuf::from("/tmp/a b.ppm"), false),
             Action::Move { x: 12, y: 34 },
+            Action::Compose("にほん".into()),
+            Action::Compose(String::new()),
         ]);
         assert_eq!(Action::Move { x: 12, y: 34 }.expand(5), vec![(5, Input::MouseMove { x: 12, y: 34 })]);
+        assert_eq!(Action::Compose("か".into()).expand(7), vec![(7, Input::TextEditing("か".into()))]);
     }
 
     #[test]

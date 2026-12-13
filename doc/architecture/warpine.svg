@@ -588,11 +588,11 @@
 <text xml:space="preserve" text-anchor="start" x="1143.5" y="-1039.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/region.rs, gui/damage.rs, gui/shadow.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1131.12" y="-1031.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/font.rs, gui/glyph_transform.rs, gui/message.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1136.38" y="-1023.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/pointer.rs, gui/cursor.rs, gui/popup_menu.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1129.25" y="-1015.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/face.rs, gui/system_menu.rs, gui/frame_track.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1141.25" y="-1007.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/frame_stats.rs, gui/pacing.rs, gui/scale.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1130" y="-999.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/icon_library.rs, gui/gui_script.rs, gui/headless.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1152.88" y="-991.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/audio.rs, gui/assets.rs, gui/clicks.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1151.75" y="-983.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/sdl_renderer/compositor/remote.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1138.25" y="-1015.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/preedit.rs, gui/face.rs, gui/system_menu.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1128.88" y="-1007.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/frame_track.rs, gui/frame_stats.rs, gui/pacing.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1136.75" y="-999.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/scale.rs, gui/icon_library.rs, gui/gui_script.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1146.12" y="-991.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/headless.rs, gui/audio.rs, gui/assets.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1129.62" y="-983.55" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/clicks.rs, gui/sdl_renderer/compositor/remote.rs</text>
 </g>
 <!-- gpi&#45;&gt;desktop -->
 <g id="edge30" class="edge">

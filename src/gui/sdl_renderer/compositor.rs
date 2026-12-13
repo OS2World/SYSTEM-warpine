@@ -169,6 +169,9 @@ pub(super) struct Overlay<'a> {
     pub hires: Option<&'a [u32]>,
     /// Changes whenever `pixels` or `rect` do.
     pub generation: u64,
+    /// Whether it casts a shadow (a pop-up menu does, ADR-0195; an input
+    /// method's composition does not, ADR-0197).
+    pub shadow: bool,
 }
 
 /// What to show: the visible frames back to front, and what changed.
@@ -524,7 +527,7 @@ impl Compositor for SoftwareCompositor {
                 }
             }
             if let Some(o) = &scene.overlay {
-                shade_overlay(&mut self.buffer, dw, 1.0, (0, 0), o, r);
+                if o.shadow { shade_overlay(&mut self.buffer, dw, 1.0, (0, 0), o, r); }
                 draw_overlay(&mut self.buffer, dw, o, r);
             }
         }
@@ -579,7 +582,7 @@ impl SoftwareCompositor {
                                                   f.cursor.as_ref(), r, true);
             }
             if let Some(o) = &scene.overlay {
-                shade_overlay(&mut d.buffer, dw, d.dp, (0, 0), o, r);
+                if o.shadow { shade_overlay(&mut d.buffer, dw, d.dp, (0, 0), o, r); }
                 draw_overlay_at_scale(&mut d.buffer, dw, d.dp, o, r);
             }
         }
@@ -1087,7 +1090,7 @@ pub(super) struct LayeredCompositor {
     scratch: Vec<u32>,
     /// The overlay's texture, where it goes, its parts and the generation
     /// it holds.
-    overlay: Option<(Texture<'static>, Rect, Vec<Rect>, u64)>,
+    overlay: Option<(Texture<'static>, Rect, Vec<Rect>, u64, bool)>,
     width:   u32,
     height:  u32,
     /// The session's display scale: other than 1, the textures hold host
@@ -1326,9 +1329,11 @@ impl LayeredCompositor {
                 }
             }
         }
-        if let Some((t, rect, parts, _)) = &self.overlay {
-            let boxes: Vec<Rect> = parts.iter().map(|p| p.offset(rect.x0, rect.y0)).collect();
-            self.shades.draw(&mut self.canvas, self.creator, &boxes);
+        if let Some((t, rect, parts, _, shadow)) = &self.overlay {
+            if *shadow {
+                let boxes: Vec<Rect> = parts.iter().map(|p| p.offset(rect.x0, rect.y0)).collect();
+                self.shades.draw(&mut self.canvas, self.creator, &boxes);
+            }
             for part in parts {
                 if let Err(e) = self.canvas.copy(t, frect(grid_rect(*part, self.dp)), frect(part.offset(rect.x0, rect.y0))) {
                     warn!("[GUI] drawing a pop-up menu failed: {e}");
@@ -1343,7 +1348,7 @@ impl LayeredCompositor {
             self.overlay = None;
             return;
         };
-        if !full && self.overlay.as_ref().is_some_and(|(_, _, _, g)| *g == o.generation) {
+        if !full && self.overlay.as_ref().is_some_and(|(_, _, _, g, _)| *g == o.generation) {
             return;
         }
         // At a scale, its host pixels (ADR-0159 step 4).
@@ -1357,7 +1362,7 @@ impl LayeredCompositor {
                 upload(&mut t, (0, 0), pixels, w as usize, Rect::at(0, 0, w, h))
                     .map_err(|e| warn!("[GUI] pop-up menu upload failed: {e}"))
                     .ok()?;
-                Some((t, o.rect, o.parts.clone(), o.generation))
+                Some((t, o.rect, o.parts.clone(), o.generation, o.shadow))
             });
     }
 }
@@ -1712,7 +1717,7 @@ mod tests {
     fn the_overlay_draws_only_its_parts() {
         let pixels = vec![7u32; 6 * 4];
         let o = Overlay { hires: None, rect: Rect::at(2, 1, 6, 4), parts: vec![Rect::at(0, 0, 2, 4), Rect::at(2, 1, 4, 2)],
-                          pixels: &pixels, generation: 1 };
+                          pixels: &pixels, generation: 1, shadow: true };
         let mut buf = vec![0u32; 10 * 6];
         draw_overlay(&mut buf, 10, &o, Rect::at(0, 0, 10, 6));
         let at = |x: usize, y: usize| buf[y * 10 + x];

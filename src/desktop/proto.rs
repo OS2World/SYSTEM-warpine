@@ -18,8 +18,9 @@
 /// `HostNote`, ADR-0171 addenda; 18 `Hello` with the client's mount
 /// namespace and `Confine`, code review 2026-12-08; 19 …; 20 `Update::desktop`,
 /// the Workplace Shell's desktop frame, ADR-0190; 21 `Update::taskbar`, its
-/// Task Bar, ADR-0192; 23 `Item::shadow`, ADR-0195).
-pub const PROTOCOL_VERSION: u32 = 23;
+/// Task Bar, ADR-0192; 23 `Item::shadow`, ADR-0195; 24 `Input::Compose`,
+/// an input method's composition, ADR-0197).
+pub const PROTOCOL_VERSION: u32 = 24;
 /// `Item::shadow`: no shadow (ADR-0195).
 pub const SHADOW_NONE: u8 = 0;
 /// `Item::shadow`: one shadow under the item's whole box (a frame, a
@@ -426,6 +427,10 @@ pub enum Input {
     /// SDL scancode, keycode and modifier bits.
     Key { down: bool, scancode: i32, keycode: u32, mods: u16, repeat: bool },
     Text(String),
+    /// The text an input method is composing (SDL's text editing; empty:
+    /// given up), its cursor `start` and selected `length` in characters
+    /// (ADR-0197, protocol 24); at most `MAX_COMPOSE_TEXT` bytes.
+    Compose { text: String, start: i32, length: i32 },
     /// The mouse wheel turned `steps` notches (up positive) with the
     /// pointer at `(x, y)`; at most `MAX_WHEEL_STEPS` either way.
     Wheel { x: i32, y: i32, steps: i32 },
@@ -434,6 +439,9 @@ pub enum Input {
     /// `MAX_DROP_PATH` bytes each (ADR-0068).
     Drop { x: i32, y: i32, paths: Vec<String> },
 }
+
+/// The longest composition one `Input::Compose` carries, in bytes.
+pub const MAX_COMPOSE_TEXT: usize = 1024;
 
 /// The most wheel notches one `Input::Wheel` carries.
 pub const MAX_WHEEL_STEPS: i32 = 64;
@@ -932,6 +940,7 @@ mod tag {
     pub const IN_TEXT: u8 = 4;
     pub const IN_WHEEL: u8 = 5;
     pub const IN_DROP: u8 = 6;
+    pub const IN_COMPOSE: u8 = 7;
 
     pub const PTR_HIDDEN: u8 = 0;
     pub const PTR_SYSTEM: u8 = 1;
@@ -1085,6 +1094,9 @@ impl ServerMsg {
                         w.bool(*repeat);
                     }
                     Input::Text(s) => { w.u8(tag::IN_TEXT); w.text(s); }
+                    Input::Compose { text, start, length } => {
+                        w.u8(tag::IN_COMPOSE); w.text_max(text, MAX_COMPOSE_TEXT); w.i32(*start); w.i32(*length);
+                    }
                     Input::Wheel { x, y, steps } => { w.u8(tag::IN_WHEEL); w.i32(*x); w.i32(*y); w.i32(*steps); }
                     Input::Drop { x, y, paths } => {
                         // The sender keeps to the limits (`drop_input`);
@@ -1144,6 +1156,7 @@ impl ServerMsg {
                     tag::IN_KEY => Input::Key { down: r.bool()?, scancode: r.i32()?, keycode: r.u32()?,
                                                 mods: r.u16()?, repeat: r.bool()? },
                     tag::IN_TEXT => Input::Text(r.text()?),
+                    tag::IN_COMPOSE => Input::Compose { text: r.text_max(MAX_COMPOSE_TEXT)?, start: r.i32()?, length: r.i32()? },
                     tag::IN_WHEEL => {
                         let (x, y, steps) = (r.coord()?, r.coord()?, r.i32()?);
                         if !(-MAX_WHEEL_STEPS..=MAX_WHEEL_STEPS).contains(&steps) { return Err(DecodeError::BadValue); }
@@ -1276,6 +1289,7 @@ mod tests {
             ServerMsg::Input { token: 3, input: Input::Key { down: false, scancode: 4, keycode: 97, mods: 1,
                                                               repeat: true } },
             ServerMsg::Input { token: 4, input: Input::Text("é".into()) },
+            ServerMsg::Input { token: 4, input: Input::Compose { text: "にほ".into(), start: 1, length: 1 } },
             ServerMsg::Input { token: 5, input: Input::Wheel { x: 10, y: 20, steps: -3 } },
             ServerMsg::Input { token: 6, input: Input::Drop { x: 3, y: 4, paths: vec!["/home/u/a b.txt".into(), "ü".into()] } },
             ServerMsg::Deactivate { frame: 5, new_active: 6, seq: 7 },

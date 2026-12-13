@@ -300,7 +300,7 @@ impl RemoteDesktop {
         }
         let (s, _) = self.overlay.as_ref()?;
         Some(Item { frame: 0, pixmap: s.id, x: o.rect.x0, y: o.rect.y0, parts: o.parts.iter().map(|&p| area(p)).collect(),
-                    shadow: SHADOW_PARTS })
+                    shadow: if o.shadow { SHADOW_PARTS } else { SHADOW_NONE } })
     }
 }
 
