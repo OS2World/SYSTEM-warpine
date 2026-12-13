@@ -363,6 +363,66 @@ impl LxFile {
         })
     }
 
+    /// The resource of type `type_id` with the lowest id (a program's icon
+    /// is its first `RT_POINTER`, ADR-0196 addendum), if it has one.
+    pub fn first_resource(&self, type_id: u16) -> Option<&LxResourceEntry> {
+        self.resources.iter().filter(|r| r.type_id == type_id).min_by_key(|r| r.name_id)
+    }
+
+    /// The bytes of resource `res` of this module, read from `file` (the
+    /// whole module file this was parsed from), at most
+    /// [`MAX_RESOURCE_BYTES`]: its object's pages as stored, zero-filled or
+    /// expanded (EXEPACK). `None` for any offset, size or page the file
+    /// does not hold whole; no input makes it panic (fuzzed as
+    /// `lx_resources`).
+    pub fn resource_bytes(&self, file: &[u8], res: &LxResourceEntry) -> Option<Vec<u8>> {
+        let page_size = u64::from(self.header.page_size);
+        if res.size as usize > MAX_RESOURCE_BYTES || page_size != u64::from(LX_PAGE_SIZE) {
+            return None;
+        }
+        let object = self.object_table.get(usize::from(res.object_num).checked_sub(1)?)?;
+        let (start, len) = (u64::from(res.offset), u64::from(res.size));
+        let end = start.checked_add(len)?;
+        if end > u64::from(object.size).max(u64::from(object.page_count) * page_size) { return None; }
+        let mut out = Vec::with_capacity(res.size as usize);
+        let mut pos = start;
+        while pos < end {
+            let page_index = pos / page_size;
+            if page_index >= u64::from(object.page_count) { return None; }
+            let in_page = (pos % page_size) as usize;
+            let take = ((page_size - in_page as u64).min(end - pos)) as usize;
+            let map_index = (u64::from(object.page_map_index)).checked_sub(1)?.checked_add(page_index)?;
+            let pm = self.page_map.get(usize::try_from(map_index).ok()?)?;
+            let page = self.page_bytes(file, pm)?;
+            out.extend_from_slice(page.get(in_page..in_page + take)?);
+            pos += take as u64;
+        }
+        Some(out)
+    }
+
+    /// Page `pm` of this module whole ([`LX_PAGE_SIZE`] bytes): stored
+    /// (zeros past its data), zeros, or expanded; `None` past the file.
+    fn page_bytes(&self, file: &[u8], pm: &ObjectPageMapEntry) -> Option<Vec<u8>> {
+        let mut page = vec![0u8; LX_PAGE_SIZE as usize];
+        if pm.data_size == 0 { return matches!(pm.flags, header::PAGE_LEGAL | header::PAGE_ZEROED | header::PAGE_INVALID).then_some(page); }
+        let shift = self.header.page_offset_shift;
+        if shift > 31 { return None; }
+        let at = u64::from(self.header.data_pages_offset).checked_add(u64::from(pm.data_offset) << shift)?;
+        let at = usize::try_from(at).ok()?;
+        let data = file.get(at..at.checked_add(usize::from(pm.data_size))?)?;
+        match pm.flags {
+            header::PAGE_LEGAL => {
+                let n = data.len().min(page.len());
+                page[..n].copy_from_slice(&data[..n]);
+            }
+            header::PAGE_ZEROED | header::PAGE_INVALID => {}
+            header::PAGE_ITERATED => exepack::unpack_iterated(data, &mut page).ok()?,
+            header::PAGE_COMPRESSED => exepack::unpack_compressed(data, &mut page).ok()?,
+            _ => return None,
+        }
+        Some(page)
+    }
+
     pub fn get_proc_name(&self, offset: u32) -> Option<String> {
         let offset = offset as usize;
         if offset >= self.import_procedure_names.len() {
@@ -379,6 +439,11 @@ impl LxFile {
 
 /// Most bytes of a names table read.
 const MAX_NAME_TABLE: usize = 1 << 20;
+/// The largest resource [`LxFile::resource_bytes`] reads (Warpine's own
+/// bound: icons and the like are far smaller).
+pub const MAX_RESOURCE_BYTES: usize = 1 << 20;
+/// The page size of LX modules (IBM's LX description: 4096 on x86).
+pub const LX_PAGE_SIZE: u32 = 4096;
 
 /// A names table (resident or non-resident): entries of a length byte,
 /// the name and a 16-bit ordinal, ended by a zero length, the end of the
@@ -403,6 +468,70 @@ fn read_name_table<R: Read>(reader: &mut R, limit: usize) -> io::Result<Vec<(u32
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A module of one object of two pages for `resource_bytes`: the first
+    /// stored, the second zeros; its data pages at 0x200.
+    fn two_page_module() -> (LxFile, Vec<u8>) {
+        let mut file = vec![0u8; 0x200 + 4096];
+        for (k, b) in file[0x200..].iter_mut().enumerate() { *b = (k % 251) as u8; }
+        let lx = LxFile {
+            header: LxHeader { page_size: 4096, data_pages_offset: 0x200, ..Default::default() },
+            object_table: vec![ObjectTableEntry { size: 8192, page_map_index: 1, page_count: 2, ..Default::default() }],
+            page_map: vec![
+                ObjectPageMapEntry { data_offset: 0, data_size: 4096, flags: header::PAGE_LEGAL },
+                ObjectPageMapEntry { data_offset: 0, data_size: 0, flags: header::PAGE_ZEROED },
+            ],
+            fixup_page_table: Vec::new(), fixup_records_by_page: Vec::new(),
+            resources: vec![
+                LxResourceEntry { type_id: header::RT_POINTER, name_id: 9, size: 16, object_num: 1, offset: 4090 },
+                LxResourceEntry { type_id: header::RT_POINTER, name_id: 2, size: 4, object_num: 1, offset: 10 },
+                LxResourceEntry { type_id: header::RT_BITMAP, name_id: 1, size: 4, object_num: 1, offset: 0 },
+            ],
+            imported_modules: Vec::new(), import_procedure_names: Vec::new(), exports: Vec::new(),
+            nonresident_names: Vec::new(), resident_names: Vec::new(), we: None,
+        };
+        (lx, file)
+    }
+
+    /// ADR-0196 addendum: a resource read across its object's pages, a
+    /// stored one and one of zeros; the lowest id of a type first; junk
+    /// refused, never a panic.
+    #[test]
+    fn resources_are_read_across_pages_and_junk_is_refused() {
+        let (lx, file) = two_page_module();
+        assert_eq!(lx.first_resource(header::RT_POINTER).map(|r| r.name_id), Some(2), "the lowest id");
+        assert_eq!(lx.resource_bytes(&file, &lx.resources[1]), Some(vec![10, 11, 12, 13]));
+        let across = lx.resource_bytes(&file, &lx.resources[0]).expect("across two pages");
+        let tail: Vec<u8> = (4090..4096).map(|k| (k % 251) as u8).collect();
+        assert_eq!(&across[..6], tail.as_slice());
+        assert_eq!(&across[6..], &[0u8; 10], "the zeroed page");
+        let bad = |r: LxResourceEntry| lx.resource_bytes(&file, &r);
+        assert_eq!(bad(LxResourceEntry { object_num: 0, ..lx.resources[1].clone() }), None, "no object 0");
+        assert_eq!(bad(LxResourceEntry { object_num: 7, ..lx.resources[1].clone() }), None, "no such object");
+        assert_eq!(bad(LxResourceEntry { offset: 8190, size: 4, ..lx.resources[1].clone() }), None, "past the object");
+        assert_eq!(bad(LxResourceEntry { offset: u32::MAX, size: u32::MAX, ..lx.resources[1].clone() }), None);
+        assert_eq!(bad(LxResourceEntry { size: (MAX_RESOURCE_BYTES + 1) as u32, ..lx.resources[1].clone() }), None, "too large");
+        assert_eq!(lx.resource_bytes(&file[..0x300], &lx.resources[1]), None, "the page past the file");
+        let mut odd = two_page_module().0;
+        odd.header.page_size = 512;
+        assert_eq!(odd.resource_bytes(&file, &odd.resources[1]), None, "another page size");
+    }
+
+    /// A program Open Watcom built (when the sample is): its first
+    /// RT_POINTER resource read from the file is an icon the pointer
+    /// decoder takes.
+    #[test]
+    fn a_built_programs_icon_is_read_from_its_resources() {
+        let path = std::path::Path::new("samples/pm_hidpi_test/pm_hidpi_test.exe");
+        let Ok(file) = std::fs::read(path) else { eprintln!("skipping: {} not built", path.display()); return };
+        let lx = LxFile::parse(std::io::Cursor::new(&file)).expect("an LX program");
+        let res = lx.first_resource(header::RT_POINTER).expect("its icon");
+        let bytes = lx.resource_bytes(&file, res).expect("read whole");
+        let set = crate::loader::pointer_codec::decode_pointer_set(&bytes).expect("an icon");
+        assert_eq!((set.image.width, set.image.height), (32, 32));
+    }
+
     /// Imports by name: the import procedure name table lies in the fixup
     /// section (som_test's programs import SOM.DLL by name; skipped when the
     /// sample is not built).
@@ -420,7 +549,6 @@ mod tests {
         assert!(lx.imported_modules.iter().any(|m| m == "SOM"));
     }
 
-    use super::*;
     use std::io::Cursor;
 
     #[test]

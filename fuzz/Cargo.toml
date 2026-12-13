@@ -45,6 +45,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "lx_resources"
+path = "fuzz_targets/lx_resources.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "lx_fixup"
 path = "fuzz_targets/lx_fixup.rs"
 test = false

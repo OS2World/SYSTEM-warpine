@@ -28,6 +28,10 @@ const MAX_TEXT: usize = 200;
 const MAX_PACKAGES: usize = 256;
 /// The largest `.WAP` read for its manifest and icon.
 const MAX_PACKAGE_BYTES: u64 = 256 << 20;
+/// The most plain programs given entries (ADR-0196 addendum).
+const MAX_PROGRAMS: usize = 256;
+/// The largest program read for its icon.
+const MAX_PROGRAM_BYTES: u64 = 64 << 20;
 
 /// One menu entry to write.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,7 +163,52 @@ pub fn entries(drive_c: &Path, warpine: &Path) -> Vec<(Entry, Option<Vec<u8>>)> 
         out.extend(wap.iter().take(MAX_PACKAGES).filter_map(|p| package_entry(p, warpine))
             .map(|(mut e, icon)| { e.id = format!("pkg-{}", e.id); e.icon = e.icon.map(|_| format!("{PREFIX}{}", e.id)); (e, icon) }));
     }
+    out.extend(program_entries(&drive_c.join("WARPINE/APPS"), warpine));
     out
+}
+
+/// The plain programs installed in `apps` (`C:\WARPINE\APPS`): each `.EXE`
+/// directly inside one of its folders (`make -C apps install` puts the
+/// Text Editor in `APPS\TEXTEDIT\`), at most [`MAX_PROGRAMS`], with the
+/// program's own icon (ADR-0196 addendum).
+fn program_entries(apps: &Path, warpine: &Path) -> Vec<(Entry, Option<Vec<u8>>)> {
+    let sorted = |dir: &Path| -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir).map(|d| d.filter_map(Result::ok).map(|e| e.path()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    };
+    let programs = sorted(apps).into_iter().filter(|d| d.is_dir()).flat_map(|folder| {
+        sorted(&folder).into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+            .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= MAX_PROGRAM_BYTES))
+            .map(move |p| (folder.clone(), p))
+    });
+    programs.take(MAX_PROGRAMS).map(|(folder, path)| {
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = format!("exe-{}-{}", safe_id(&folder.file_name().map(|s| s.to_string_lossy()).unwrap_or_default()), safe_id(&stem));
+        let icon = program_icon(&path);
+        let entry = Entry {
+            icon: icon.as_ref().map(|_| format!("{PREFIX}{id}")),
+            name: one_line(&stem), comment: "An OS/2 program run by Warpine".into(), id,
+            exec: vec![warpine.display().to_string(), path.display().to_string()],
+            terminal: false, mime: Vec::new(),
+        };
+        (entry, icon)
+    }).collect()
+}
+
+/// The icon of the LX program at `path` (RGBA, [`ICON_PX`] square): its
+/// first `RT_POINTER` resource, as a frame's `FCF_ICON` loads it, at the
+/// icon size (the picture shown, else a larger entry of that size); `None`
+/// for a program without one, or one that is no LX program.
+fn program_icon(path: &Path) -> Option<Vec<u8>> {
+    let file = std::fs::read(path).ok()?;
+    let lx = crate::lx::LxFile::parse(std::io::Cursor::new(&file)).ok()?;
+    let res = lx.first_resource(crate::lx::header::RT_POINTER)?;
+    let set = crate::loader::pointer_codec::decode_pointer_set(&lx.resource_bytes(&file, res)?)?;
+    std::iter::once(set.image).chain(set.larger)
+        .find(|i| i.width == ICON_PX && i.height == ICON_PX).map(|i| i.rgba)
 }
 
 /// `rgba` (`ICON_PX` square) as a PNG.
@@ -271,5 +320,35 @@ mod tests {
         remove(data.path()).unwrap();
         assert!(!apps.join("warpine-cmd.desktop").exists());
         assert!(apps.join("other.desktop").exists(), "another program's entry stays");
+    }
+
+    /// ADR-0196 addendum: a plain program in a folder of `C:\WARPINE\APPS`
+    /// gets an entry, its icon its own first RT_POINTER resource (when the
+    /// sample is built); a file that is no program gets one without an
+    /// icon; files beside the folders are not looked at.
+    #[test]
+    fn plain_programs_get_entries_with_their_own_icons() {
+        let drive_c = tempfile::tempdir().unwrap();
+        let folder = drive_c.path().join("WARPINE/APPS/HIDPI");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("JUNK.EXE"), b"MZ not a program").unwrap();
+        std::fs::write(drive_c.path().join("WARPINE/APPS/LOOSE.EXE"), b"MZ").unwrap();
+        let sample = Path::new("samples/pm_hidpi_test/pm_hidpi_test.exe");
+        let built = std::fs::copy(sample, folder.join("HIDPI.EXE")).is_ok();
+        let list = program_entries(&drive_c.path().join("WARPINE/APPS"), Path::new("/opt/warpine"));
+        let ids: Vec<&str> = list.iter().map(|(e, _)| e.id.as_str()).collect();
+        let junk = list.iter().find(|(e, _)| e.id == "exe-HIDPI-JUNK").expect("the junk file's entry");
+        assert!(junk.1.is_none() && junk.0.icon.is_none(), "no icon without a program");
+        assert!(!ids.iter().any(|i| i.contains("LOOSE")), "only programs inside a folder: {ids:?}");
+        if !built { eprintln!("skipping the icon: {} not built", sample.display()); return; }
+        let (e, icon) = list.iter().find(|(e, _)| e.id == "exe-HIDPI-HIDPI").expect("the program's entry");
+        assert_eq!(e.name, "HIDPI");
+        assert_eq!(e.exec[1], folder.join("HIDPI.EXE").display().to_string());
+        assert_eq!(e.icon.as_deref(), Some("warpine-exe-HIDPI-HIDPI"));
+        let rgba = icon.as_ref().expect("its own icon");
+        assert_eq!(rgba.len(), (ICON_PX * ICON_PX * 4) as usize);
+        // The 32-pel picture of make_icons.py: red inside, a green border.
+        let px = |x: u32, y: u32| &rgba[((y * ICON_PX + x) * 4) as usize..][..3];
+        assert_eq!((px(16, 16), px(0, 0)), (&[0xFF, 0, 0][..], &[0, 0xFF, 0][..]));
     }
 }

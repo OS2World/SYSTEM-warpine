@@ -183,8 +183,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **Input methods as OS/2 programs** (optional, after the above): a framework for guest-side input method engines.
 
 **Host and session**
-- [ ] **Launching from the host**
-  - [ ] Menu entries for plain programs (a `.exe` outside a package) with the icon from their LX resources (ADR-0196 covers `.WAP` packages, `CMD.EXE` and the Workplace Shell; no MIME type is claimed for `.exe`, the maintainer's choice).
 - [ ] **A configuration program**: a PM program for drive mappings, codepage and country, theme, sound, the desktop window size and per-application permissions, in place of environment variables and text files; needs an ADR for where the settings live.
 - [ ] **Host drag and drop and portals** (ADR-0066; host files dropped onto programs reach them when inside a drive, ADR-0068, and files from outside stay left out, the maintainer's choice of 2026-12-13; notifications reach the host's desktop through its notification service since ADR-0171)
   - [ ] Host documents and URLs opened through XDG desktop portals, with the user's consent.
