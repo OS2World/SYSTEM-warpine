@@ -115,7 +115,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `SWP_ZORDER` in a subclassed `WM_FORMATFRAME`; `QWS_FLAGS`; `WM_MINMAXFRAME` from `WinSetMultWindowPos`.
 - [ ] **System and pop-up menus**
   - [ ] The greyed Window list item; Alt+F11.
-  - [ ] `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` for subclassed frames (ADR-0089 phase 2), the pointer taking over keyboard tracking, `WinTrackRect` on the desktop.
+  - [ ] The pointer taking over keyboard tracking (a frame's keyboard move or size, `SC_MOVE` / `SC_SIZE`, still runs on the GUI thread without `WM_TRACKFRAME`), `WinTrackRect` on the desktop with an outline (ADR-0089; `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` for subclassed frames' pointer moves and sizes are done, phase 2).
 - [ ] **Input**
   - [ ] The horizontal wheel.
 - [ ] **PM errors**

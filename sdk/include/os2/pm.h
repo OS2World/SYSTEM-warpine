@@ -129,7 +129,9 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_SAVEAPPLICATION     0x003E
 #define WM_FORMATFRAME         0x0041
 #define WM_UPDATEFRAME         0x0042
+#define WM_TRACKFRAME          0x0045
 #define WM_MINMAXFRAME         0x0046
+#define WM_QUERYTRACKINFO      0x004C
 #define WM_ERASEBACKGROUND     0x004F
 #define WM_CALCFRAMERECT       0x0053
 #define WM_QUERYFRAMECTLCOUNT  0x0059

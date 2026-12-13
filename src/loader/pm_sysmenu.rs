@@ -25,7 +25,9 @@
 //! `y`; the menu kept on the desktop with or without `PU_HCONSTRAIN` /
 //! `PU_VCONSTRAIN`; no `WM_INITMENU` / `WM_MENUSELECT` / `WM_MENUEND` to
 //! the owner (only `WM_INITMENU` for `FID_MENU` is documented to reach the
-//! client); `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` are not sent.
+//! client); a keyboard move or size (`SC_MOVE` / `SC_SIZE`) sends no
+//! `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` (a subclassed frame's pointer
+//! moves and sizes do, ADR-0089 phase 2).
 
 use super::constants::{
     FCF_SYSMENU, HWND_DESKTOP, PU_MOUSEBUTTON1, PU_MOUSEBUTTON1DOWN, PU_MOUSEBUTTON2,

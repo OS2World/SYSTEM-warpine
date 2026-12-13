@@ -311,6 +311,13 @@ pub const FID_CLIENT: u32 = 0x8008;
 /// `RECTL`, mp2 = TRUE when it is the frame rectangle.
 pub const WM_FORMATFRAME: u32 = 0x0041;
 pub const WM_QUERYFRAMECTLCOUNT: u32 = 0x0059;
+/// A frame's move or size with the pointer (`<pmwin.h>`): mp1 the `TF_*`
+/// flags; `WinDefWindowProc` asks `WM_QUERYTRACKINFO`, then tracks
+/// (ADR-0089 phase 2).
+pub const WM_TRACKFRAME: u32 = 0x0045;
+/// A frame's tracking limits: mp1 the `TF_*` flags, mp2 a `PTRACKINFO`
+/// the frame fills (`<pmwin.h>`).
+pub const WM_QUERYTRACKINFO: u32 = 0x004C;
 /// A frame's icon: set (mp1 = HPOINTER) and query (<pmwin.h>).
 pub const WM_SETICON: u32 = 0x0047;
 pub const WM_QUERYICON: u32 = 0x0048;

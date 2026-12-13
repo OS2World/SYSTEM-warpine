@@ -2972,6 +2972,16 @@ impl SdlRenderer {
         let is_vio = shared.window_mgr.lock_or_recover().is_vio_window(p.hwnd);
         if shared.window_mgr.lock_or_recover().get_window(p.hwnd).is_none() { return; }
         let dh = self.desktop_size().1;
+        // A move or size of a subclassed frame is its own (ADR-0089 phase
+        // 2): WM_TRACKFRAME, which WinDefWindowProc tracks on its thread
+        // after asking WM_QUERYTRACKINFO, instead of the drag here.
+        let immovable = shared.window_mgr.lock_or_recover().get_window(p.hwnd).is_some_and(|w| w.immovable);
+        if !p.released && !is_vio && p.button == sdl3::mouse::MouseButton::Left && p.clicks < 2
+            && let Some(fs) = track_frame_flags(p.hit, p.edge, p.state, immovable) {
+            activate_on_arrival(shared, p.hwnd);
+            let at = (p.x, (dh as i32 - 1) - p.y);
+            if shared.window_mgr.lock_or_recover().post_track_frame(p.hwnd, fs, at) { return; }
+        }
         self.chrome_act(shared, dh, p.hwnd, (p.hit, p.edge, p.state, is_vio), p.button, p.clicks, (p.x, p.y), p.released);
     }
 
@@ -3769,7 +3779,9 @@ pub(crate) fn resize_hit_test(win_x: i32, win_y: i32, win_cx: i32, win_cy: i32,
 }
 
 /// Smallest frame width and height a sizing-border drag leaves.
-const MIN_RESIZE: i32 = 32;
+/// The smallest a frame is sized to (shared with a frame's
+/// `WM_QUERYTRACKINFO` answer, ADR-0089 phase 2).
+const MIN_RESIZE: i32 = crate::loader::track::FRAME_MIN_TRACK_SIZE;
 
 /// A frame at `orig` (`x, y, cx, cy`, OS/2 coordinates, bottom-left origin)
 /// after its `edge` was dragged by `(dx, dy)` desktop pels (`dy` positive
@@ -3917,6 +3929,23 @@ pub fn push_msg(shared: &SharedState, hwnd: u32, msg: u32, mp1: u32, mp2: u32) {
                 hwnd: target, msg, mp1, mp2, time: 0, x: 0, y: 0, wide: None,
             });
             mq.cond.notify_one();
+    }
+}
+
+/// The `TF_*` flags a press on frame chrome part `hit` (or sizing edge
+/// `edge`) tracks the frame with (ADR-0089 phase 2): `TF_MOVE` for the
+/// title bar of a frame neither maximized nor immovable, the edges for a
+/// sizing border; `None` for the other parts.
+fn track_frame_flags(hit: ChromeHit, edge: Option<ResizeEdge>, state: u32, immovable: bool) -> Option<u32> {
+    use crate::loader::constants::{TF_BOTTOM, TF_LEFT, TF_MOVE, TF_RIGHT, TF_TOP};
+    match (hit, edge) {
+        (ChromeHit::TitleBar, _) if state & WS_MAXIMIZED == 0 && !immovable => Some(TF_MOVE),
+        (ChromeHit::None, Some(e)) => Some(match e {
+            ResizeEdge::N => TF_TOP, ResizeEdge::S => TF_BOTTOM, ResizeEdge::E => TF_RIGHT, ResizeEdge::W => TF_LEFT,
+            ResizeEdge::NE => TF_TOP | TF_RIGHT, ResizeEdge::NW => TF_TOP | TF_LEFT,
+            ResizeEdge::SE => TF_BOTTOM | TF_RIGHT, ResizeEdge::SW => TF_BOTTOM | TF_LEFT,
+        }),
+        _ => None,
     }
 }
 

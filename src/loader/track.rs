@@ -21,6 +21,11 @@ use super::pm_minmax::WinRect;
 /// values are not documented).
 pub const FRAME_TRACK_STEP: i32 = 8;
 
+/// The smallest a frame is sized to with the pointer, in pels (Warpine's
+/// own; the frame's `WM_QUERYTRACKINFO` answer gives it as
+/// `ptlMinTrackSize`, ADR-0089 phase 2).
+pub const FRAME_MIN_TRACK_SIZE: i32 = 32;
+
 /// A key that works a keyboard move or size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackKey { Left, Right, Up, Down, Enter, Esc }
@@ -137,6 +142,15 @@ pub const TI_RCL_TRACK: u32 = 24;
 pub const TRACKINFO_SIZE: u32 = 76;
 
 impl TrackInfo {
+    /// The 76 bytes of this `TRACKINFO`, as [`TrackInfo::parse`] reads them.
+    pub fn to_bytes(self) -> Vec<u8> {
+        let r = |r: Rectl| [r.left, r.bottom, r.right, r.top];
+        let longs = [self.border.0, self.border.1, self.grid.0, self.grid.1, self.keyboard.0, self.keyboard.1]
+            .into_iter().chain(r(self.track)).chain(r(self.boundary))
+            .chain([self.min_size.0, self.min_size.1, self.max_size.0, self.max_size.1, self.fs as i32]);
+        longs.flat_map(i32::to_le_bytes).collect()
+    }
+
     /// Parse the 76 bytes of a `TRACKINFO`.
     pub fn parse(b: &[u8]) -> Option<TrackInfo> {
         let l = |i: usize| -> Option<i32> { Some(i32::from_le_bytes(b.get(4 * i..4 * i + 4)?.try_into().ok()?)) };
@@ -265,6 +279,20 @@ fn keep_touching(mut r: Rectl, b: Rectl, fs: u32) -> Rectl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `TRACKINFO` written as a frame's answer reads back the same.
+    #[test]
+    fn trackinfo_bytes_round_trip() {
+        let info = TrackInfo {
+            border: (4, 4), grid: (2, 3), keyboard: (8, 8),
+            track: Rectl { left: 1, bottom: 2, right: 300, top: 400 },
+            boundary: Rectl { left: 0, bottom: 0, right: 1024, top: 768 },
+            min_size: (32, 32), max_size: (1024, 768), fs: TF_MOVE | TF_PARTINBOUNDARY,
+        };
+        let bytes = info.to_bytes();
+        assert_eq!(bytes.len(), TRACKINFO_SIZE as usize);
+        assert_eq!(TrackInfo::parse(&bytes), Some(info));
+    }
 
     const R: WinRect = WinRect { x: 100, y: 200, cx: 300, cy: 150 };
     fn free(cx: i32, cy: i32) -> (i32, i32) { (cx.max(32), cy.max(32)) }

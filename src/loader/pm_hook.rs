@@ -348,6 +348,9 @@ pub(crate) enum ChainThen {
     /// (`MSGF_TRACK`, `pm_track.rs`): drop it when one returned TRUE, then
     /// make PMWIN call `ordinal` again, which resumes the tracking.
     TrackFilter { ordinal: u32 },
+    /// A frame answered `WM_QUERYTRACKINFO` (ADR-0089 phase 2): its answer
+    /// noted, the `WM_TRACKFRAME` call made again to start the tracking.
+    TrackFrameInfo { ordinal: u32 },
     /// An MLE's owner answered its overflow notification (`pm_controls.rs`):
     /// TRUE types the refused key `(mp1, mp2)` again.
     MleOverflow { hwnd: u32, mp1: u32, mp2: u32 },
@@ -600,6 +603,10 @@ impl Loader {
             ChainThen::ContainerFilter { hwnd, job } => self.container_filter_done(hwnd, job, &chain.results),
             ChainThen::DialogMnemonic { dlg } => self.dialog_mnemonic_done(dlg, chain),
             ChainThen::MleOverflow { hwnd, mp1, mp2 } => self.mle_overflow_done(hwnd, (mp1, mp2), chain.last),
+            ChainThen::TrackFrameInfo { ordinal } => {
+                self.track_frame_info_done(chain.tid, chain.last);
+                ChainEnd::Rerun(ordinal)
+            }
             ChainThen::TrackFilter { ordinal } => {
                 if chain.stopped {
                     self.shared.window_mgr.lock_or_recover().track_held.remove(&chain.tid);

@@ -2734,6 +2734,14 @@ impl super::Loader {
             let ok = owner != 0 && owner != hwnd && self.shared.window_mgr.lock_or_recover().is_window(owner);
             return if ok { self.win_send_msg(vcpu_id, owner, msg, mp1.into(), mp2.into()) } else { ApiResult::Normal(0) };
         }
+        // A frame's tracking with the pointer and its limits (ADR-0089
+        // phase 2, pm_track.rs).
+        if matches!(msg, WM_TRACKFRAME | WM_QUERYTRACKINFO) && self.shared.window_mgr.lock_or_recover().is_frame_window(hwnd) {
+            return match msg {
+                WM_TRACKFRAME => self.frame_track(vcpu_id, hwnd, mp1),
+                _ => ApiResult::Normal(self.frame_query_track_info(hwnd, mp1, mp2)),
+            };
+        }
         // Frame formatting messages of frame windows (pm_frame.rs).
         if let Some(r) = self.frame_default_message(hwnd, msg, mp1, mp2) {
             return ApiResult::Normal(r);

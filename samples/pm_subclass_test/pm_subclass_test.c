@@ -55,6 +55,11 @@ static LONG  paint_color = CLR_YELLOW;
 static int   n_client_paint = 0, n_kid_paint = 0;
 static PFNWP old_field, old_frame;
 static int   n_field_char = 0, n_count = 0, n_format = 0, n_hittest = 0;
+static int   n_trackframe = 0, n_querytrack = 0;
+static SWP   before_loop;
+/* The smallest the frame lets itself be sized to (WM_QUERYTRACKINFO). */
+#define MIN_TRACK_CX 300
+#define MIN_TRACK_CY 250
 static int   n_match = 0, n_dial_focus = 0;
 static USHORT last_match = 0;
 static HWND  thread_frame = NULLHANDLE;
@@ -149,11 +154,28 @@ static MRESULT EXPENTRY FieldProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
 /* The frame's subclass: one more frame control, a tool bar above the client. */
 static MRESULT EXPENTRY FrameProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
-    /* Presses on the frame's chrome are refused (ADR-0058 addendum): the
-     * test's drag of the title bar leaves the frame where it is. */
+    /* Presses on the frame's title bar are refused (ADR-0058 addendum):
+     * the test's drag of it leaves the frame where it is. The rest of the
+     * chrome (its sizing border) is let through. */
     if( msg == WM_HITTEST ) {
+        HWND  title = WinWindowFromID( hwnd, FID_TITLEBAR );
+        SWP   t;
+        SHORT x = SHORT1FROMMP( mp1 ), y = SHORT2FROMMP( mp1 );
         n_hittest++;
-        return (MRESULT)HT_DISCARD;
+        if( title && WinQueryWindowPos( title, &t ) && x >= t.x && x < t.x + t.cx && y >= t.y && y < t.y + t.cy )
+            return (MRESULT)HT_DISCARD;
+        return (MRESULT)HT_NORMAL;
+    }
+    /* Its sizing with the pointer is its own (ADR-0089 phase 2): it is
+     * asked for the limits, and keeps itself at least 300 x 250. */
+    if( msg == WM_TRACKFRAME ) n_trackframe++;
+    if( msg == WM_QUERYTRACKINFO ) {
+        PTRACKINFO ti = (PTRACKINFO)mp2;
+        MRESULT    r = old_frame( hwnd, msg, mp1, mp2 );
+        n_querytrack++;
+        ti->ptlMinTrackSize.x = MIN_TRACK_CX;
+        ti->ptlMinTrackSize.y = MIN_TRACK_CY;
+        return r;
     }
     if( msg == WM_QUERYFRAMECTLCOUNT ) {
         n_count++;
@@ -346,16 +368,23 @@ int main( void )
     toolbar = WinCreateWindow( frame, WC_STATIC, "Tools", SS_TEXT | DT_LEFT | DT_VCENTER | WS_VISIBLE,
                                0, 0, 10, 10, frame, HWND_TOP, 0x7F00, NULL, NULL );
     run_checks();
+    WinQueryWindowPos( frame, &before_loop );
 
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
 
     /* The title bar dragged by the test: asked of the subclassed frame,
-     * which refused it, so the frame did not move. */
+     * which refused it, so the frame did not move. Then its bottom-right
+     * corner dragged far in: the frame tracked it itself, held to the
+     * size its WM_QUERYTRACKINFO answer gave. */
     {
         SWP pos;
         WinQueryWindowPos( frame, &pos );
         check( "a press on the frame's chrome asked it WM_HITTEST", n_hittest >= 1, TRUE );
-        check( "... which refused the drag: the frame stayed", pos.x == 100 && pos.y == 200, TRUE );
+        check( "... which refused the title bar's drag: the frame's top left stayed",
+               pos.x == before_loop.x && pos.y + pos.cy == before_loop.y + before_loop.cy, TRUE );
+        check( "a press on its sizing border sent it WM_TRACKFRAME", n_trackframe >= 1, TRUE );
+        check( "... and WinDefWindowProc asked it WM_QUERYTRACKINFO", n_querytrack >= 1, TRUE );
+        check( "... whose minimum size held the drag", pos.cx == MIN_TRACK_CX && pos.cy == MIN_TRACK_CY, TRUE );
     }
 
     WinDestroyWindow( frame );

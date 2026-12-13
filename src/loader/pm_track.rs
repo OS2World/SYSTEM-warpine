@@ -72,7 +72,22 @@ pub struct TrackSession {
     end_on: u32,
     /// The call is being made again after a message the thread ran.
     resuming: bool,
+    /// A frame's own tracking (`WM_TRACKFRAME`, ADR-0089 phase 2): the
+    /// frame, moved and sized live as the rectangle changes (0: a
+    /// `WinTrackRect`).
+    pub frame: u32,
+    /// The `TRACKINFO` block the frame is asked to fill
+    /// (`WM_QUERYTRACKINFO`) before its tracking starts (0: none), and its
+    /// answer once it returned.
+    ask_block: u32,
+    answered: Option<u32>,
 }
+
+/// `WinDefWindowProc`'s PMWIN ordinal: a frame's tracking goes on by the
+/// call being made again (`AfterSent::Rerun`), as `WinTrackRect`'s does.
+/// A subclass passing `WM_TRACKFRAME` on through `WrpBuiltinWindowProc`
+/// has the same arguments.
+const ORD_WIN_DEF_WINDOW_PROC: u32 = 911;
 
 /// The pointer-and-keyboard message range the tracking takes.
 const TRACK_FIRST: u32 = WM_MOUSEMOVE;
@@ -108,6 +123,24 @@ fn outline_strips(r: Rectl, b: (i32, i32)) -> Vec<(i32, i32, i32, i32)> {
     ]
 }
 
+impl super::pm_types::WindowManager {
+    /// A press on subclassed frame `frame`'s chrome that its `WM_HITTEST`
+    /// let through and that moves or sizes it (ADR-0089 phase 2): posted
+    /// to the frame as `WM_TRACKFRAME(fs)`, stamped with the press at
+    /// desktop point `at`, where the tracking counts from. False when the
+    /// frame has no queue.
+    pub fn post_track_frame(&self, frame: u32, fs: u32, at: (i32, i32)) -> bool {
+        let Some(mq) = self.find_hmq_for_hwnd(frame).and_then(|h| self.get_mq(h)) else { return false };
+        let mut q = mq.lock_or_recover();
+        q.messages.push_back(super::pm_types::OS2Message {
+            hwnd: frame, msg: WM_TRACKFRAME, mp1: fs, mp2: 0, time: super::stubs::ms_count().max(1),
+            x: at.0, y: at.1, wide: None,
+        });
+        q.cond.notify_one();
+        true
+    }
+}
+
 impl super::Loader {
     /// Invert the outline of `r` on `hps` (nothing for no PS).
     fn invert_outline(&self, hps: u32, r: Rectl, border: (i32, i32)) {
@@ -126,7 +159,128 @@ impl super::Loader {
             self.invert_outline(s.hps, r, s.border);
             s.shown = Some(r);
         }
+        // A frame's own tracking moves and sizes the frame as it goes, as
+        // the frames Warpine tracks itself do (unverified: OS/2 drags an
+        // outline).
+        if s.frame != 0 && r != s.current { self.place_tracked_frame(s.frame, r); }
         s.current = r;
+    }
+
+    /// Put `frame` at desktop rectangle `r`.
+    fn place_tracked_frame(&self, frame: u32, r: Rectl) {
+        let _ = self.set_window_pos(frame, 0, r.left, r.bottom, r.width(), r.height(), SWP_MOVE | SWP_SIZE);
+    }
+
+    /// Frame `frame`'s rectangle on the desktop.
+    fn frame_rectl(&self, frame: u32) -> Option<Rectl> {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(frame)?;
+        Some(Rectl { left: w.x, bottom: w.y, right: w.x.saturating_add(w.cx), top: w.y.saturating_add(w.cy) })
+    }
+
+    /// `WinDefWindowProc`'s `WM_QUERYTRACKINFO(flags, pti)` for a frame
+    /// (ADR-0089 phase 2): the limits Warpine tracks frames within, written
+    /// to `pti` (TRUE; FALSE for a `TRACKINFO` it cannot write): its
+    /// border, the keyboard step, the frame's rectangle, the desktop as the
+    /// boundary (`TF_PARTINBOUNDARY` for a move, unverified), the smallest
+    /// frame and the desktop's size, and `flags`.
+    pub(super) fn frame_query_track_info(&self, frame: u32, flags: u32, pti: u32) -> u32 {
+        let Some(track) = self.frame_rectl(frame) else { return 0 };
+        if !self.guest_output_ok(pti, TRACKINFO_SIZE as usize) { return 0; }
+        let border = self.shared.window_mgr.lock_or_recover().get_window(frame)
+            .map_or(1, |w| frame_border_width(w.frame_flags).max(1));
+        let (dw, dh) = super::constants::desktop_size();
+        let (dw, dh) = (dw as i32, dh as i32);
+        let step = super::track::FRAME_TRACK_STEP;
+        let min = super::track::FRAME_MIN_TRACK_SIZE;
+        let fs = flags | if flags & TF_MOVE == TF_MOVE { TF_PARTINBOUNDARY } else { 0 };
+        let info = TrackInfo {
+            border: (border, border), grid: (0, 0), keyboard: (step, step), track,
+            boundary: Rectl { left: 0, bottom: 0, right: dw, top: dh },
+            min_size: (min, min), max_size: (dw, dh), fs,
+        };
+        self.write_out_bytes(pti, &info.to_bytes());
+        1
+    }
+
+    /// `WinDefWindowProc`'s `WM_TRACKFRAME(flags)` for a frame (ADR-0089
+    /// phase 2): the frame is asked `WM_QUERYTRACKINFO` through its own
+    /// procedure (a subclass may change the limits), then the pointer or
+    /// the keyboard tracks it on this thread, as `WinTrackRect` tracks a
+    /// rectangle in the desktop, the frame moved and sized as it goes.
+    /// TRUE when accepted; FALSE when cancelled (the frame back where it
+    /// was), refused by the frame's answer, or nested in another tracking.
+    pub(super) fn frame_track(&self, vcpu: u32, frame: u32, flags: u32) -> ApiResult {
+        use super::pm_hook::{CallChain, CallStep, ChainThen};
+        let existing = self.shared.window_mgr.lock_or_recover().tracks.get(&vcpu).copied();
+        match existing {
+            Some(mut s) if s.frame == frame && s.resuming => {
+                s.resuming = false;
+                self.shared.window_mgr.lock_or_recover().tracks.insert(vcpu, s);
+                return self.track_loop(vcpu, ORD_WIN_DEF_WINDOW_PROC);
+            }
+            Some(s) if s.frame == frame && s.ask_block != 0 => {
+                if let Some(answer) = s.answered { return self.frame_track_start(vcpu, s, answer); }
+                // Asked and not answered: another call of the frame's own.
+                return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS);
+            }
+            Some(_) => return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS),
+            None => {}
+        }
+        if !self.has_msg_queue(vcpu) { return self.pm_fail(vcpu, PMERR_NO_MSG_QUEUE); }
+        let (pfn, capture) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(w) = wm.get_window(frame) else { drop(wm); return self.pm_fail(vcpu, PMERR_INVALID_HWND) };
+            (w.pfn_wp, wm.capture_hwnd)
+        };
+        let Some(block) = self.alloc_for_warpine(TRACKINFO_SIZE) else { return self.pm_fail(vcpu, PMERR_HEAP_OUT_OF_MEMORY) };
+        let s = TrackSession {
+            hwnd: HWND_DESKTOP, call: (0, frame), tracker: Tracker::new(TrackInfo::default(), (0, 0)),
+            current: Rectl::default(), hps: 0, own_ps: false, border: (1, 1), shown: None, hidden: 0,
+            capture: 0, prev_capture: capture, end_on: 0, resuming: false, frame, ask_block: block, answered: None,
+        };
+        self.shared.window_mgr.lock_or_recover().tracks.insert(vcpu, s);
+        if pfn == 0 {
+            // No procedure to ask: the frame's own answer.
+            let answer = self.frame_query_track_info(frame, flags, block);
+            return self.frame_track_start(vcpu, s, answer);
+        }
+        let step = CallStep::send(pfn, frame, WM_QUERYTRACKINFO, flags, block);
+        self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::TrackFrameInfo { ordinal: ORD_WIN_DEF_WINDOW_PROC }))
+    }
+
+    /// The frame answered `WM_QUERYTRACKINFO` (`answer`) on thread `vcpu`.
+    pub(crate) fn track_frame_info_done(&self, vcpu: u32, answer: u32) {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if let Some(s) = wm.tracks.get_mut(&vcpu) && s.ask_block != 0 { s.answered = Some(answer); }
+    }
+
+    /// Start frame tracking `s` with the `TRACKINFO` its block holds, the
+    /// frame having answered `answer` (FALSE: no tracking).
+    fn frame_track_start(&self, vcpu: u32, mut s: TrackSession, answer: u32) -> ApiResult {
+        let info = self.guest_read_bytes(s.ask_block, TRACKINFO_SIZE as usize).and_then(|b| TrackInfo::parse(&b));
+        self.shared.mem_mgr.lock_or_recover().free(s.ask_block);
+        s.ask_block = 0;
+        let (Some(info), true, Some(_)) = (info, answer != 0, self.frame_rectl(s.frame)) else {
+            self.shared.window_mgr.lock_or_recover().tracks.remove(&vcpu);
+            return ApiResult::Normal(0);
+        };
+        let hmq = self.shared.window_mgr.lock_or_recover().thread_queue(vcpu);
+        let pointer = self.track_start_pointer(hmq);
+        let mut tracker = Tracker::new(info, pointer);
+        if info.fs & TF_SETPOINTERPOS != 0 {
+            let at = tracker.pointer_start();
+            let _ = self.win_set_pointer_pos(vcpu, HWND_DESKTOP, at.0, at.1);
+            tracker = Tracker::new(info, at);
+        }
+        debug!("  [VCPU {}] WM_TRACKFRAME frame={} rect={:?} fs={:#x}", vcpu, s.frame, info.track, info.fs);
+        s.tracker = tracker;
+        s.current = info.track;
+        s.border = info.border;
+        s.capture = s.frame;
+        self.set_track_capture(s.frame);
+        self.shared.window_mgr.lock_or_recover().tracks.insert(vcpu, s);
+        self.track_loop(vcpu, ORD_WIN_DEF_WINDOW_PROC)
     }
 
     /// Set the capture to `hwnd`, as `WinSetCapture` does.
@@ -202,6 +356,7 @@ impl super::Loader {
         let mut s = TrackSession {
             hwnd, call: (ret, pti), tracker, current: info.track, hps: ps, own_ps,
             border: info.border, shown: None, hidden: 0, capture, prev_capture, end_on, resuming: false,
+            frame: 0, ask_block: 0, answered: None,
         };
         self.move_outline(&mut s, info.track);
         self.set_track_capture(capture);
@@ -334,6 +489,13 @@ impl super::Loader {
         }
         self.finish_track(vcpu, &s);
         let r = if accept { s.current } else { s.tracker.original() };
+        // A frame's own tracking: a cancel puts the frame back; there is
+        // no TRACKINFO of the program's to write.
+        if s.frame != 0 {
+            if !accept && r != s.current { self.place_tracked_frame(s.frame, r); }
+            debug!("  [VCPU {}] WM_TRACKFRAME ends: {} {:?}", vcpu, if accept { "accepted" } else { "cancelled" }, r);
+            return ApiResult::Normal(accept as u32);
+        }
         let at = s.call.1.wrapping_add(TI_RCL_TRACK);
         let rect: Vec<u8> = [r.left, r.bottom, r.right, r.top].iter().flat_map(|v| v.to_le_bytes()).collect();
         self.write_out_bytes(at, &rect);
@@ -349,8 +511,11 @@ impl super::Loader {
             // The table's own flag, not the copy's: the window and its PS
             // may have gone meanwhile (ADR-0191 addendum: the PS was freed
             // twice, perhaps another window's by then).
-            let own_ps = wm.tracks.remove(&vcpu).is_some_and(|t| t.own_ps);
-            if own_ps { wm.remove_ps(s.hps); }
+            let removed = wm.tracks.remove(&vcpu);
+            if removed.is_some_and(|t| t.own_ps) { wm.remove_ps(s.hps); }
+            // A frame's TRACKINFO block not read yet (the thread ended
+            // while the frame was asked).
+            if let Some(t) = removed && t.ask_block != 0 { self.shared.mem_mgr.lock_or_recover().free(t.ask_block); }
             wm.capture_hwnd == s.capture
         };
         if restore {
@@ -428,6 +593,62 @@ mod tests {
         let words: [i32; 19] = [1, 1, 0, 0, 5, 5, 10, 10, 60, 40, 0, 0, 0, 0, 0, 0, 0, 0, fs as i32];
         for (i, w) in words.iter().enumerate() { loader.guest_write::<i32>(PTI + 4 * i as u32, *w).unwrap(); }
         (loader, hwnd)
+    }
+
+    /// ADR-0089 phase 2: `WM_TRACKFRAME` asks the frame's own procedure
+    /// `WM_QUERYTRACKINFO` (its default answer: the frame, the desktop,
+    /// Warpine's smallest frame), then tracks it with the limits the
+    /// program answered: a drag far in stops at the program's minimum,
+    /// the frame sized as it goes, its top-left corner kept.
+    #[test]
+    fn a_frame_tracks_itself_within_the_limits_it_answers() {
+        use super::super::pm_hook::CallStep;
+        use super::super::track::FRAME_MIN_TRACK_SIZE;
+        let (l, frame) = setup(0, &[]);
+        let flags = TF_RIGHT | TF_BOTTOM;
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            let client = wm.create_window("Trk".into(), frame, hmq);
+            wm.frame_to_client.insert(frame, client);
+            let w = wm.get_window_mut(frame).unwrap();
+            (w.x, w.y, w.cx, w.cy, w.visible) = (100, 200, 400, 300, true);
+        }
+        // The frame's default answer.
+        assert_eq!(l.frame_query_track_info(frame, flags, PTI), 1);
+        let info = TrackInfo::parse(&l.guest_read_bytes(PTI, TRACKINFO_SIZE as usize).unwrap()).unwrap();
+        assert_eq!(info.track, Rectl { left: 100, bottom: 200, right: 500, top: 500 });
+        assert_eq!(info.min_size, (FRAME_MIN_TRACK_SIZE, FRAME_MIN_TRACK_SIZE));
+        assert_eq!(info.fs, flags, "a size keeps no boundary flag of its own");
+        // WM_TRACKFRAME: the frame's procedure is asked first.
+        let ApiResult::CallChain(chain) = l.frame_track(0, frame, flags) else { panic!("WM_QUERYTRACKINFO sent") };
+        let CallStep::Guest { args, .. } = &chain.steps[0] else { panic!("a send") };
+        assert_eq!((args[0], args[1], args[2]), (frame, WM_QUERYTRACKINFO, flags));
+        let block = args[3];
+        // The program's answer: the default, with a larger minimum.
+        assert_eq!(l.frame_query_track_info(frame, flags, block), 1);
+        l.guest_write::<i32>(block + 56, 300).unwrap();
+        l.guest_write::<i32>(block + 60, 250).unwrap();
+        l.track_frame_info_done(0, 1);
+        // The pointer from the corner far in, then the release.
+        let origin = l.shared.window_mgr.lock_or_recover().window_origin(frame).unwrap_or((0, 0));
+        l.shared.window_mgr.lock_or_recover().key_state.pointer = (499, 200);
+        let at = |x: i32, y: i32| ((x - origin.0) as u32 & 0xFFFF) | (((y - origin.1) as u32) << 16);
+        {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let mq = wm.get_mq(wm.tid_to_hmq[&0]).unwrap();
+            let mut q = mq.lock_or_recover();
+            for (msg, mp1) in [(WM_MOUSEMOVE, at(150, 450)), (WM_BUTTON1UP, at(150, 450))] {
+                q.messages.push_back(OS2Message { hwnd: frame, msg, mp1, mp2: 0, time: 0, x: 0, y: 0, wide: None });
+            }
+        }
+        assert_eq!(val(l.frame_track(0, frame, flags)), 1, "accepted by the release");
+        let w = l.shared.window_mgr.lock_or_recover().get_window(frame).map(|w| (w.x, w.y, w.cx, w.cy)).unwrap();
+        assert_eq!(w, (100, 250, 300, 250), "held to the answered minimum, its top-left corner kept");
+        assert!(l.shared.window_mgr.lock_or_recover().tracks.is_empty(), "the session ended");
+        // A second WM_TRACKFRAME while one waits for its answer is refused.
+        let ApiResult::CallChain(_) = l.frame_track(0, frame, flags) else { panic!("asked again") };
+        assert_eq!(val(l.frame_track(0, frame, TF_MOVE)), 0, "not answered yet: refused");
     }
 
     fn rect(l: &Loader) -> [i32; 4] {
@@ -539,7 +760,7 @@ mod tests {
         let mut s = TrackSession {
             hwnd, call: (RET, PTI), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: Rectl::default(),
             hps: 0, own_ps: false, border: (1, 1), shown: None, hidden: 0, capture: hwnd, prev_capture: 0,
-            end_on: 0, resuming: false,
+            end_on: 0, resuming: false, frame: 0, ask_block: 0, answered: None,
         };
         l.shared.window_mgr.lock_or_recover().tracks.insert(0, s);
         assert_eq!(val(l.win_track_rect(0, 890, RET + 4, hwnd, 0, PTI)), 0, "another call: fails");
@@ -565,7 +786,7 @@ mod tests {
         let s = TrackSession {
             hwnd, call: (RET, PTI), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: Rectl::default(),
             hps: 0, own_ps: false, border: (1, 1), shown: Some(Rectl::default()), hidden: 0, capture: hwnd,
-            prev_capture: 0, end_on: 0, resuming: false,
+            prev_capture: 0, end_on: 0, resuming: false, frame: 0, ask_block: 0, answered: None,
         };
         l.shared.window_mgr.lock_or_recover().tracks.insert(0, s);
         let hidden = |l: &Loader| { let wm = l.shared.window_mgr.lock_or_recover(); (wm.tracks[&0].hidden, wm.tracks[&0].shown.is_some()) };
@@ -593,7 +814,7 @@ mod tests {
         let s = TrackSession {
             hwnd, call: (RET, PTI), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: r,
             hps, own_ps: false, border: (1, 1), shown: Some(r), hidden: 0, capture: hwnd,
-            prev_capture: 0, end_on: 0, resuming: true,
+            prev_capture: 0, end_on: 0, resuming: true, frame: 0, ask_block: 0, answered: None,
         };
         l.shared.window_mgr.lock_or_recover().tracks.insert(3, s);
         // Drawing on `hps` takes the window manager: this would deadlock if

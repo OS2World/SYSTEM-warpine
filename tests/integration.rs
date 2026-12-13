@@ -9957,8 +9957,14 @@ fn gui_pm_subclass_test_paints_subclasses_and_formats() {
     // The title bar's middle, measured from a dump (screen y 249..268); the
     // drag comes before Alt+O, which ends the program, and misses the
     // dialog, which keeps the focus as the press is refused.
-    let steps = format!("{SUBCLASS_STEPS}2200 drag 300 258 500 378\n2400 key alt+o\n5000 quit\n");
-    assert_scripted_checks_pass("samples/pm_subclass_test/pm_subclass_test.exe", "pm_subclass_test", 30, &steps);
+    // Then the bottom-right corner (screen 497, 565) dragged far in,
+    // slowly, so the frame's own tracking (ADR-0089 phase 2) holds the
+    // pointer before the button comes up; its WM_QUERYTRACKINFO keeps it
+    // at least 300 x 250. The press activated the frame: a click on the
+    // dialog's title bar gives it the keys back for Alt+O.
+    let steps = format!("{SUBCLASS_STEPS}2200 drag 300 258 500 378\n2500 drag 497 565 200 300 1500\n\
+                         4300 click 150 538\n4700 key alt+o\n7000 quit\n");
+    assert_scripted_checks_pass("samples/pm_subclass_test/pm_subclass_test.exe", "pm_subclass_test", 33, &steps);
 }
 
 /// pm_subclass_test's picture: the frame with the subclass's "Tools" bar
