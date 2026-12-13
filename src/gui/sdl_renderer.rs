@@ -649,6 +649,18 @@ fn menu_command_msg(styles: &HashMap<u32, u16>, id: u32) -> u32 {
 /// Queue owner call `kind` for menu window `menu` (none for 0) and wake
 /// the owner's thread with `WM_NULL` to the menu: the call runs when that
 /// thread has dispatched it (`pm_owner.rs`).
+/// The scroll messages a wheel event makes: `steps` notches up (positive)
+/// or down as `WM_VSCROLL` `SB_LINEUP` / `SB_LINEDOWN`, and `h_steps`
+/// right (positive) or left as `WM_HSCROLL` `SB_LINERIGHT` / `SB_LINELEFT`,
+/// each `WHEEL_LINES` lines a notch (round six: the horizontal wheel).
+fn wheel_scrolls(steps: i32, h_steps: i32) -> Vec<(u32, u32)> {
+    use crate::loader::constants::{SB_LINEDOWN, SB_LINELEFT, SB_LINERIGHT, SB_LINEUP, WM_HSCROLL, WM_VSCROLL};
+    let lines = |n: i32| n.unsigned_abs() as usize * loader_input::WHEEL_LINES as usize;
+    let v = (WM_VSCROLL, if steps > 0 { SB_LINEUP } else { SB_LINEDOWN });
+    let h = (WM_HSCROLL, if h_steps > 0 { SB_LINERIGHT } else { SB_LINELEFT });
+    std::iter::repeat_n(v, lines(steps)).chain(std::iter::repeat_n(h, lines(h_steps))).collect()
+}
+
 fn menu_owner_call(shared: &SharedState, menu: u32, kind: OwnerCallKind) {
     if menu == 0 { return; }
     let queued = {
@@ -2814,14 +2826,15 @@ impl SdlRenderer {
             Event::MouseButtonDown { mouse_btn, clicks, x, y, .. } => return self.on_mouse_down(shared, dh, mouse_btn, clicks, x, y),
             Event::MouseButtonUp { mouse_btn, x, y, .. } => return self.on_mouse_up(shared, dh, mouse_btn, x, y),
             // The wheel: WM_VSCROLL SB_LINEUP / SB_LINEDOWN, WHEEL_LINES a
-            // notch, to the window under the pointer when it is read.
-            Event::MouseWheel { y, integer_y, direction, mouse_x, mouse_y, .. } => {
-                let steps = super::desktop_events::wheel_steps(y, integer_y, direction);
-                use crate::loader::constants::{SB_LINEDOWN, SB_LINEUP, WM_VSCROLL};
-                let cmd = if steps > 0 { SB_LINEUP } else { SB_LINEDOWN };
+            // notch, to the window under the pointer when it is read; its
+            // tilt likewise WM_HSCROLL SB_LINELEFT / SB_LINERIGHT (round six,
+            // Warpine's own: PM documents no horizontal wheel).
+            Event::MouseWheel { x, y, integer_x, integer_y, direction, mouse_x, mouse_y, .. } => {
                 let (px, py) = (mouse_x as i32, (dh as i32 - 1) - mouse_y as i32);
-                for _ in 0..steps.unsigned_abs() as i32 * loader_input::WHEEL_LINES {
-                    push_pointer(shared, WM_VSCROLL, px, py, cmd << 16);
+                let steps = super::desktop_events::wheel_steps(y, integer_y, direction);
+                let h_steps = super::desktop_events::wheel_steps(x, integer_x, direction);
+                for (msg, cmd) in wheel_scrolls(steps, h_steps) {
+                    push_pointer(shared, msg, px, py, cmd << 16);
                 }
             }
             _ => {}
@@ -4362,10 +4375,10 @@ pub(crate) fn script_input_to_event(input: &gui_script::Input) -> Option<Event> 
             timestamp, window_id, text: text.clone(), start: text.chars().count() as i32, length: 0,
         },
         Input::Drop { .. } => return None,
-        Input::Wheel { x, y, steps } => Event::MouseWheel {
-            timestamp, window_id, which, x: 0.0, y: *steps as f32,
+        Input::Wheel { x, y, steps, h_steps } => Event::MouseWheel {
+            timestamp, window_id, which, x: *h_steps as f32, y: *steps as f32,
             direction: sdl3::mouse::MouseWheelDirection::Normal,
-            mouse_x: *x as f32, mouse_y: *y as f32, integer_x: 0, integer_y: *steps,
+            mouse_x: *x as f32, mouse_y: *y as f32, integer_x: *h_steps, integer_y: *steps,
         },
         Input::Quit => Event::Quit { timestamp },
         Input::Dump(..) => return None,
@@ -5229,6 +5242,22 @@ mod tests {
 #[cfg(test)]
 mod script_tests {
     use super::*;
+
+    /// Round six: the wheel's tilt scrolls sideways, WM_HSCROLL
+    /// SB_LINERIGHT / SB_LINELEFT, WHEEL_LINES a notch, after its turn.
+    #[test]
+    fn the_wheels_tilt_scrolls_sideways() {
+        use crate::loader::constants::{SB_LINEDOWN, SB_LINELEFT, SB_LINERIGHT, SB_LINEUP, WM_HSCROLL, WM_VSCROLL};
+        let lines = loader_input::WHEEL_LINES as usize;
+        assert_eq!(wheel_scrolls(1, 0), vec![(WM_VSCROLL, SB_LINEUP); lines]);
+        assert_eq!(wheel_scrolls(-1, 0), vec![(WM_VSCROLL, SB_LINEDOWN); lines]);
+        assert_eq!(wheel_scrolls(0, 2), vec![(WM_HSCROLL, SB_LINERIGHT); 2 * lines]);
+        assert_eq!(wheel_scrolls(0, -1), vec![(WM_HSCROLL, SB_LINELEFT); lines]);
+        let both = wheel_scrolls(1, -1);
+        assert_eq!(both.len(), 2 * lines);
+        assert_eq!((both[0], both[lines]), ((WM_VSCROLL, SB_LINEUP), (WM_HSCROLL, SB_LINELEFT)), "the turn, then the tilt");
+        assert!(wheel_scrolls(0, 0).is_empty());
+    }
     use super::gui_script::{Input, Key, Mods};
     use sdl3::mouse::MouseButton;
 

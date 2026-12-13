@@ -787,3 +787,4 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Relayed keys passed through** (ADR-0014 addendum 2026-12-13): a child sharing this process's own key records echoes nothing when its output is not this process's console or this process echoes nothing itself.
 - **A subclassed frame's keyboard size** (ADR-0089 addendum, round six): `SC_SIZE` asks `WM_TRACKFRAME` for the bottom-right corner (`TF_RIGHT | TF_BOTTOM`, with `TF_SETPOINTERPOS`); the PM Reference does not say which edges.
 - **Guest ASLR's range** (ADR-0125 addendum 2026-12-13): `WARPINE_ASLR=1` slides the allocator's start by up to 16 MB in steps of a page (4096 starts, 12 bits), leaving 104 MB for a program.
+- **The horizontal wheel** (round six): PM documents no horizontal wheel; a tilt is `WM_HSCROLL` `SB_LINERIGHT` (right, SDL3's positive) / `SB_LINELEFT`, `WHEEL_LINES` (3) a notch as the vertical wheel's, to the same window, after the turn when an event carries both.

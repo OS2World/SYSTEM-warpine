@@ -36,7 +36,8 @@
 //! * `rclick X Y` — right button press and release at `(X, Y)`.
 //! * `[MOD+]...rclick X Y` — the same with modifier keys held: `alt+rclick`
 //!   picks up for a lazy drag (`WM_PICKUP`), `ctrl+rclick` drops one.
-//! * `wheel X Y N` — the mouse wheel turned `N` notches (up positive,
+//! * `wheel X Y N [H]` — the mouse wheel turned `N` notches (up positive,
+//!   within ±64) and, optionally, tilted `H` notches (right positive,
 //!   within ±64) with the pointer at `(X, Y)`.
 //! * `dblclick X Y` — two left clicks at `(X, Y)`, the second press
 //!   reported as the second click of a double click.
@@ -252,8 +253,9 @@ pub enum Action {
     /// (Alt picks up for a lazy drag, Ctrl / Shift drops one).
     ModRClick { x: i32, y: i32, mods: Mods },
     RClick { x: i32, y: i32 },
-    /// The wheel turned `steps` notches at `(x, y)` (`wheel X Y N`).
-    Wheel { x: i32, y: i32, steps: i32 },
+    /// The wheel turned `steps` notches and tilted `h_steps` at `(x, y)`
+    /// (`wheel X Y N [H]`).
+    Wheel { x: i32, y: i32, steps: i32, h_steps: i32 },
     /// Two left clicks in quick succession (`dblclick X Y`).
     DblClick { x: i32, y: i32 },
     Drag { x1: i32, y1: i32, x2: i32, y2: i32 },
@@ -303,8 +305,9 @@ pub enum Input {
     TextInput(String),
     /// Text an input method is composing, not committed (empty: given up).
     TextEditing(String),
-    /// The wheel turned `steps` notches (up positive) at `(x, y)`.
-    Wheel { x: i32, y: i32, steps: i32 },
+    /// The wheel turned `steps` notches (up positive) and tilted `h_steps`
+    /// (right positive) at `(x, y)`.
+    Wheel { x: i32, y: i32, steps: i32, h_steps: i32 },
     /// Host file `path` dropped at `(x, y)`.
     Drop { x: i32, y: i32, path: String },
     /// Write the desktop to the path; with `Some((x, y))` the pointer is
@@ -418,7 +421,7 @@ impl Action {
                 out.push((at, Input::MouseDown { button: Button::Right, x, y }));
                 out.push((at, Input::MouseUp { button: Button::Right, x, y }));
             }),
-            &Action::Wheel { x, y, steps } => out.push((at, Input::Wheel { x, y, steps })),
+            &Action::Wheel { x, y, steps, h_steps } => out.push((at, Input::Wheel { x, y, steps, h_steps })),
             &Action::DblClick { x, y } => {
                 let button = Button::Left;
                 out.push((at, Input::MouseDown { button, x, y }));
@@ -531,9 +534,15 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             }
             "rclick" => coords(args).map(|[x, y]| Action::RClick { x, y })
                 .ok_or_else(|| err("rclick needs X and Y"))?,
-            "wheel" => coords(args).filter(|[_, _, n]| (-64..=64).contains(n))
-                .map(|[x, y, steps]| Action::Wheel { x, y, steps })
-                .ok_or_else(|| err("wheel needs X Y and notches from -64 to 64"))?,
+            "wheel" => {
+                // Notches up (and, optionally, tilted right), each -64 to 64.
+                let notches = |n: &i32| (-64..=64).contains(n);
+                coords::<4>(args).filter(|[_, _, n, h]| notches(n) && notches(h))
+                    .map(|[x, y, steps, h_steps]| Action::Wheel { x, y, steps, h_steps })
+                    .or_else(|| coords::<3>(args).filter(|[_, _, n]| notches(n))
+                        .map(|[x, y, steps]| Action::Wheel { x, y, steps, h_steps: 0 }))
+                    .ok_or_else(|| err("wheel needs X Y and notches from -64 to 64 (and a tilt, likewise)"))?
+            }
             "dblclick" => coords(args).map(|[x, y]| Action::DblClick { x, y })
                 .ok_or_else(|| err("dblclick needs X and Y"))?,
             "drag" | "rdrag" if args.split_whitespace().count() == 5 => {
@@ -1131,10 +1140,15 @@ mod tests {
     #[test]
     fn wheel_steps_are_parsed_and_expanded() {
         let s = parse("10 wheel 100 200 -2\n").unwrap();
-        assert_eq!(s[0].action, Action::Wheel { x: 100, y: 200, steps: -2 });
-        assert_eq!(s[0].action.expand(10), vec![(10, Input::Wheel { x: 100, y: 200, steps: -2 })]);
+        assert_eq!(s[0].action, Action::Wheel { x: 100, y: 200, steps: -2, h_steps: 0 });
+        assert_eq!(s[0].action.expand(10), vec![(10, Input::Wheel { x: 100, y: 200, steps: -2, h_steps: 0 })]);
         assert!(parse("1 wheel 1 2").unwrap_err().contains("wheel needs X Y"));
         assert!(parse("1 wheel 1 2 65").is_err(), "at most 64 notches");
+        // Round six: a tilt, right positive, within the same bound.
+        let s = parse("10 wheel 100 200 0 -3\n").unwrap();
+        assert_eq!(s[0].action, Action::Wheel { x: 100, y: 200, steps: 0, h_steps: -3 });
+        assert!(parse("1 wheel 1 2 0 65").is_err(), "at most 64 notches of tilt");
+        assert!(parse("1 wheel 1 2 0 1 2").is_err(), "nothing past the tilt");
     }
 
     #[test]

@@ -1489,7 +1489,7 @@ mod tests {
     #[test]
     fn only_pointer_moves_and_wheel_turns_leave_the_input_where_it_is() {
         assert!(!moves_input(&Input::Motion { x: 0, y: 0, dx: 1, dy: 1, buttons: 0 }));
-        assert!(!moves_input(&Input::Wheel { x: 0, y: 0, steps: 1 }));
+        assert!(!moves_input(&Input::Wheel { x: 0, y: 0, steps: 1, h_steps: 0 }));
         assert!(moves_input(&Input::Button { down: true, button: 1, clicks: 1, x: 0, y: 0 }));
         assert!(moves_input(&Input::Key { down: true, scancode: 4, keycode: 97, mods: 0, repeat: false }));
         assert!(moves_input(&Input::Text("a".into())));

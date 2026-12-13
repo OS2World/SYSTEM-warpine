@@ -59,7 +59,7 @@ use super::constants::{
     KC_CHAR, WS_DISABLED, WM_ACTIVATE, WM_BUTTON1DBLCLK, WM_BUTTON1DOWN, WM_BUTTON1UP, WM_BUTTON2DBLCLK,
     WM_BUTTON2DOWN, WM_BUTTON3DBLCLK, WM_BUTTON3DOWN, WM_CHAR, WM_CHAR_REPEAT_SHIFT, WM_MOUSEMOVE,
     WM_PAINT, WM_TIMER, KC_VIRTUALKEY, KC_KEYUP, KC_SHIFT, KC_CTRL, KC_ALT, WM_CHAR_VKEY_SHIFT,
-    WM_VSCROLL, SV_BEGINDRAGKB, SV_CONTEXTMENUKB,
+    WM_VSCROLL, WM_HSCROLL, SV_BEGINDRAGKB, SV_CONTEXTMENUKB,
 };
 use super::mutex_ext::MutexExt;
 use super::pm_types::{OS2Message, WindowManager};
@@ -655,9 +655,10 @@ impl WindowManager {
                     self.click_beside_focus(t.frame, t.hwnd);
                 }
             }
-            // The wheel (WM_VSCROLL): the window under the pointer, or for a
-            // scroll bar its owner, with mp1 0 rather than a point.
-            let (hwnd, mp1) = if msg == WM_VSCROLL {
+            // The wheel (WM_VSCROLL, its tilt WM_HSCROLL): the window under
+            // the pointer, or for a scroll bar its owner, with mp1 0 rather
+            // than a point.
+            let (hwnd, mp1) = if msg == WM_VSCROLL || msg == WM_HSCROLL {
                 let over_bar = self.get_window(t.hwnd).is_some_and(|w| w.class_name == "WC_SCROLLBAR");
                 (if over_bar { self.notify_target(t.hwnd) } else { t.hwnd }, 0)
             } else {
@@ -1517,6 +1518,10 @@ mod tests {
         (w.x, w.y, w.cx, w.cy, w.visible, w.owner) = (0, 0, 300, 280, true, c1);
         wm.post_input(InputEvent::Pointer { msg: WM_VSCROLL, x: 100, y: 100, mp2: down });
         assert_eq!(take(&mut wm, q1), Some((c1, WM_VSCROLL, 0, down)));
+        // Round six: its tilt (WM_HSCROLL) goes the same way, mp1 0.
+        let right = crate::loader::constants::SB_LINERIGHT << 16;
+        wm.post_input(InputEvent::Pointer { msg: WM_HSCROLL, x: 100, y: 100, mp2: right });
+        assert_eq!(take(&mut wm, q1), Some((c1, WM_HSCROLL, 0, right)), "the scroll bar's owner, mp1 0");
         // The context-menu click: the point, mp2 TRUE.
         wm.post_input(InputEvent::Pointer { msg: WM_CONTEXTMENU, x: 100, y: 100, mp2: 1 });
         let (hwnd, msg, _, mp2) = take(&mut wm, q1).unwrap();

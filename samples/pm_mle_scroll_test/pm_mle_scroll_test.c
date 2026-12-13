@@ -14,7 +14,9 @@
  * vertical scroll bar's down arrow and, two seconds later, turns the wheel
  * over the text. The view is noted at each MLN_VSCROLL; a timer ends the
  * program and checks that the click moved it a line and the wheel
- * further. Each check is written to stdout:
+ * further, and that the wheel's tilt, which the script gives next,
+ * scrolled the text sideways (MLN_HSCROLL; round six). Each check is
+ * written to stdout:
  *
  *   pm_mle_scroll_test: <name>: ok
  *   pm_mle_scroll_test: <name>: FAIL got <value> want <value>
@@ -30,6 +32,8 @@
 
 static int   n_checks = 0, n_passed = 0;
 static int   n_vscroll = 0, ticks = 0;
+/* MLN_HSCROLLs once set up: the wheel's tilt (round six). */
+static int   n_hscroll = 0;
 static HWND  mle = NULLHANDLE;
 static char *text = NULL;
 static LONG  at_article1 = 0, first_before = 0;
@@ -189,6 +193,7 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
 {
     switch( msg ) {
     case WM_CONTROL:
+        if( SHORT1FROMMP( mp1 ) == ID_MLE && SHORT2FROMMP( mp1 ) == MLN_HSCROLL && set_up ) n_hscroll++;
         if( SHORT1FROMMP( mp1 ) == ID_MLE && SHORT2FROMMP( mp1 ) == MLN_VSCROLL ) {
             LONG first = SEND( MLM_QUERYFIRSTCHAR, 0, 0 );
             n_vscroll++;
@@ -203,6 +208,7 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
                    SEND( MLM_CHARFROMLINE, SEND( MLM_LINEFROMCHAR, first_before, 0 ) + 1, 0 ) );
             check( "the wheel: further down", n_seen > 1 && seen[n_seen - 1] > seen[0], TRUE );
             check( "  the caret stayed", SEND( MLM_QUERYSEL, MLFQS_CURSORSEL, 0 ), at_article1 );
+            check( "the wheel's tilt: sideways (MLN_HSCROLL)", n_hscroll > 0, TRUE );
             WinStopTimer( WinQueryAnchorBlock( hwnd ), hwnd, ID_TIMER );
             WinPostMsg( hwnd, WM_QUIT, 0, 0 );
         }

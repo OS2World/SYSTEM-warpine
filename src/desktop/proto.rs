@@ -19,8 +19,9 @@
 /// namespace and `Confine`, code review 2026-12-08; 19 …; 20 `Update::desktop`,
 /// the Workplace Shell's desktop frame, ADR-0190; 21 `Update::taskbar`, its
 /// Task Bar, ADR-0192; 23 `Item::shadow`, ADR-0195; 24 `Input::Compose`,
-/// an input method's composition, ADR-0197).
-pub const PROTOCOL_VERSION: u32 = 25;
+/// an input method's composition, ADR-0197; 25 `SwitchRetitle`; 26
+/// `Input::Wheel`'s horizontal notches, round six).
+pub const PROTOCOL_VERSION: u32 = 26;
 /// `Item::shadow`: no shadow (ADR-0195).
 pub const SHADOW_NONE: u8 = 0;
 /// `Item::shadow`: one shadow under the item's whole box (a frame, a
@@ -435,9 +436,10 @@ pub enum Input {
     /// given up), its cursor `start` and selected `length` in characters
     /// (ADR-0197, protocol 24); at most `MAX_COMPOSE_TEXT` bytes.
     Compose { text: String, start: i32, length: i32 },
-    /// The mouse wheel turned `steps` notches (up positive) with the
-    /// pointer at `(x, y)`; at most `MAX_WHEEL_STEPS` either way.
-    Wheel { x: i32, y: i32, steps: i32 },
+    /// The mouse wheel turned `steps` notches (up positive) and tilted
+    /// `h_steps` (right positive) with the pointer at `(x, y)`; each at
+    /// most `MAX_WHEEL_STEPS` either way.
+    Wheel { x: i32, y: i32, steps: i32, h_steps: i32 },
     /// Host files dropped on the desktop with the pointer at `(x, y)`:
     /// their host paths, at most `MAX_DROP_FILES` of at most
     /// `MAX_DROP_PATH` bytes each (ADR-0068).
@@ -1104,7 +1106,9 @@ impl ServerMsg {
                     Input::Compose { text, start, length } => {
                         w.u8(tag::IN_COMPOSE); w.text_max(text, MAX_COMPOSE_TEXT); w.i32(*start); w.i32(*length);
                     }
-                    Input::Wheel { x, y, steps } => { w.u8(tag::IN_WHEEL); w.i32(*x); w.i32(*y); w.i32(*steps); }
+                    Input::Wheel { x, y, steps, h_steps } => {
+                        w.u8(tag::IN_WHEEL); w.i32(*x); w.i32(*y); w.i32(*steps); w.i32(*h_steps);
+                    }
                     Input::Drop { x, y, paths } => {
                         // The sender keeps to the limits (`drop_input`);
                         // these only bound what goes out.
@@ -1165,9 +1169,10 @@ impl ServerMsg {
                     tag::IN_TEXT => Input::Text(r.text()?),
                     tag::IN_COMPOSE => Input::Compose { text: r.text_max(MAX_COMPOSE_TEXT)?, start: r.i32()?, length: r.i32()? },
                     tag::IN_WHEEL => {
-                        let (x, y, steps) = (r.coord()?, r.coord()?, r.i32()?);
-                        if !(-MAX_WHEEL_STEPS..=MAX_WHEEL_STEPS).contains(&steps) { return Err(DecodeError::BadValue); }
-                        Input::Wheel { x, y, steps }
+                        let (x, y, steps, h_steps) = (r.coord()?, r.coord()?, r.i32()?, r.i32()?);
+                        let within = |n: i32| (-MAX_WHEEL_STEPS..=MAX_WHEEL_STEPS).contains(&n);
+                        if !within(steps) || !within(h_steps) { return Err(DecodeError::BadValue); }
+                        Input::Wheel { x, y, steps, h_steps }
                     }
                     tag::IN_DROP => {
                         let (x, y) = (r.coord()?, r.coord()?);
@@ -1298,7 +1303,7 @@ mod tests {
                                                               repeat: true } },
             ServerMsg::Input { token: 4, input: Input::Text("é".into()) },
             ServerMsg::Input { token: 4, input: Input::Compose { text: "にほ".into(), start: 1, length: 1 } },
-            ServerMsg::Input { token: 5, input: Input::Wheel { x: 10, y: 20, steps: -3 } },
+            ServerMsg::Input { token: 5, input: Input::Wheel { x: 10, y: 20, steps: -3, h_steps: 2 } },
             ServerMsg::Input { token: 6, input: Input::Drop { x: 3, y: 4, paths: vec!["/home/u/a b.txt".into(), "ü".into()] } },
             ServerMsg::Deactivate { frame: 5, new_active: 6, seq: 7 },
             ServerMsg::Resized { width: 800, height: 600 },
@@ -1504,9 +1509,9 @@ mod tests {
 
     #[test]
     fn wheel_steps_are_bounded() {
-        let too_many = ServerMsg::Input { token: 1, input: Input::Wheel { x: 0, y: 0, steps: MAX_WHEEL_STEPS + 1 } }.encode();
+        let too_many = ServerMsg::Input { token: 1, input: Input::Wheel { x: 0, y: 0, steps: MAX_WHEEL_STEPS + 1, h_steps: 0 } }.encode();
         assert_eq!(ServerMsg::decode(&too_many), Err(DecodeError::BadValue));
-        let ok = ServerMsg::Input { token: 1, input: Input::Wheel { x: 0, y: 0, steps: -MAX_WHEEL_STEPS } }.encode();
+        let ok = ServerMsg::Input { token: 1, input: Input::Wheel { x: 0, y: 0, steps: -MAX_WHEEL_STEPS, h_steps: MAX_WHEEL_STEPS } }.encode();
         assert!(ServerMsg::decode(&ok).is_ok());
     }
 

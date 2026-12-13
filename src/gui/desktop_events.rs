@@ -45,8 +45,9 @@ pub fn to_input(event: &Event) -> Option<Input> {
         Event::TextEditing { text, start, length, .. } => Input::Compose {
             text: cut_text(text, crate::desktop::proto::MAX_COMPOSE_TEXT), start: *start, length: *length,
         },
-        Event::MouseWheel { y, integer_y, direction, mouse_x, mouse_y, .. } => Input::Wheel {
+        Event::MouseWheel { x, y, integer_x, integer_y, direction, mouse_x, mouse_y, .. } => Input::Wheel {
             x: pel(*mouse_x), y: pel(*mouse_y), steps: wheel_steps(*y, *integer_y, *direction),
+            h_steps: wheel_steps(*x, *integer_x, *direction),
         },
         _ => return None,
     })
@@ -90,10 +91,10 @@ pub fn to_event(input: &Input) -> Option<Event> {
         Input::Compose { text, start, length } => Event::TextEditing {
             timestamp, window_id, text: text.clone(), start: *start, length: *length,
         },
-        Input::Wheel { x, y, steps } => Event::MouseWheel {
-            timestamp, window_id, which, x: 0.0, y: *steps as f32,
+        Input::Wheel { x, y, steps, h_steps } => Event::MouseWheel {
+            timestamp, window_id, which, x: *h_steps as f32, y: *steps as f32,
             direction: sdl3::mouse::MouseWheelDirection::Normal,
-            mouse_x: *x as f32, mouse_y: *y as f32, integer_x: 0, integer_y: *steps,
+            mouse_x: *x as f32, mouse_y: *y as f32, integer_x: *h_steps, integer_y: *steps,
         },
         Input::Drop { .. } => return None,
     })
@@ -112,6 +113,8 @@ pub fn drop_input(x: i32, y: i32, paths: Vec<String>) -> Option<Input> {
 
 /// The notches of an SDL wheel event, up positive (a flipped wheel turned
 /// back), within `MAX_WHEEL_STEPS`; a fractional turn counts as one notch.
+/// The same for its horizontal tilt (`x`, `integer_x`): right positive,
+/// SDL3's convention, a flipped wheel turned back as well.
 pub fn wheel_steps(y: f32, integer_y: i32, direction: sdl3::mouse::MouseWheelDirection) -> i32 {
     let n = if integer_y != 0 { integer_y } else if y > 0.0 { 1 } else if y < 0.0 { -1 } else { 0 };
     let n = if matches!(direction, sdl3::mouse::MouseWheelDirection::Flipped) { -n } else { n };
@@ -146,7 +149,7 @@ mod tests {
                          mods: 0, repeat: true },
             Input::Text("é日".into()),
             Input::Compose { text: "かな".into(), start: 2, length: 0 },
-            Input::Wheel { x: 5, y: 6, steps: -2 },
+            Input::Wheel { x: 5, y: 6, steps: -2, h_steps: 3 },
         ];
         for input in events {
             assert_eq!(to_event(&input).and_then(|e| to_input(&e)), Some(input.clone()), "{input:?}");
@@ -186,5 +189,20 @@ mod tests {
         assert_eq!(wheel_steps(0.25, 0, Normal), 1, "a fractional turn is a notch");
         assert_eq!(wheel_steps(0.0, 0, Normal), 0);
         assert_eq!(wheel_steps(500.0, 500, Normal), crate::desktop::proto::MAX_WHEEL_STEPS);
+    }
+
+    /// Round six: the tilt goes through the protocol with the turn, right
+    /// positive; a flipped wheel turns its tilt back too.
+    #[test]
+    fn a_wheels_tilt_crosses_the_protocol() {
+        use sdl3::mouse::MouseWheelDirection::Flipped;
+        let ev = sdl3::event::Event::MouseWheel {
+            timestamp: 0, window_id: 1, which: 0, x: -2.0, y: 0.0, direction: Flipped,
+            mouse_x: 7.0, mouse_y: 8.0, integer_x: -2, integer_y: 0,
+        };
+        match to_input(&ev) {
+            Some(crate::desktop::proto::Input::Wheel { steps: 0, h_steps: 2, .. }) => {}
+            other => panic!("expected a tilt of 2 right, got {other:?}"),
+        }
     }
 }
