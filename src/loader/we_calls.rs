@@ -750,6 +750,7 @@ pub(super) static WE_CALLS: &[WeCall] = &[
     WeCall { module: "WARPINE", name: "WrpSetDesktopWindow", ordinal: 20517, args: 1, pointers: 0b0000, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "WARPINE", name: "WrpQueryPipeClient", ordinal: 20518, args: 3, pointers: 0b0010, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "WARPINE", name: "WrpSetTaskbarWindow", ordinal: 20519, args: 3, pointers: 0b0000, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
+    WeCall { module: "WARPINE", name: "WrpLoadModuleIcon", ordinal: 20520, args: 2, pointers: 0b0001, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "PMDRAG", name: "DrgAccessDraginfo", ordinal: 21536, args: 1, pointers: 0b0001, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "PMDRAG", name: "DrgAddStrHandle", ordinal: 21537, args: 1, pointers: 0b0001, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Plain },
     WeCall { module: "PMDRAG", name: "DrgAllocDraginfo", ordinal: 21538, args: 1, pointers: 0b0000, null_only: 0b0000, pointer_outs: 0b0000, narrow_values: 0b0000, mparams: 0b0000, result: WeResult::Pointer },

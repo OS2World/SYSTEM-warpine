@@ -1003,6 +1003,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_pipe_client(a[0], a[1], a[2])) },
     ApiEntry { ordinal: WARPINE_BASE + 39, module: "WARPINE", name: "WrpSetTaskbarWindow", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_set_taskbar_window(a[0], a[1], a[2])) },
+    ApiEntry { ordinal: WARPINE_BASE + 40, module: "WARPINE", name: "WrpLoadModuleIcon", argc: 2,
+               handler: |l,_v,i,a| l.wrp_load_module_icon(i, a[0], a[1]) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

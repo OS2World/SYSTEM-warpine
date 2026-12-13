@@ -82,6 +82,8 @@ const MAX_FILE_ICON_BYTES: usize = 1 << 20;
 /// The largest program `WinLoadFileIcon` reads for its icon (Warpine's
 /// own bound).
 const MAX_PROGRAM_ICON_SOURCE: usize = 16 << 20;
+/// The longest module path `WrpLoadModuleIcon` takes (`CCHMAXPATH`).
+const MAX_MODULE_PATH: usize = 260;
 
 /// Whether file `name` is a program by its extension (`.EXE`, `.COM`,
 /// `.CMD`, `.BAT`).
@@ -467,6 +469,46 @@ impl super::Loader {
             Some(h) => ApiResult::Normal(h),
             None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
         }
+    }
+
+    /// `WrpLoadModuleIcon(PCSZ pszModule, ULONG idIcon)` (WARPINE.40,
+    /// round six; the Workplace Shell's `ICONRESOURCE=id,module`): icon
+    /// resource `idIcon` of module `pszModule` as a new pointer, read from
+    /// the module's file without loading it (no code of it runs: the
+    /// unconfined Shell reads packages' modules too). A plain module name
+    /// is searched for as `DosLoadModule` searches (`find_dll_path`); a
+    /// path is read through the drives, inside a `.WAP` too (ADR-0170
+    /// addendum). NULLHANDLE with `PMERR_RESOURCE_NOT_FOUND` for a module
+    /// or resource that is not there (a built-in module has no file);
+    /// freed by `WinDestroyPointer`.
+    pub(crate) fn wrp_load_module_icon(&self, tid: u32, psz: u32, id: u32) -> ApiResult {
+        let name = self.read_guest_string(psz);
+        let image = u16::try_from(id).ok().and_then(|id| self.module_icon(&name, id));
+        let Some((image, mini)) = image else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
+        match self.shared.pointers.lock_or_recover().create_with_mini(PointerShape::Image(Arc::new(image)), mini, tid) {
+            Some(h) => ApiResult::Normal(h),
+            None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
+        }
+    }
+
+    /// Icon resource `id` of module `name` (see [`Self::wrp_load_module_icon`]).
+    fn module_icon(&self, name: &str, id: u16) -> Option<(PointerImage, Option<PointerImage>)> {
+        use std::io::Read;
+        let bytes = if super::lx_loader::is_plain_module_name(name) {
+            let file = self.find_dll_path(name)?;
+            let mut data = Vec::new();
+            file.open(&self.shared).ok()?.take(MAX_PROGRAM_ICON_SOURCE as u64 + 1).read_to_end(&mut data).ok()?;
+            if data.len() > MAX_PROGRAM_ICON_SOURCE { return None; }
+            data
+        } else {
+            if name.len() > MAX_MODULE_PATH || name.chars().any(char::is_control) { return None; }
+            // A module inside a `.WAP`: the package read with the lock let go.
+            super::vfs::ready_package(&self.shared.drive_mgr, name);
+            super::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, name, MAX_PROGRAM_ICON_SOURCE).ok()?
+        };
+        let lx = crate::lx::LxFile::parse(std::io::Cursor::new(&bytes)).ok()?;
+        let res = lx.resource(crate::lx::header::RT_POINTER, id)?;
+        pointer_from_resource(&lx.resource_bytes(&bytes, res)?)
     }
 
     /// `WinFreeFileIcon(HPOINTER hptr)` (PMWP.216) -> BOOL: a pointer
@@ -855,6 +897,42 @@ pub(crate) mod tests {
         assert!(kinds[0] != kinds[1] && kinds[1] != kinds[2] && kinds[0] != kinds[2], "three different pictures");
         assert_eq!(load("C:\\NONE.TXT"), 0, "not there");
         assert_eq!(load("C:\\X.WAP\\ART\\NONE.ICO"), 0, "not in the package");
+    }
+
+    /// Round six S1: WrpLoadModuleIcon reads icon resource `id` of a
+    /// module from its file, inside a `.WAP` too, without loading it; a
+    /// missing resource, module or package entry gives NULLHANDLE.
+    /// `pm_hidpi_test.exe` (icon 1, a bitmap array) is the module; skipped
+    /// when it is not built.
+    #[test]
+    fn module_icons_are_read_from_modules_inside_packages() {
+        use super::super::constants::DYNAMIC_ALLOC_BASE as AT;
+        let Ok(module) = std::fs::read("samples/pm_hidpi_test/pm_hidpi_test.exe") else {
+            eprintln!("skipping: samples/pm_hidpi_test/pm_hidpi_test.exe not built");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("TOOL.EXE"), &module).unwrap();
+        let files: Vec<(String, Vec<u8>)> = vec![("WAP.TOML".into(), b"[package]\n".to_vec()), ("BIN/APP.EXE".into(), module)];
+        std::fs::write(dir.path().join("X.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
+        let l = Loader::new_mock();
+        l.shared.drive_mgr.lock_or_recover()
+            .mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let load = |name: &str, id: u32| -> u32 {
+            l.guest_write_bytes(AT, format!("{name}\0").as_bytes()).unwrap();
+            match l.wrp_load_module_icon(0, AT, id) { ApiResult::Normal(h) => h, other => panic!("{other:?}") }
+        };
+        for name in ["C:\\TOOL.EXE", "C:\\X.WAP\\BIN\\APP.EXE"] {
+            let h = load(name, 1);
+            let shape = l.shared.pointers.lock_or_recover().shape(h);
+            assert!(matches!(shape, Some(PointerShape::Image(ref i)) if i.width == 32), "{name}: its icon 1");
+            assert!(l.shared.pointers.lock_or_recover().mini(h).is_some(), "{name}: with its mini entry");
+            assert!(matches!(l.win_destroy_pointer(0, h), ApiResult::Normal(1)));
+        }
+        assert_eq!(load("C:\\TOOL.EXE", 2), 0, "no icon 2");
+        assert_eq!(load("C:\\TOOL.EXE", 0x1_0001), 0, "an id past 16 bits");
+        assert_eq!(load("C:\\X.WAP\\BIN\\NONE.EXE", 1), 0, "not in the package");
+        assert_eq!(load("NOSUCHMOD", 1), 0, "a module that is nowhere");
     }
 
     /// A black-and-white n × m pointer, all black (`m` its height).

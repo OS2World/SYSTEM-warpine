@@ -1166,6 +1166,8 @@ impl super::Loader {
         } else { 1 };
 
         let Some(hdir_in) = self.guest_read::<u32>(phdir_ptr) else { return ERROR_INVALID_PARAMETER };
+        // A search inside a `.WAP`: the package read with the lock let go.
+        super::vfs::ready_package(&self.shared.drive_mgr, &spec);
         let mut dm = self.shared.drive_mgr.lock_or_recover();
         match dm.find_first_at(&spec, FileAttribute(attr), level, hdir_in) {
             Ok((hdir, first_entry)) => {

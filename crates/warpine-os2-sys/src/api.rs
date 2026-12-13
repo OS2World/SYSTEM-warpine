@@ -10065,6 +10065,10 @@ unsafe extern "C" {
     pub fn WrpSetTaskbarWindow(hwndFrame: HWND, edge: ULONG, cThickness: ULONG) -> APIRET;
 }
 
+unsafe extern "C" {
+    pub fn WrpLoadModuleIcon(pszModule: PCSZ, idIcon: ULONG) -> HPOINTER;
+}
+
 /// Opaque: the headers declare it without its members.
 #[repr(C)]
 pub struct _DLGTEMPLATE { _private: [u8; 0] }

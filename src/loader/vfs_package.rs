@@ -1079,6 +1079,42 @@ mod tests {
                    .unwrap_err(), Os2Error::WRITE_PROTECT);
     }
 
+    /// Round six S1: a search through a `.WAP` of a drive lists the
+    /// package's entries (its root, a sub-folder, a pattern), read-only,
+    /// and nothing outside it; its view stays while the search is open and
+    /// is let go with it.
+    #[test]
+    fn a_search_inside_a_wap_lists_the_package() {
+        use crate::loader::vfs::DriveManager;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("APPS")).unwrap();
+        std::fs::write(dir.path().join("APPS/X.WAP"), package()).unwrap();
+        std::fs::write(dir.path().join("APPS/OUTSIDE.TXT"), b"not in it").unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let all = FileAttribute(FileAttribute::DIRECTORY.0 | FileAttribute::READONLY.0);
+        let list = |dm: &mut DriveManager, spec: &str| -> Vec<(String, bool)> {
+            let Ok((h, first)) = dm.find_first(spec, all, 1) else { return Vec::new() };
+            let mut names = vec![first];
+            while let Ok(e) = dm.find_next(h) { names.push(e); }
+            assert!(dm.package_view_held(0), "the view is kept while the search is open");
+            dm.find_close(h).unwrap();
+            let mut out: Vec<(String, bool)> = names.into_iter().filter(|e| e.name != "." && e.name != "..")
+                .map(|e| (e.name, e.status.attributes.contains(FileAttribute::DIRECTORY))).collect();
+            out.sort();
+            out
+        };
+        assert_eq!(list(&mut dm, "C:\\APPS\\X.WAP\\*"), vec![("BIN".into(), true), ("Docs".into(), true),
+            ("LIB".into(), true), ("WAP.TOML".into(), false)]);
+        assert!(!dm.package_view_held(0), "let go with the search");
+        assert_eq!(list(&mut dm, "C:\\APPS\\X.WAP\\LIB\\*.DLL"), vec![("GREET.DLL".into(), false)]);
+        assert_eq!(list(&mut dm, "C:\\APPS\\X.WAP\\BIN\\*.TXT"), Vec::<(String, bool)>::new());
+        assert!(!list(&mut dm, "C:\\APPS\\X.WAP\\*").iter().any(|(n, _)| n == "OUTSIDE.TXT"), "nothing outside");
+        let (h, e) = dm.find_first("C:\\APPS\\X.WAP\\WAP.TOML", all, 1).unwrap();
+        assert!(e.status.attributes.contains(FileAttribute::READONLY), "read-only");
+        dm.find_close(h).unwrap();
+    }
+
     #[test]
     fn files_inside_a_wap_of_a_drive_are_read_through_it() {
         use crate::loader::vfs::{DriveManager, NewAction, SharingMode, MAX_PACKAGE_VIEWS};

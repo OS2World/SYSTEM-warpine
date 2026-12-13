@@ -6145,7 +6145,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 6/6"), "bus:\n{text}");
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 58/58"), "buspkg:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 60/60"), "buspkg:\n{text}");
     // Its program, started by the Shell with each file it opened, noted
     // them in its data folder.
     // OpenFile takes the first program that opens the type, either

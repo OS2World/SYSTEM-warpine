@@ -1246,7 +1246,7 @@ impl DriveManager {
         if let Some(i) = self.views.iter().position(|v| v.as_ref().is_some_and(|v| v.is(drive, &key, identity))) {
             return Ok(PACKAGE_VIEW_BASE + i as u8);
         }
-        let in_use = |i: usize| self.file_refs.keys().any(|&(d, _)| d == PACKAGE_VIEW_BASE + i as u8);
+        let in_use = |i: usize| self.view_in_use(PACKAGE_VIEW_BASE + i as u8);
         let slot = (0..MAX_PACKAGE_VIEWS).find(|&i| self.views[i].is_none())
             .or_else(|| (0..MAX_PACKAGE_VIEWS).find(|&i| !in_use(i)))
             .ok_or(Os2Error::TOO_MANY_OPEN_FILES)?;
@@ -1593,14 +1593,7 @@ impl DriveManager {
         self.file_refs.remove(&key);
         let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
         let closed = backend.close(entry.vfs_handle);
-        // A package view no handle uses any more goes back among the looks,
-        // within their bounds (code review, round five: kept views pinned
-        // up to 4 × 256 MB).
-        if let Some(i) = entry.drive.checked_sub(PACKAGE_VIEW_BASE).map(usize::from)
-            && !self.file_refs.keys().any(|&(d, _)| d == entry.drive)
-            && let Some(v) = self.views.get_mut(i).and_then(Option::take) {
-            self.keep_look(v);
-        }
+        self.let_go_unused_view(entry.drive);
         closed
     }
 
@@ -1771,8 +1764,22 @@ impl DriveManager {
         if !reuse && self.find_handles.len() >= MAX_SEARCHES {
             return Err(Os2Error::NO_MORE_SEARCH_HANDLES);
         }
-        let backend = self.drives[drive as usize].as_ref().ok_or(Os2Error::INVALID_DRIVE)?;
-        let (vfs_handle, entry) = backend.find_first(&rel_path, attributes)?;
+        // A search inside a `.WAP` lists the package's entries through its
+        // view, read-only (round six S1; the view stays while the search
+        // is open).
+        let (drive, rel_path) = match self.package_part(drive, &rel_path) {
+            Some((wap, inner)) => (self.package_view(drive, &wap)?, inner),
+            None => (drive, rel_path),
+        };
+        let backend = self.slot(drive).ok_or(Os2Error::INVALID_DRIVE)?;
+        let found = backend.find_first(&rel_path, attributes);
+        let (vfs_handle, entry) = match found {
+            Ok(f) => f,
+            Err(e) => {
+                self.let_go_unused_view(drive);
+                return Err(e);
+            }
+        };
         let os2_handle = if reuse {
             hdir
         } else {
@@ -1818,7 +1825,26 @@ impl DriveManager {
     pub fn find_close(&mut self, handle: u32) -> VfsResult<()> {
         let entry = self.find_handles.remove(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
         let backend = self.slot(entry.drive).ok_or(Os2Error::INVALID_HANDLE)?;
-        backend.find_close(entry.vfs_handle)
+        let closed = backend.find_close(entry.vfs_handle);
+        self.let_go_unused_view(entry.drive);
+        closed
+    }
+
+    /// Whether package view `drive` (a number past Z) is used by an open
+    /// file or a search.
+    fn view_in_use(&self, drive: u8) -> bool {
+        self.file_refs.keys().any(|&(d, _)| d == drive) || self.find_handles.values().any(|f| f.drive == drive)
+    }
+
+    /// A package view nothing uses any more goes back among the looks,
+    /// within their bounds (code review, round five: kept views pinned
+    /// up to 4 × 256 MB). Nothing for a drive.
+    fn let_go_unused_view(&mut self, drive: u8) {
+        if let Some(i) = drive.checked_sub(PACKAGE_VIEW_BASE).map(usize::from)
+            && !self.view_in_use(drive)
+            && let Some(v) = self.views.get_mut(i).and_then(Option::take) {
+            self.keep_look(v);
+        }
     }
 
     // ── Directory Operations ──

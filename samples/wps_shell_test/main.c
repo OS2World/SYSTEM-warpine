@@ -220,6 +220,15 @@ static void object_checks( HBUS bus )
     check( "none with an icon file out of it",
            create( bus, "WPProgram", "EXENAME=test.exe;ICONFILE=..\\X.ICO", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE
            && create( bus, "WPProgram", "EXENAME=test.exe;ICONFILE=ART\\NONE.ICO", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    /* Round six: an icon resource of a module of its own, by its path in
+     * the package; none of a module outside it, missing or no id. */
+    check( "a program object with an icon resource of its own module",
+           create( bus, "WPProgram", "EXENAME=test.exe;ICONRESOURCE=1,BIN\\TOOL.EXE;OBJECTID=<ICONRES>", "<WP_TOOLS>", id ) == NO_ERROR
+           && org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && ok );
+    check( "none with an icon resource of a module out of it",
+           create( bus, "WPProgram", "EXENAME=test.exe;ICONRESOURCE=1,..\\X.DLL", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE
+           && create( bus, "WPProgram", "EXENAME=test.exe;ICONRESOURCE=1,BIN\\NONE.DLL", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE
+           && create( bus, "WPProgram", "EXENAME=test.exe;ICONRESOURCE=X,BIN\\TOOL.EXE", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
 }
 
 /* ADR-0170 step 3: the package's own Win*Object calls, carried out by

@@ -339,8 +339,9 @@ static const struct { const char *key; int yes_only; int cls; } package_keys[] =
     { "NOCOPY", 1, FOR_ANY }, { "NODRAG", 1, FOR_ANY }, { "NODROP", 1, FOR_ANY }, { "NOLINK", 1, FOR_ANY },
     { "NOSHADOW", 1, FOR_ANY }, { "NOPRINT", 1, FOR_ANY }, { "NORENAME", 1, FOR_ANY }, { "NOSETTINGS", 1, FOR_ANY },
     { "SHADOWID", 0, FOR_SHADOW },
-    /* An icon file of its own, by its path in the package (round five). */
-    { "ICONFILE", 0, FOR_ANY },
+    /* An icon file of its own, by its path in the package (round five);
+     * an icon resource of a module of its own (round six). */
+    { "ICONFILE", 0, FOR_ANY }, { "ICONRESOURCE", 0, FOR_ANY },
     /* A program object of the package's own program (ADR-0170 step 2):
      * never STARTUPDIR (its data folder, always), SET (its environment is
      * Warpine's) or PROGTYPE (from its program). */
@@ -518,6 +519,27 @@ static const char *package_setup( const char *pkg, const char *setup, int cls, i
             if( DosQueryPathInfo( inner, FIL_STANDARD, &st, sizeof( st ) ) != NO_ERROR || ( st.attrFile & FILE_DIRECTORY ) )
                 return( "an icon file the package does not hold" );
             n = snprintf( out + used, SETUP_MAX - used, "ICONFILE=%s;", inner );
+        } else if( strcmp( package_keys[known].key, "ICONRESOURCE" ) == 0 ) {
+            /* id,module: an icon resource of an .EXE or .DLL in the
+             * package, by its path there; written as the module's path
+             * through the .WAP, read from its file without loading it
+             * (WrpLoadModuleIcon, round six). */
+            char          file[CCHMAXPATH], program[CCHMAXPATH], inner[CCHMAXPATH], *c, *end;
+            const char   *module = strchr( value, ',' );
+            unsigned long id = strtoul( value, &end, 10 );
+            FILESTATUS3   st;
+            int           len;
+            if( !module || end != module || id == 0 || id > 0xFFFFUL ) return( "an icon resource that is no id,module" );
+            module++;
+            if( !name_in_package( module, "DLL" ) && !name_in_package( module, "EXE" ) )
+                return( "an icon resource of a module not the package's own" );
+            if( !package_file( pkg, file, program ) ) return( "the package is not installed in C:\\WARPINE\\APPS" );
+            len = snprintf( inner, sizeof( inner ), "%s\\%s", file, module );
+            if( len < 0 || len >= (int)sizeof( inner ) ) return( "the module's name is too long" );
+            for( c = inner + strlen( file ); *c; c++ ) if( *c == '/' ) *c = '\\';
+            if( DosQueryPathInfo( inner, FIL_STANDARD, &st, sizeof( st ) ) != NO_ERROR || ( st.attrFile & FILE_DIRECTORY ) )
+                return( "an icon resource of a module the package does not hold" );
+            n = snprintf( out + used, SETUP_MAX - used, "ICONRESOURCE=%lu,%s;", id, inner );
         } else if( strcmp( package_keys[known].key, "HELPPANEL" ) == 0 ) {
             char *end;
             unsigned long panel = strtoul( value, &end, 10 );

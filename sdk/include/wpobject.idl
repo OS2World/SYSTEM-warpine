@@ -409,6 +409,8 @@ interface WPObject : SOMObject
         HPOINTER icon;
         /* The icon file ICONFILE named, kept with the state (round five). */
         PSZ iconFile;
+        /* ICONRESOURCE's value (id,module), kept with the state (round six). */
+        PSZ iconResource;
         ULONG concurrentView;
         LONG iconPosX;
         LONG iconPosY;

@@ -274,6 +274,12 @@ APIRET APIENTRY WrpQueryPipeClient(HPIPE hpipe, PSZ pszProgram, ULONG cb);
 #define WRP_EDGE_LEFT   2
 #define WRP_EDGE_RIGHT  3
 APIRET APIENTRY WrpSetTaskbarWindow(HWND hwndFrame, ULONG edge, ULONG cThickness);
+/* Icon resource idIcon of module pszModule (a module name, searched for as
+ * DosLoadModule searches, or a path, inside a .WAP too) as a new pointer,
+ * read from the module's file without loading it; NULLHANDLE when there is
+ * none. Freed with WinDestroyPointer (WARPINE.40; the Workplace Shell's
+ * ICONRESOURCE=id,module, ADR-0170 addendum). */
+HPOINTER APIENTRY WrpLoadModuleIcon(PCSZ pszModule, ULONG idIcon);
 /* Posted to the Task Bar's window when the session's switch list changed
  * (an entry added, changed or removed): read it again. */
 #define WM_WRPSWITCHCHANGED 0x0FB2

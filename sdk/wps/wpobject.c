@@ -70,6 +70,7 @@ typedef struct WrpWpMem {
 #define WPOBJ_KEY_MINWIN    8
 #define WPOBJ_KEY_CCVIEW    9
 #define WPOBJ_KEY_ICONFILE 10
+#define WPOBJ_KEY_ICONRES  11
 /* The settings pages' size when the class sets none, in dialog units
  * (Warpine's own). */
 #define SETTINGS_PAGE_CX    220
@@ -185,10 +186,32 @@ static BOOL set_icon_file( WPObject *somSelf, const char *file )
     return( TRUE );
 }
 
+/* ICONRESOURCE=id,module: the object's icon from icon resource id of
+ * module (a module name, or a path: one inside a .WAP too), read from the
+ * module's file without loading it (WrpLoadModuleIcon, round six), kept
+ * with the state. FALSE when the module gives none (the icon stays). */
+static BOOL set_icon_resource( WPObject *somSelf, const char *value )
+{
+    WPObjectData *somThis = WPObjectGetData( somSelf );
+    const char   *comma = strchr( value, ',' );
+    long          id = atol( value );
+    HPOINTER      icon;
+    PSZ           copy;
+    if( !comma || id <= 0 || id > 0xFFFF || !comma[1] ) return( FALSE );
+    if( !( icon = WrpLoadModuleIcon( (PCSZ)( comma + 1 ), (ULONG)id ) ) ) return( FALSE );
+    if( !( copy = (PSZ)SOMMalloc( strlen( value ) + 1 ) ) ) { WinDestroyPointer( icon ); return( FALSE ); }
+    strcpy( copy, value );
+    _wpSetIcon( somSelf, icon );
+    _style |= OBJSTYLE_NOTDEFAULTICON;
+    if( _iconResource ) SOMFree( _iconResource );
+    _iconResource = copy;
+    return( TRUE );
+}
+
 /* WPObject's keys: TITLE, OBJECTID, DEFAULTVIEW, ICONPOS, ICONFILE,
- * HELPLIBRARY, HELPPANEL, CCVIEW, HIDEBUTTON, MINWIN and the style ones;
- * the others the Reference lists (ICONRESOURCE, menus) are accepted and
- * not used yet. */
+ * ICONRESOURCE, HELPLIBRARY, HELPPANEL, CCVIEW, HIDEBUTTON, MINWIN and the
+ * style ones; the others the Reference lists (menus) are accepted and not
+ * used yet. */
 SOM_Scope BOOL SOMLINK wpobj_wpSetup( WPObject *somSelf, PSZ pszSetupString )
 {
     char   value[SETUP_VALUE_MAX];
@@ -215,6 +238,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetup( WPObject *somSelf, PSZ pszSetupString )
         }
     }
     if( setup_value( somSelf, pszSetupString, "ICONFILE", value ) ) set_icon_file( somSelf, value );
+    if( setup_value( somSelf, pszSetupString, "ICONRESOURCE", value ) ) set_icon_resource( somSelf, value );
     /* HELPLIBRARY=file and HELPPANEL=id: the object's own help
      * (wpSetDefaultHelp). */
     if( setup_value( somSelf, pszSetupString, "HELPLIBRARY", value ) ) {
@@ -309,7 +333,8 @@ SOM_Scope void SOMLINK wpobj_wpUnInitData( WPObject *somSelf )
     if( _objectID ) SOMFree( _objectID );
     if( _helpLibrary ) SOMFree( _helpLibrary );
     if( _iconFile ) SOMFree( _iconFile );
-    _title = _objectID = _helpLibrary = _iconFile = 0;
+    if( _iconResource ) SOMFree( _iconResource );
+    _title = _objectID = _helpLibrary = _iconFile = _iconResource = 0;
     _helpPanel = 0;
 }
 
@@ -546,6 +571,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpSaveState( WPObject *somSelf )
     if( ok ) ok = _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_MINWIN, _minWindow );
     if( ok ) ok = _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_CCVIEW, _concurrentView );
     if( ok && _iconFile ) ok = _wpSaveString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_ICONFILE, _iconFile );
+    if( ok && _iconResource ) ok = _wpSaveString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_ICONRES, _iconResource );
     return( ok );
 }
 
@@ -581,6 +607,8 @@ SOM_Scope BOOL SOMLINK wpobj_wpRestoreState( WPObject *somSelf, ULONG ulReserved
         char file[CCHMAXPATH];
         cb = sizeof( file );
         if( _wpRestoreString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_ICONFILE, file, &cb ) && file[0] ) set_icon_file( somSelf, file );
+        cb = sizeof( file );
+        if( _wpRestoreString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_ICONRES, file, &cb ) && file[0] ) set_icon_resource( somSelf, file );
     }
     _initialized = was;
     return( TRUE );

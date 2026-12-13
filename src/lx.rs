@@ -369,6 +369,12 @@ impl LxFile {
         self.resources.iter().filter(|r| r.type_id == type_id).min_by_key(|r| r.name_id)
     }
 
+    /// The resource of type `type_id` and id `name_id`, if the module has
+    /// one (`WrpLoadModuleIcon`, round six).
+    pub fn resource(&self, type_id: u16, name_id: u16) -> Option<&LxResourceEntry> {
+        self.resources.iter().find(|r| r.type_id == type_id && r.name_id == name_id)
+    }
+
     /// The bytes of resource `res` of this module, read from `file` (the
     /// whole module file this was parsed from), at most
     /// [`MAX_RESOURCE_BYTES`]: its object's pages as stored, zero-filled or
