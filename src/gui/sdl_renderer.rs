@@ -3325,6 +3325,13 @@ impl PmRenderer for SdlRenderer {
                     if bg.is_some_and(set_desktop_bg) { self.force_full = true; }
                 }
             },
+            GUIMessage::SystemModal(frame) => {
+                // The in-process desktop holds one program: its own frames
+                // are disabled already (WindowManager::begin_system_modal).
+                if let Host::Remote(r) = &self.host {
+                    r.link().send(&crate::desktop::proto::ClientMsg::SystemModal { frame }, None);
+                }
+            }
             GUIMessage::SetMouseCapture(hwnd) => {
                 // hwnd == 0 releases capture; any other value acquires it.
                 match &self.host {

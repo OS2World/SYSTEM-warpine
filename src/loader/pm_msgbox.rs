@@ -760,6 +760,29 @@ mod tests {
         assert!(!disabled(frame) && !disabled(other), "enabled again");
     }
 
+    /// Round six: a system-modal box is told to the GUI thread (and so to
+    /// the desktop server, which gives this program the session's input
+    /// while it is drawn), and its end too; an application-modal one is
+    /// not.
+    #[test]
+    fn a_system_modal_box_is_told_to_the_desktop() {
+        use crate::gui::{create_gui_channel, GUIMessage};
+        let (loader, frame) = with_owner();
+        let (tx, rx) = create_gui_channel();
+        loader.shared.window_mgr.lock_or_recover().gui_tx = Some(tx);
+        let told = || rx.try_iter().filter_map(|m| match m { GUIMessage::SystemModal(f) => Some(f), _ => None }).collect::<Vec<_>>();
+        let plain = open(&loader, frame, MB_OK);
+        loader.procless_dialog_message(plain, WM_COMMAND, MBID_OK, 0);
+        loader.shared.window_mgr.lock_or_recover().finish_modal_dialog(plain);
+        assert!(told().is_empty(), "an application-modal box stays the program's");
+        let dlg = open(&loader, frame, MB_OK | MB_SYSTEMMODAL);
+        assert_eq!(told(), vec![dlg]);
+        loader.procless_dialog_message(dlg, WM_COMMAND, MBID_OK, 0);
+        loader.shared.window_mgr.lock_or_recover().finish_modal_dialog(dlg);
+        assert_eq!(told(), vec![0], "its end");
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().system_modal_dialog, 0);
+    }
+
     #[test]
     fn button_commands_end_it_and_esc_cancels_only_with_a_cancel_button() {
         let (loader, frame) = with_owner();

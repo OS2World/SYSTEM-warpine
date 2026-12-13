@@ -947,6 +947,14 @@ impl Server {
                 let namespace = c.namespace.filter(|_| peer_confined(own, c.namespace));
                 self.services.confine(slot, namespace);
             }
+            // MB_SYSTEMMODAL (round six): the session's input to this
+            // program only while its box is drawn; a package's process is
+            // refused (its box stays modal within its own program).
+            ClientMsg::SystemModal { frame } => {
+                if !self.model.set_system_modal(slot, frame) {
+                    warn!("[desktop] a package's program asked for a system-modal box: refused");
+                }
+            }
             ClientMsg::FlushDone { token } => {
                 if let Some(Dump { flush: Some((t, waiting)), .. }) = self.dump.as_mut()
                     && *t == token {
@@ -1337,10 +1345,21 @@ fn moves_input(input: &Input) -> bool {
 /// button is routed (who holds the pointer) only once it goes.
 fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: &InFlight)
     -> Option<(Input, Option<u32>)> {
+    let keys = matches!(queue.front()?, Input::Key { .. } | Input::Text(_) | Input::Compose { .. });
     let target = match queue.front()? {
         Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
         | Input::Button { x, y, .. } => model.pointer_target(*x, *y),
         Input::Key { .. } | Input::Text(_) | Input::Compose { .. } => model.key_target(),
+    };
+    // A system-modal message box (MB_SYSTEMMODAL, round six): its program
+    // takes the keys, and pointer input for any other is dropped, unrouted.
+    let target = match model.system_modal() {
+        Some(m) if keys => Some(m),
+        Some(m) if target != Some(m) => {
+            let input = queue.pop_front()?;
+            return Some((input, None));
+        }
+        _ => target,
     };
     if let Some(slot) = target && !in_flight.may_send(slot, Instant::now()) {
         return None;
@@ -1564,6 +1583,66 @@ mod tests {
         flight.read(4, 1);
         assert_eq!(send(&mut queue, &mut model, &mut flight), Some((5, motion(20), Some(2))));
         assert_eq!(send(&mut queue, &mut model, &mut flight), None, "empty");
+    }
+
+    /// MB_SYSTEMMODAL across programs (round six): while client 2's
+    /// system-modal box is drawn, a click on client 1 is dropped unrouted
+    /// and keys go to client 2; once the box ends, or its frame is no
+    /// longer drawn, or client 2 is gone, input goes where it went before.
+    /// A confined client is refused.
+    #[test]
+    fn a_system_modal_box_takes_the_sessions_input() {
+        use crate::desktop::proto::{Activation, Area, Item, Update};
+        let frame = |c: u32| c << 20 | 1;
+        let boxed = |c: u32| c << 20 | 2;
+        let update = |c: u32, x: i32, active: u32, with_box: bool| {
+            let mut items = vec![Item { shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }];
+            if with_box {
+                items.push(Item { shadow: 0, frame: boxed(c), pixmap: 2, x: x + 10, y: 10, parts: vec![Area::new(0, 0, 50, 30)] });
+            }
+            Update { active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None,
+                     desktop: 0, taskbar: 0, taskbar_strip: 0, items }
+        };
+        let mut model = DesktopModel::new();
+        model.update(1, &update(1, 0, frame(1), false), |f| f >> 20 == 1);
+        model.update(2, &update(2, 200, 0, true), |f| f >> 20 == 2);
+        let press = |x| Input::Button { down: true, button: 1, clicks: 1, x, y: 50 };
+        let key = Input::Key { down: true, scancode: 4, keycode: 97, mods: 0, repeat: false };
+        let flight = InFlight::default();
+        let go = |m: &mut DesktopModel, input: Input| {
+            let mut q = VecDeque::from([input]);
+            next_input(&mut q, m, &flight).map(|(_, t)| t)
+        };
+        assert!(model.set_system_modal(2, boxed(2)));
+        assert_eq!(model.system_modal(), Some(2));
+        assert_eq!(go(&mut model, press(50)), Some(None), "a click on client 1 is dropped");
+        assert_eq!(model.held_by(), None, "and not routed");
+        assert_eq!(go(&mut model, key.clone()), Some(Some(2)), "keys go to the box's program");
+        assert_eq!(go(&mut model, press(250)), Some(Some(2)), "its own windows take clicks");
+        go(&mut model, Input::Button { down: false, button: 1, clicks: 1, x: 250, y: 50 });
+        // Its frame no longer drawn: it holds nothing.
+        model.update(2, &update(2, 200, 0, false), |f| f >> 20 == 2);
+        assert_eq!(model.system_modal(), None);
+        assert_eq!(go(&mut model, press(50)), Some(Some(1)));
+        go(&mut model, Input::Button { down: false, button: 1, clicks: 1, x: 50, y: 50 });
+        // Ended by its program.
+        model.update(2, &update(2, 200, 0, true), |f| f >> 20 == 2);
+        assert!(model.set_system_modal(2, boxed(2)));
+        assert!(model.set_system_modal(1, 0), "another program's end changes nothing");
+        assert_eq!(model.system_modal(), Some(2));
+        assert!(model.set_system_modal(2, 0));
+        assert_eq!(model.system_modal(), None);
+        // Its program gone (crashed): input returns.
+        assert!(model.set_system_modal(2, boxed(2)));
+        model.remove_client(2);
+        assert_eq!(model.system_modal(), None);
+        assert_eq!(go(&mut model, press(50)), Some(Some(1)));
+        go(&mut model, Input::Button { down: false, button: 1, clicks: 1, x: 50, y: 50 });
+        // A package's process is refused.
+        model.update(3, &update(3, 400, 0, true), |f| f >> 20 == 3);
+        model.confine(3);
+        assert!(!model.set_system_modal(3, boxed(3)));
+        assert_eq!(model.system_modal(), None);
     }
 
     #[test]

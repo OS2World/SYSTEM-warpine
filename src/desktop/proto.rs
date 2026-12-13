@@ -20,8 +20,9 @@
 /// the Workplace Shell's desktop frame, ADR-0190; 21 `Update::taskbar`, its
 /// Task Bar, ADR-0192; 23 `Item::shadow`, ADR-0195; 24 `Input::Compose`,
 /// an input method's composition, ADR-0197; 25 `SwitchRetitle`; 26
-/// `Input::Wheel`'s horizontal notches, round six).
-pub const PROTOCOL_VERSION: u32 = 26;
+/// `Input::Wheel`'s horizontal notches, round six; 27 `SystemModal`,
+/// `MB_SYSTEMMODAL` across programs, round six).
+pub const PROTOCOL_VERSION: u32 = 27;
 /// `Item::shadow`: no shadow (ADR-0195).
 pub const SHADOW_NONE: u8 = 0;
 /// `Item::shadow`: one shadow under the item's whole box (a frame, a
@@ -419,6 +420,11 @@ pub enum ClientMsg {
     /// This program is a package's (ADR-0165 addendum): the server holds
     /// it to the package's rules from now on, for good.
     Confine,
+    /// A system-modal message box (`MB_SYSTEMMODAL`) of this program shows
+    /// as frame `frame` (0: it ended, round six): while it is drawn the
+    /// session's input goes to this program only. Refused for a package's
+    /// process.
+    SystemModal { frame: u32 },
 }
 
 /// One input event, in desktop coordinates (top-left origin).
@@ -882,6 +888,7 @@ mod tag {
     pub const ANSWER: u16 = 13;
     pub const SYS_COLORS: u16 = 14;
     pub const CONFINE: u16 = 15;
+    pub const SYSTEM_MODAL: u16 = 16;
 
     pub const WELCOME: u16 = 100;
     pub const INPUT: u16 = 101;
@@ -1015,6 +1022,7 @@ impl ClientMsg {
                 for &(clr, rgb) in pairs { w.i32(clr); w.u32(rgb); }
             }
             ClientMsg::Confine => w = Writer::new(tag::CONFINE),
+            ClientMsg::SystemModal { frame } => { w = Writer::new(tag::SYSTEM_MODAL); w.u32(*frame); }
         }
         finish(w)
     }
@@ -1073,6 +1081,7 @@ impl ClientMsg {
                 ClientMsg::SysColors { options, pairs }
             }
             tag::CONFINE => ClientMsg::Confine,
+            tag::SYSTEM_MODAL => ClientMsg::SystemModal { frame: r.u32()? },
             other => return Err(DecodeError::UnknownTag(other)),
         };
         r.end()?;
@@ -1240,6 +1249,8 @@ mod tests {
             ClientMsg::TextArea { area: Area::new(1, 2, 3, 4), cursor: 5 },
             ClientMsg::FlushDone { token: 9 },
             ClientMsg::Confine,
+            ClientMsg::SystemModal { frame: 0x10_2000 },
+            ClientMsg::SystemModal { frame: 0 },
             ClientMsg::Call { id: 1, hwnd: 0x20_1000, call: WinCall::Post { msg: 0x1001, mp1: 2, mp2: 3 } },
             ClientMsg::Call { id: 2, hwnd: 0x20_1000, call: WinCall::Describe },
             ClientMsg::Call { id: 3, hwnd: 0x20_1000, call: WinCall::Word { index: -2, size: 2 } },

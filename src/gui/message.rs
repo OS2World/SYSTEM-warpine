@@ -17,6 +17,10 @@ pub enum GUIMessage {
     /// and each changed `(SYSCLR_* index, RGB)`, for the desktop server, or
     /// the desktop's background when this process draws it.
     SysColors { options: u32, pairs: Vec<(i32, u32)> },
+    /// A system-modal message box (`MB_SYSTEMMODAL`) shows as frame `frame`
+    /// (0: it ended): the desktop server gives this program the session's
+    /// input while it is drawn (round six). Nothing more in-process.
+    SystemModal(u32),
     /// Ask the SDL backend to capture the mouse (`MouseUtil::capture`).
     /// `hwnd` is the capturing window (0 = release capture).
     SetMouseCapture(u32),

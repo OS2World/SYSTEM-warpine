@@ -9419,6 +9419,24 @@ fn gui_pm_twoproc_test_shares_one_desktop_with_input_in_order() {
     assert_scripted_checks_pass("samples/pm_twoproc_test/pm_twoproc_test.exe", "pm_twoproc_test", 6, steps);
 }
 
+/// pm_twoproc_test sysmodal (round six): while program A's MB_SYSTEMMODAL
+/// box shows, the desktop server gives A the session's input: a click on
+/// program B is dropped, Enter ends A's box; then B takes clicks again.
+#[test]
+fn gui_a_system_modal_box_holds_other_programs_input() {
+    let sample = "samples/pm_twoproc_test/pm_twoproc_test.exe";
+    if !can_run(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "4500 click 550 287\n5200 key enter\n6500 click 550 287\n7200 click 190 287\n7800 text q\n15000 quit\n").unwrap();
+    let out = run_gui_script_args(sample, &["sysmodal"], &script, true, &[]);
+    let checks: Vec<&str> = out.lines().filter(|l| l.starts_with("pm_twoproc_test: ") && !l.contains(": done ")).collect();
+    assert!(checks.len() >= 2, "every check reported:\n{out}");
+    let failed: Vec<&&str> = checks.iter().filter(|l| !l.ends_with(": ok")).collect();
+    assert!(failed.is_empty(), "failed checks: {failed:#?}\n{out}");
+    assert!(out.contains(&format!("pm_twoproc_test: done {n}/{n}", n = checks.len())), "{out}");
+}
+
 /// pm_twoproc_test's desktop with both programs' frames: A active (its
 /// title bar purple), B inactive.
 #[test]

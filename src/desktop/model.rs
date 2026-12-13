@@ -124,6 +124,10 @@ pub struct DesktopModel {
     taskbars: HashMap<ClientId, u32>,
     /// Each client's Task Bar strip (`Update::taskbar_strip`).
     strips: HashMap<ClientId, u32>,
+    /// A program's system-modal message box (`MB_SYSTEMMODAL`, round six):
+    /// while its frame is drawn, the session's input goes to that program
+    /// only ([`Self::system_modal`]). Never a confined client's.
+    system_modal: Option<(ClientId, u32)>,
 }
 
 /// Desktop extent of an item: its painted parts, moved to its place.
@@ -428,13 +432,38 @@ impl DesktopModel {
         self.asked.remove(&c);
         self.starting.remove(&c);
         if self.input_owner == Some(c) { self.input_owner = None; }
+        // A program gone (or crashed) holds the session's input no longer.
+        if self.system_modal.is_some_and(|(m, _)| m == c) { self.system_modal = None; }
         let capture_lost = self.revoke_pointer();
         Effects { deactivate: None, damage: changed_extents(&before, &self.drawn()), capture_lost }
+    }
+
+    /// Client `c` shows system-modal message box `frame` (0: it ended,
+    /// `MB_SYSTEMMODAL`, round six). Refused (false) for a confined client:
+    /// a package's process must not take the whole session's input (its
+    /// box stays modal within its own program).
+    pub fn set_system_modal(&mut self, c: ClientId, frame: u32) -> bool {
+        if self.confined.contains(&c) { return false; }
+        if frame != 0 {
+            self.system_modal = Some((c, frame));
+        } else if self.system_modal.is_some_and(|(m, _)| m == c) {
+            self.system_modal = None;
+        }
+        true
+    }
+
+    /// The client whose system-modal box holds the session's input now:
+    /// only while that box's frame is drawn, so a box that went without a
+    /// word (its program stalled, its frame destroyed) holds nothing.
+    pub fn system_modal(&self) -> Option<ClientId> {
+        let (c, frame) = self.system_modal?;
+        self.items.get(&c)?.iter().any(|i| i.frame == frame).then_some(c)
     }
 
     /// Client `c` is a package's process (module comment), for good.
     pub fn confine(&mut self, c: ClientId) {
         self.confined.insert(c);
+        if self.system_modal.is_some_and(|(m, _)| m == c) { self.system_modal = None; }
         // A desktop or Task Bar it named before is no longer its (code
         // review 2026-12-12); the stack and work area follow at once.
         let had = self.desktops.remove(&c).is_some() | self.taskbars.remove(&c).is_some() | self.strips.remove(&c).is_some();

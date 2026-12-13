@@ -969,6 +969,10 @@ pub struct WindowManager {
     /// The session's HiDPI scales (ADR-0159), set by the GUI when it starts;
     /// not applied to drawing yet.
     pub session_scale: crate::gui::scale::SessionScale,
+    /// The system-modal message box showing (`MB_SYSTEMMODAL`; 0: none),
+    /// told to the desktop server, which gives this program the session's
+    /// input while it is drawn (round six).
+    pub system_modal_dialog: u32,
     /// Help Manager instances and the windows associated with them
     /// (`helpmgr.rs`).
     pub help: super::helpmgr::HelpRegistry,
@@ -1157,6 +1161,7 @@ impl WindowManager {
             vio_screen: (0, 0),
             vio_cell: super::vio_frame::VIO_DEFAULT_CELL,
             session_scale: Default::default(),
+            system_modal_dialog: 0,
             help: Default::default(),
             help_views: Default::default(),
             tracked_frame: None,
@@ -2835,6 +2840,13 @@ impl WindowManager {
             if let Some(w) = self.windows.get_mut(&h) { w.style |= WS_DISABLED; }
         }
         if let Some(d) = self.windows.get_mut(&dialog) { d.modal_disabled = others; }
+        // Other programs' windows too, through the desktop server (round
+        // six): it gives this program the session's input while the box
+        // is drawn, and refuses a package's process.
+        self.system_modal_dialog = dialog;
+        if let Some(tx) = &self.gui_tx {
+            let _ = tx.send(crate::gui::GUIMessage::SystemModal(dialog));
+        }
     }
 
     /// End the modal loop of `dialog`: take it off the screen
@@ -2865,6 +2877,12 @@ impl WindowManager {
         let others = self.windows.get_mut(&dialog).map(|d| { d.modal_owner = 0; std::mem::take(&mut d.modal_disabled) }).unwrap_or_default();
         for h in others {
             if let Some(f) = self.windows.get_mut(&h) { f.style &= !WS_DISABLED; }
+        }
+        if self.system_modal_dialog == dialog {
+            self.system_modal_dialog = 0;
+            if let Some(tx) = &self.gui_tx {
+                let _ = tx.send(crate::gui::GUIMessage::SystemModal(0));
+            }
         }
         (if dismissed { result } else { DID_CANCEL }, destroy)
     }
@@ -3087,7 +3105,7 @@ mod tests {
             bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, vio_screen: _, vio_cell: _,
-            session_scale: _, sys_colors: _, key_state: _, pending_guest_frees: _, owner_drawing: _,
+            session_scale: _, system_modal_dialog: _, sys_colors: _, key_state: _, pending_guest_frees: _, owner_drawing: _,
             hooks: _, atoms: _, start_options: _,
         } = &wm;
     }

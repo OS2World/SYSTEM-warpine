@@ -29,6 +29,12 @@
  *   pm_twoproc_test: <name>: FAIL got <value> want <value>
  *
  * followed by "pm_twoproc_test: done <passed>/<total>".
+ *
+ * With the argument "sysmodal" (round six: MB_SYSTEMMODAL across programs)
+ * the parent, once the child is ready, shows a system-modal message box.
+ * While it shows, a click on B must not reach B; Enter ends the box (A
+ * records 'M'), then a click on B, a click on A and 'q': the log reads
+ * AM B1 A1 Aq.
  */
 #define INCL_WIN
 #define INCL_DOS
@@ -39,6 +45,7 @@
 
 #define SHARED_NAME "\\SHAREMEM\\WARPINE_TWOPROC"
 #define ID_POLL     1
+#define ID_BOX      2
 #define BUSY_MS     2000
 #define POLL_MS     100
 #define GIVE_UP     150           /* polls (15 s) */
@@ -66,6 +73,7 @@ static int     is_child;
 static int     got_y = 0;
 static int     polls = 0;
 static int     n_checks = 0, n_passed = 0;
+static int     sysmodal = 0, box_shown = 0;
 
 static void write_stdout( const char *s )
 {
@@ -133,6 +141,13 @@ static APIRET start_child( void )
 static void final_checks( void )
 {
     char want[] = "A1AwAxB1ByA1AzAq";
+    if( sysmodal ) {
+        char boxed[] = "AMB1A1Aq";
+        report( "no input reached B while A's system-modal box showed", strcmp( sh->log, boxed ) == 0,
+                sh->log[0] ? sh->log : "(nothing)", boxed );
+        check( "the child ran", sh->child_ready, 1 );
+        return;
+    }
     report( "input in order across the two programs", strcmp( sh->log, want ) == 0,
             sh->log[0] ? sh->log : "(nothing)", want );
     check( "the child ran", sh->child_ready, 1 );
@@ -173,6 +188,17 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     }
 
     case WM_TIMER:
+        if( SHORT1FROMMP( mp1 ) == ID_BOX ) {
+            /* Once B is up: a system-modal box (its modal loop runs here). */
+            if( sh->child_ready && !box_shown ) {
+                box_shown = 1;
+                WinStopTimer( hab, hwnd, ID_BOX );
+                WinMessageBox( HWND_DESKTOP, frame, "Every program waits for this box.", "System modal",
+                               0, MB_OK | MB_SYSTEMMODAL | MB_MOVEABLE );
+                record( 'M' );
+            }
+            return 0;
+        }
         if( SHORT1FROMMP( mp1 ) != ID_POLL ) break;
         polls++;
         if( is_child ) {
@@ -207,6 +233,7 @@ int main( void )
     PVOID mem;
 
     is_child = strcmp( arguments(), "child" ) == 0;
+    sysmodal = strcmp( arguments(), "sysmodal" ) == 0;
     if( is_child ) {
         if( DosGetNamedSharedMem( &mem, (PSZ)SHARED_NAME, PAG_READ | PAG_WRITE ) != NO_ERROR ) return 2;
     } else {
@@ -229,6 +256,8 @@ int main( void )
         WinStartTimer( hab, client, ID_POLL, POLL_MS );
     } else if( start_child() != NO_ERROR ) {
         write_stdout( "pm_twoproc_test: cannot start the child\r\n" );
+    } else if( sysmodal ) {
+        WinStartTimer( hab, client, ID_BOX, POLL_MS );
     }
 
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
