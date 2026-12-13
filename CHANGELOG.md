@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Security
 
+- **Reads of `.WAP` files outside the drive manager's lock are bounded** (code review, round six): threads missing the package cache each read their own copy of up to 256 MB at once; now one read of a package at a time and at most 512 MB in flight, the rest read under the lock. An open that fails inside a package no longer leaves its view pinned.
 - **Guest address randomisation, opt-in** (ADR-0125 addendum 2026-12-13): `WARPINE_ASLR=1` starts each process's allocator at a random page within 16 MB above its fixed base (4096 starts), so a program's heap, DLLs and thread stacks sit elsewhere every run; each child draws its own. Off by default, so runs stay reproducible.
 - **`--gdb` listens on a TCP port only on request** (ADR-0102 addendum 2026-12-13): any local process of the user, a package's with network access too, could reach the port and attach to the program; `--gdb <port>` now needs `WARPINE_GDB_TCP=1`, and `--gdb unix:PATH` (a socket of mode 0600 that packages' namespaces do not hold) is the documented way.
 - **A container's record and field chains are walked bounded and fuzzed** (ADR-0112 addendum, round six): `CM_INSERTRECORD` and `CM_INSERTDETAILFIELDINFO` follow a program's chain through a pure, fuzzed walker that refuses a chain looping back (its records were inserted twice), a structure whose `cb` is below its size, a NULL link or unreadable memory; the last of PM's parsers of a program's structures.

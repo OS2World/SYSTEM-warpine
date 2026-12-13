@@ -523,6 +523,34 @@ pub const MAX_PACKAGE_VIEW_BYTES: u64 = 256 << 20;
 /// and their bytes together, the newest kept whatever its size.
 const MAX_PACKAGE_LOOKS: usize = 4;
 const MAX_PACKAGE_LOOK_BYTES: u64 = 64 << 20;
+/// Most bytes of `.WAP` files read outside the drive manager's lock at
+/// once (code review, round six: every thread missing the cache read its
+/// own copy of up to 256 MB at the same time). Past it, or for a package
+/// already being read, the call reads under the lock instead, one at a
+/// time (Warpine's own bound, unverified).
+pub const MAX_PACKAGE_BYTES_IN_FLIGHT: u64 = 2 * MAX_PACKAGE_VIEW_BYTES;
+
+/// The `.WAP` files being read outside the lock ([`ready_package`]): each
+/// by drive, folded path and identity, and their bytes together.
+#[derive(Default)]
+struct InFlight {
+    loads: HashSet<(u8, String, FileIdentity)>,
+    bytes: u64,
+}
+
+/// A read of a `.WAP` outside the lock, reserved in [`InFlight`] and given
+/// back when dropped, whichever way the read ends.
+struct InFlightGuard {
+    in_flight: std::sync::Arc<std::sync::Mutex<InFlight>>,
+    key: (u8, String, FileIdentity),
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut f = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        if f.loads.remove(&self.key) { f.bytes = f.bytes.saturating_sub(self.key.2.2); }
+    }
+}
 
 /// What tells a `.WAP` file from one put at its path since: device,
 /// inode, size and modification time.
@@ -557,17 +585,20 @@ pub struct PackageLoad {
     wap: String,
     identity: FileIdentity,
     file: std::fs::File,
+    /// Its reservation among the reads in flight.
+    _guard: InFlightGuard,
 }
 
-/// A package read for a look, to be kept ([`DriveManager::insert_ready`]).
-pub struct ReadyPackage(PackageView);
+/// A package read for a look, to be kept ([`DriveManager::insert_ready`]);
+/// its reservation goes with it.
+pub struct ReadyPackage(PackageView, #[allow(dead_code)] InFlightGuard);
 
 impl PackageLoad {
     /// The package read and parsed from the descriptor opened (what was
     /// checked is what is read).
     pub fn load(self) -> VfsResult<ReadyPackage> {
         let backend = DriveManager::package_backend(self.file)?;
-        Ok(ReadyPackage(PackageView { drive: self.drive, wap: self.wap, identity: self.identity, backend }))
+        Ok(ReadyPackage(PackageView { drive: self.drive, wap: self.wap, identity: self.identity, backend }, self._guard))
     }
 }
 
@@ -832,6 +863,9 @@ pub struct DriveManager {
     /// by their last handle, newest last, within `MAX_PACKAGE_LOOKS` and
     /// `MAX_PACKAGE_LOOK_BYTES` (the newest always kept).
     looks: std::sync::Mutex<Vec<PackageView>>,
+    /// The `.WAP` files being read outside the lock, within
+    /// `MAX_PACKAGE_BYTES_IN_FLIGHT` (code review, round six).
+    in_flight: std::sync::Arc<std::sync::Mutex<InFlight>>,
     /// Drive configurations (host path mappings). Stored separately from
     /// backends so configuration can be set before backends are created.
     drive_configs: [Option<DriveConfig>; 26],
@@ -922,6 +956,7 @@ impl DriveManager {
             drives: std::array::from_fn(|_| None),
             views: std::array::from_fn(|_| None),
             looks: std::sync::Mutex::new(Vec::new()),
+            in_flight: std::sync::Arc::default(),
             drive_configs: std::array::from_fn(|_| None),
             file_handles: HashMap::new(),
             file_refs: HashMap::new(),
@@ -1298,7 +1333,11 @@ impl DriveManager {
     }
 
     /// The `.WAP` that `os2_path` looks into when no view or look holds it
-    /// as it is now, opened for [`PackageLoad::load`] (outside the lock).
+    /// as it is now, opened for [`PackageLoad::load`] (outside the lock)
+    /// and reserved among the reads in flight. `None` too when that
+    /// package is being read already, or the bytes in flight would pass
+    /// `MAX_PACKAGE_BYTES_IN_FLIGHT`: the call then reads it under the
+    /// lock, one at a time (code review, round six).
     pub fn package_to_ready(&self, os2_path: &str) -> Option<PackageLoad> {
         let (drive, rel) = self.resolve_path(os2_path).ok()?;
         let (wap, _) = self.package_part(drive, &rel)?;
@@ -1306,13 +1345,29 @@ impl DriveManager {
         let key = wap.to_ascii_uppercase();
         let held = self.views.iter().flatten().any(|v| v.is(drive, &key, identity))
             || self.looks.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|v| v.is(drive, &key, identity));
-        (!held).then_some(PackageLoad { drive, wap: key, identity, file })
+        if held { return None; }
+        let reserved = (drive, key.clone(), identity);
+        {
+            let mut f = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            let bytes = f.bytes.checked_add(identity.2)?;
+            if f.loads.contains(&reserved) || bytes > MAX_PACKAGE_BYTES_IN_FLIGHT { return None; }
+            f.loads.insert(reserved.clone());
+            f.bytes = bytes;
+        }
+        let _guard = InFlightGuard { in_flight: self.in_flight.clone(), key: reserved };
+        Some(PackageLoad { drive, wap: key, identity, file, _guard })
+    }
+
+    /// The bytes of `.WAP` files being read outside the lock (tests).
+    #[cfg(test)]
+    pub fn package_bytes_in_flight(&self) -> u64 {
+        self.in_flight.lock().unwrap_or_else(|e| e.into_inner()).bytes
     }
 
     /// Keep a package [`ready_package`] read, unless one of it is held
-    /// meanwhile.
+    /// meanwhile; its reservation in flight is given back after.
     pub fn insert_ready(&self, ready: ReadyPackage) {
-        let v = ready.0;
+        let ReadyPackage(v, _guard) = ready;
         if self.views.iter().flatten().any(|h| h.is(v.drive, &v.wap, v.identity)) { return; }
         self.keep_look(v);
     }
@@ -1484,7 +1539,12 @@ impl DriveManager {
                 let view = self.package_view(drive, &wap)?;
                 let changes = mode != OpenMode::ReadOnly || flags.exist_action == ExistAction::Replace
                     || (flags.new_action == NewAction::Create && !exists(self, view, &inner));
-                if changes { return Err(Os2Error::WRITE_PROTECT); }
+                if changes {
+                    // No handle uses the view: it is let go (code review,
+                    // round six: it stayed pinned until its slot was reused).
+                    self.let_go_unused_view(view);
+                    return Err(Os2Error::WRITE_PROTECT);
+                }
                 (view, inner, false)
             }
             None => {
@@ -1498,10 +1558,20 @@ impl DriveManager {
         // The process's limit (code review 2026-12-03: it was reported but
         // not kept).
         if self.open_handle_count() >= self.max_file_handles {
+            self.let_go_unused_view(drive);
             return Err(Os2Error::TOO_MANY_OPEN_FILES);
         }
         let backend = self.slot(drive).ok_or(Os2Error::INVALID_DRIVE)?;
-        let (vfs_handle, action) = backend.open(&rel_path, mode, sharing, flags, attributes)?;
+        let opened = backend.open(&rel_path, mode, sharing, flags, attributes);
+        // A failed open inside a package lets its view go when nothing else
+        // uses it (code review, round six).
+        let (vfs_handle, action) = match opened {
+            Ok(o) => o,
+            Err(e) => {
+                self.let_go_unused_view(drive);
+                return Err(e);
+            }
+        };
         let os2_handle = self.alloc_handle();
         self.file_handles.insert(os2_handle, FileEntry { drive, vfs_handle, rel_path: rel_path.into(), busy: std::sync::Arc::default() });
         self.file_refs.insert((drive, vfs_handle), 1);

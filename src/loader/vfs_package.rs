@@ -1079,6 +1079,49 @@ mod tests {
                    .unwrap_err(), Os2Error::WRITE_PROTECT);
     }
 
+    /// Code review, round six: a package being read outside the drive
+    /// manager's lock is read by no other call meanwhile (it reads under
+    /// the lock instead, one at a time), the bytes in flight are counted
+    /// and given back however the read ends, and an open that fails inside
+    /// a package lets its view go.
+    #[test]
+    fn reads_in_flight_are_bounded_and_failed_opens_keep_no_view() {
+        use crate::loader::vfs::{DriveManager, NewAction, SharingMode};
+        use super::super::mutex_ext::MutexExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("APPS")).unwrap();
+        let bytes = package();
+        std::fs::write(dir.path().join("APPS/X.WAP"), &bytes).unwrap();
+        let dm = super::super::mutex_ext::Ordered::new({
+            let mut dm = DriveManager::new();
+            dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+            dm
+        }, super::super::LOCK_LEVEL_DRIVE_MGR, "drive_mgr");
+        let path = "C:\\APPS\\X.WAP\\LIB\\GREET.DLL";
+        let first = dm.lock_or_recover().package_to_ready(path).expect("reserved");
+        assert_eq!(dm.lock_or_recover().package_bytes_in_flight(), bytes.len() as u64);
+        assert!(dm.lock_or_recover().package_to_ready(path).is_none(), "being read: no second read outside the lock");
+        // Another thread's ready step finds it in flight and reads nothing.
+        std::thread::scope(|s| { s.spawn(|| super::super::vfs::ready_package(&dm, path)); });
+        assert_eq!(dm.lock_or_recover().package_looks(), 0);
+        drop(first);
+        assert_eq!(dm.lock_or_recover().package_bytes_in_flight(), 0, "given back unread");
+        let ready = dm.lock_or_recover().package_to_ready(path).expect("reserved again").load().unwrap();
+        assert_eq!(dm.lock_or_recover().package_bytes_in_flight(), bytes.len() as u64, "held until kept");
+        dm.lock_or_recover().insert_ready(ready);
+        assert_eq!(dm.lock_or_recover().package_bytes_in_flight(), 0, "given back once kept");
+        assert_eq!(dm.lock_or_recover().package_looks(), 1);
+        // A failed open inside the package keeps no view.
+        let (m, s, f, a) = read_only();
+        assert!(dm.lock_or_recover().open_file("C:\\APPS\\X.WAP\\NONE.TXT", m, s, f, a).is_err());
+        assert!(!dm.lock_or_recover().package_view_held(0), "a missing entry");
+        let create = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Create };
+        assert_eq!(dm.lock_or_recover().open_file("C:\\APPS\\X.WAP\\NEW.TXT", OpenMode::ReadOnly, SharingMode::DenyNone, create, a)
+                   .unwrap_err(), Os2Error::WRITE_PROTECT);
+        assert!(!dm.lock_or_recover().package_view_held(0), "a refused change");
+        assert_eq!(dm.lock_or_recover().package_looks(), 1, "back among the looks");
+    }
+
     /// Round six S1: a search through a `.WAP` of a drive lists the
     /// package's entries (its root, a sub-folder, a pattern), read-only,
     /// and nothing outside it; its view stays while the search is open and
