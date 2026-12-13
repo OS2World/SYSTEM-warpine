@@ -9,7 +9,10 @@
 //! - a `MATRIXLF`'s elements (`GpiSetModelTransformMatrix` …;
 //!   `pm_xform.rs`);
 //! - a `DRAGINFO`'s header and its `DRAGITEM`s (`pm_drag.rs`), which
-//!   another program writes into the session's shared memory.
+//!   another program writes into the session's shared memory;
+//! - a chain of `RECORDCORE`s / `MINIRECORDCORE`s (`CM_INSERTRECORD`) or
+//!   of `FIELDINFO`s (`CM_INSERTDETAILFIELDINFO`), followed through their
+//!   next pointers in the program's memory ([`walk_chain`], round six).
 
 /// `MAXNAMEL` (`<pmwin.h>`): longest switch-list title.
 pub const MAXNAMEL: usize = 60;
@@ -236,6 +239,46 @@ impl DragItem {
     }
 }
 
+/// Why a chain of a program's structures was refused ([`walk_chain`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainError {
+    /// No items, or more than the bound.
+    Count,
+    /// A NULL link before the count was reached.
+    Null,
+    /// A structure that cannot be read.
+    Unreadable,
+    /// A structure met twice: the chain loops.
+    Cycle,
+    /// A structure whose `cb` is below its kind's size.
+    Short,
+}
+
+/// The addresses of the `n` structures of a chain starting at `first`,
+/// each one's `cb` (its first word) at least `min_cb`, the next found at
+/// offset `next` of each (`preccNextRecord`, `pNextFieldInfo`); `read_u32`
+/// reads a word of the program's memory. At most `max` items; a NULL link,
+/// a structure met twice or one cut short refuse the whole chain. The last
+/// structure's link is not read (only the `n` named are followed).
+pub fn walk_chain(read_u32: impl Fn(u32) -> Option<u32>, first: u32, n: u32, next: u32, min_cb: u32, max: usize)
+    -> Result<Vec<u32>, ChainError> {
+    if n == 0 || n as usize > max { return Err(ChainError::Count); }
+    let mut out = Vec::with_capacity(n as usize);
+    let mut seen = std::collections::HashSet::with_capacity(n as usize);
+    let mut at = first;
+    for k in 0..n {
+        if at == 0 { return Err(ChainError::Null); }
+        if !seen.insert(at) { return Err(ChainError::Cycle); }
+        let cb = read_u32(at).ok_or(ChainError::Unreadable)?;
+        if cb < min_cb { return Err(ChainError::Short); }
+        out.push(at);
+        if k + 1 < n {
+            at = read_u32(at.checked_add(next).ok_or(ChainError::Unreadable)?).ok_or(ChainError::Unreadable)?;
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,4 +317,43 @@ mod tests {
         assert_eq!(DragItem::from_bytes(&it.to_bytes()), it, "an item's round trip");
         assert_eq!(&it.to_bytes()[DIT_ITEM_ID as usize..DIT_ITEM_ID as usize + 4], &2u32.to_le_bytes());
     }
+
+    /// A word reader over `mem` placed at address `base`.
+    fn reader(mem: &[u8], base: u32) -> impl Fn(u32) -> Option<u32> + '_ {
+        move |a: u32| {
+            let o = a.checked_sub(base)? as usize;
+            mem.get(o..o.checked_add(4)?).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        }
+    }
+
+    /// Three 16-byte structures, `cb` 16, each one's link at offset 8.
+    fn chain_mem(links: [u32; 3]) -> Vec<u8> {
+        let mut m = vec![0u8; 48];
+        for (k, l) in links.iter().enumerate() {
+            m[k * 16..k * 16 + 4].copy_from_slice(&16u32.to_le_bytes());
+            m[k * 16 + 8..k * 16 + 12].copy_from_slice(&l.to_le_bytes());
+        }
+        m
+    }
+
+    /// Round six: a chain of a program's structures is followed bounded,
+    /// a loop, a short structure, a NULL link or memory past the end
+    /// refusing it whole.
+    #[test]
+    fn chains_are_followed_bounded_and_checked() {
+        const B: u32 = 0x1000;
+        let good = chain_mem([B + 16, B + 32, 0]);
+        assert_eq!(walk_chain(reader(&good, B), B, 3, 8, 16, 10), Ok(vec![B, B + 16, B + 32]));
+        assert_eq!(walk_chain(reader(&good, B), B, 2, 8, 16, 10), Ok(vec![B, B + 16]), "only n followed");
+        assert_eq!(walk_chain(reader(&good, B), B, 4, 8, 16, 10), Err(ChainError::Null), "the chain ends early");
+        let looped = chain_mem([B + 16, B, 0]);
+        assert_eq!(walk_chain(reader(&looped, B), B, 3, 8, 16, 10), Err(ChainError::Cycle));
+        assert_eq!(walk_chain(reader(&good, B), B, 3, 8, 17, 10), Err(ChainError::Short), "cb below the size");
+        let past = chain_mem([B + 16, B + 4096, 0]);
+        assert_eq!(walk_chain(reader(&past, B), B, 3, 8, 16, 10), Err(ChainError::Unreadable), "past the memory");
+        assert_eq!(walk_chain(reader(&good, B), B, 1_000_000, 8, 16, 10), Err(ChainError::Count), "a huge count");
+        assert_eq!(walk_chain(reader(&good, B), B, 0, 8, 16, 10), Err(ChainError::Count));
+        assert_eq!(walk_chain(reader(&good, B), u32::MAX - 2, 2, 8, 16, 10), Err(ChainError::Unreadable), "no wrap");
+    }
+
 }

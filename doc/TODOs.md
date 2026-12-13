@@ -80,7 +80,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 ## Presentation Manager
 
-- [ ] **Fuzzing the rest of PM's parsers** (ADR-0112, ADR-0191 addendum P5): `pm_records` covers window positions, the profile path, font values, start options and, since round five, `DRAGIMAGE`, `FONTDLG`, `FILEDLG`, slider and value-set control data and `WinSetSysColors`' table; `pm_structs` covers `SWCNTRL`, a matrix's elements and a `DRAGINFO`'s header and items. Left: container record chains (`RECORDCORE` / `MINIRECORDCORE` lists walked through guest memory). `DRAGTRANSFER` needs no decoder: Warpine only writes its `fsReply` and `cb`.
 
 **Controls**
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068)

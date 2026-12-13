@@ -2,9 +2,12 @@
 //! PM structures a program hands Warpine (src/loader/pm_structs.rs): an
 //! SWCNTRL, which must write back to bytes that read the same with a title
 //! of at most MAXNAMEL bytes and no NUL; a MATRIXLF's elements, whose
-//! fixed ones must be 0, 0, 1 when accepted; and a DRAGINFO header and
+//! fixed ones must be 0, 0, 1 when accepted; a DRAGINFO header and
 //! DRAGITEM, which round-trip, the header's item count always inside its
-//! block and MAX_DRAG_ITEMS.
+//! block and MAX_DRAG_ITEMS; and a container's record or FIELDINFO chain
+//! (walk_chain, round six) over a fuzzed memory image, whose accepted
+//! chains are exactly the count asked, each item once, in memory and as
+//! large as asked.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -32,6 +35,28 @@ fuzz_target!(|data: &[u8]| {
                 let at = (DRAGINFO_SIZE + i * DRAGITEM_SIZE) as usize;
                 let raw: &[u8; DRAGITEM_SIZE as usize] = data[at..at + DRAGITEM_SIZE as usize].try_into().unwrap();
                 assert_eq!(&DragItem::from_bytes(raw).to_bytes(), raw, "an item's round trip");
+            }
+        }
+    }
+    // A chain: count (2 bytes), link offset, minimum cb, start (2 bytes),
+    // then the memory image, placed at BASE.
+    if data.len() >= 6 {
+        const BASE: u32 = 0x1000;
+        const MAX: usize = 4096;
+        let n = u32::from(u16::from_le_bytes([data[0], data[1]]));
+        let (next, min_cb) = (u32::from(data[2]), u32::from(data[3]));
+        let first = BASE.wrapping_add(u32::from(u16::from_le_bytes([data[4], data[5]])));
+        let mem = &data[6..];
+        let word = |a: u32| -> Option<u32> {
+            let o = a.checked_sub(BASE)? as usize;
+            mem.get(o..o.checked_add(4)?).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        if let Ok(items) = walk_chain(word, first, n, next, min_cb, MAX) {
+            assert_eq!(items.len() as u32, n, "exactly the count asked");
+            let distinct: std::collections::HashSet<u32> = items.iter().copied().collect();
+            assert_eq!(distinct.len(), items.len(), "each item once");
+            for &a in &items {
+                assert!(word(a).is_some_and(|cb| cb >= min_cb), "in memory and as large as asked");
             }
         }
     }

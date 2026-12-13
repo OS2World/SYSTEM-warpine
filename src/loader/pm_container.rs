@@ -1818,17 +1818,12 @@ impl Loader {
         (0..n).map(|i| self.guest_read::<u32>(ptr.wrapping_add(i.wrapping_mul(4)))).collect()
     }
 
-    /// Follow `preccNextRecord` (`next` offset) from `first` for `n` items.
-    fn read_chain(&self, first: u32, n: u32, next: u32) -> Option<Vec<u32>> {
-        if n == 0 || n as usize > MAX_CNR_ITEMS { return None; }
-        let mut out = Vec::with_capacity(n as usize);
-        let mut at = first;
-        for _ in 0..n {
-            if at == 0 { return None; }
-            out.push(at);
-            at = self.guest_read::<u32>(at.wrapping_add(next))?;
-        }
-        Some(out)
+    /// Follow `preccNextRecord` / `pNextFieldInfo` (`next` offset) from
+    /// `first` for `n` items whose `cb` is at least `min_cb`: the pure,
+    /// fuzzed walker ([`super::pm_structs::walk_chain`], round six: a loop
+    /// was followed as given, its records inserted twice).
+    fn read_chain(&self, first: u32, n: u32, next: u32, min_cb: u32) -> Option<Vec<u32>> {
+        super::pm_structs::walk_chain(|a| self.guest_read::<u32>(a), first, n, next, min_cb, MAX_CNR_ITEMS).ok()
     }
 
     /// `CM_ALLOCRECORD` / `CM_ALLOCDETAILFIELDINFO`: `n` items of `size`
@@ -2026,7 +2021,8 @@ impl Loader {
                 let (Some(order), Some(parent), Some(inval), Some(n)) = (rd(RI_ORDER), rd(RI_PARENT), rd(RI_INVALIDATE), rd(RI_COUNT))
                 else { return Some(ApiResult::Normal(0)) };
                 let zorder = rd(RI_ZORDER).unwrap_or(CMA_TOP);
-                let recs = if msg == CM_INSERTRECORD { self.read_chain(mp1, n, RC_NEXT) } else { self.read_ptr_array(mp1, n) };
+                let min_cb = self.with_cnr(hwnd, |s, _| s.core_size()).unwrap_or(MINIRECORDCORE_SIZE);
+                let recs = if msg == CM_INSERTRECORD { self.read_chain(mp1, n, RC_NEXT, min_cb) } else { self.read_ptr_array(mp1, n) };
                 let Some(recs) = recs.filter(|r| !r.is_empty()) else { return Some(ApiResult::Normal(0)) };
                 // Another container's records may be inserted here too:
                 // shared, the same memory (ADR-0043 addendum 2026-12-11).
@@ -2175,7 +2171,7 @@ impl Loader {
                 let rd = |o: u32| self.guest_read::<u32>(mp2.wrapping_add(o));
                 let (Some(order), Some(inval), Some(n)) = (rd(FII_ORDER), rd(FII_INVALIDATE), rd(FII_COUNT))
                 else { return Some(ApiResult::Normal(0)) };
-                let Some(fis) = self.read_chain(mp1, n, FI_NEXT) else { return Some(ApiResult::Normal(0)) };
+                let Some(fis) = self.read_chain(mp1, n, FI_NEXT, FIELDINFO_SIZE) else { return Some(ApiResult::Normal(0)) };
                 match self.with_cnr(hwnd, |s, _| s.insert_fields(&fis, order)) {
                     Some(Ok(count)) => {
                         if inval != 0 { self.repaint_control(hwnd); }

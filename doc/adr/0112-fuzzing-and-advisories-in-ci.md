@@ -114,3 +114,9 @@ LX fixup application is a module without a `Loader` (`src/loader/lx_fixup.rs`, `
 - The `pm_records` fuzz target feeds them after a selector byte: 20.2 M inputs in 5 minutes, nothing found. Tests: `pm_records`' `drag_images_decode_their_fields`, `dialog_records_decode_and_stop_at_their_fields`, `control_data_is_bounded`, `sys_color_tables_are_checked`.
 - **Left:** container record chains.
 
+## Addendum (2026-12-13): container chains, the last of PM's parsers (round six)
+
+- The container's chains of a program's structures (`CM_INSERTRECORD`'s `RECORDCORE` / `MINIRECORDCORE` chain through `preccNextRecord`, `CM_INSERTDETAILFIELDINFO`'s `FIELDINFO` chain through `pNextFieldInfo`) were followed by a loop over guest memory, as given: a chain that looped back was inserted with records twice. They are now walked by `pm_structs::walk_chain`, a pure function over a word reader: at most `MAX_CNR_ITEMS`, the whole chain refused for a NULL link before the count, a structure met twice, an unreadable one or one whose `cb` is below its kind's size (the container's record size, `FIELDINFO`'s 32 bytes); the last structure's link is not read.
+- The `pm_structs` fuzz target drives it over a fuzzed memory image (count, link offset, minimum `cb`, start, then the bytes); an accepted chain is the count asked, each item once, in memory and as large as asked.
+- With this every parser of a PM structure a program hands Warpine is pure and fuzzed (`pm_records`, `pm_structs`).
+
