@@ -910,6 +910,11 @@ pub struct WindowManager {
     /// program's: Ctrl+Esc's window list goes to it (ADR-0192). 0: none.
     pub session_taskbar: u32,
     pub desktop_frame: u32,
+    /// The session's desktop size once it changed from the one this
+    /// process started with (`ServerMsg::Resized`, the in-process
+    /// desktop's window resized; round five S2): what `SV_CXSCREEN` /
+    /// `SV_CYSCREEN` give.
+    pub session_desktop: Option<(u32, u32)>,
     /// Frames an API call raised or lowered (on a vCPU thread, or the link
     /// thread answering another program): sent in the `Report` that follows
     /// the call, not in the renderer's next update, so that the server has
@@ -1132,6 +1137,7 @@ impl WindowManager {
             session_work_area: None,
             session_taskbar: 0,
             desktop_frame: 0,
+            session_desktop: None,
             lowered_frames: Vec::new(),
             reported_raised: Vec::new(),
             reported_lowered: Vec::new(),
@@ -3064,7 +3070,7 @@ mod tests {
             focused_hwnd: _, focus_hwnd: _, pressed_control: _, dialog_drag: _, dialog_key_move: _,
             menu_hover_wait: _, cursors: _, text_caret: _, dirty: _, surfaces: _, deferred_focus: _, dcs: _, hit_ask: _,
             raised_frames: _, lowered_frames: _, taskbar_frame: _, taskbar_strip: _, session_taskbar: _,
-            desktop_frame: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
+            desktop_frame: _, session_desktop: _, reported_raised: _, reported_lowered: _, session_active: _, activation_sent: _,
             enums: _, window_list: _, destroying: _, hidden_with_owner: _, vio_frame: _, help: _,
             help_views: _, tracked_frame: _, owner_calls: _, pending_popups: _, drag: _, update_locked: _,
             update_disabled: _, std_dialogs: _, switch_list: _, apps: _,

@@ -2650,7 +2650,17 @@ const DEFAULT_DBLCLK_MS: i32 = 500;
 impl WindowManager {
     /// System value `index`: the one `WinSetSysValue` set, else its default.
     pub fn sys_value(&self, index: i32) -> i32 {
-        self.sys_values.get(&index).copied().unwrap_or_else(|| sys_value(index))
+        if let Some(v) = self.sys_values.get(&index) { return *v; }
+        // The session's desktop as it is now (round five S2).
+        if let Some((dw, dh)) = self.session_desktop {
+            match index {
+                SV_CXSCREEN | SV_CXFULLSCREEN => return dw as i32,
+                SV_CYSCREEN => return dh as i32,
+                SV_CYFULLSCREEN => return dh as i32 - chrome_title_height(),
+                _ => {}
+            }
+        }
+        sys_value(index)
     }
 }
 /// Side of the icons of the display (`SV_CXICON` / `SV_CYICON`).

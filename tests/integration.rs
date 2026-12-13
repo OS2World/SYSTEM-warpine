@@ -11000,12 +11000,16 @@ fn gui_the_shells_task_bar_lists_the_programs() {
     for y in BAR_CY..BAR_CY + 8 {
         assert!((700..w).all(|x| pel(x, y) == below), "row {y} under the bar holds only the desktop's colour");
     }
-    // Ctrl+Esc in the program showed the Task Bar's Window List, over the
-    // bar by its Window List button (the shell's menu, not the program's).
+    // Ctrl+Esc in the program showed the Task Bar's Window List, hanging
+    // below the bar from its Window List button (round five S2: its top on
+    // the bar's bottom edge; the shell's menu, not the program's).
+    if let Some(keep) = std::env::var_os("WARPINE_GOLDEN_DUMP_DIR") {
+        let _ = std::fs::copy(&list, Path::new(&keep).join("wps_taskbar_window_list.ppm"));
+    }
     let (lw, _, lrgb) = parse_ppm(&std::fs::read(&list).expect("the Window List's dump"));
     let lpel = |x: usize, y: usize| { let i = (y * lw + x) * 3; (lrgb[i], lrgb[i + 1], lrgb[i + 2]) };
-    let changed = (0..BAR_CY).flat_map(|y| (100..280).map(move |x| (x, y))).filter(|&(x, y)| lpel(x, y) != pel(x, y)).count();
-    assert!(changed > 500, "the Window List over the bar after Ctrl+Esc ({changed} pels changed)");
+    let changed = (BAR_CY..BAR_CY + 16).flat_map(|y| (110..250).map(move |x| (x, y))).filter(|&(x, y)| lpel(x, y) != pel(x, y)).count();
+    assert!(changed > 500, "the Window List below the bar after Ctrl+Esc ({changed} pels changed)");
     // The LaunchPad: before the drag, its face at the bottom centre; after
     // it, the desktop there and its face 300 pels right, 100 up.
     let face_at = |p: (u8, u8, u8)| p == face;

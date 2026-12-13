@@ -164,6 +164,17 @@ static void paint( HWND hwnd )
     WinEndPaint( hps );
 }
 
+/* Show `menu` hanging below the bar from x (round five S2, ADR-0192
+ * addendum): its height read from its window (a pop-up menu formats
+ * itself as items go in), its top on the bar's bottom edge. */
+static void popup_below( HWND hwnd, HWND menu, LONG x )
+{
+    SWP swp;
+    LONG y = 0;
+    if( WinQueryWindowPos( menu, &swp ) && swp.cy > 0 ) y = -swp.cy;
+    WinPopupMenu( hwnd, hwnd, menu, x, y, 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
+}
+
 static void add_item( HWND menu, ULONG id, const char *text )
 {
     MENUITEM mi;
@@ -215,7 +226,7 @@ static void warpine_menu( HWND hwnd )
         if( p ) { add_object( menu, p ); _wpUnlockObject( p ); }
     }
     add_item( menu, MID_SHUTDOWN, "Shut ~down..." );
-    WinPopupMenu( hwnd, hwnd, menu, GAP, 0, 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
+    popup_below( hwnd, menu, GAP );
 }
 
 /* The Window List: from its button, or for Ctrl+Esc in any program
@@ -232,7 +243,7 @@ static void window_list( HWND hwnd )
         add_item( menu, MID_ENTRY + i, entries[i].swctl.szSwtitle );
     }
     n_listed = n_entries;
-    WinPopupMenu( hwnd, hwnd, menu, GAP + MENU_CX + GAP, 0, 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
+    popup_below( hwnd, menu, GAP + MENU_CX + GAP );
 }
 
 /* The program button under x, or -1. */
@@ -298,7 +309,7 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         add_item( menu, MID_RESTORE, "~Restore" );
         add_item( menu, MID_MINIMIZE, "Mi~nimize" );
         add_item( menu, MID_CLOSE, "~Close" );
-        WinPopupMenu( hwnd, hwnd, menu, SHORT1FROMMP( mp1 ), 0, 0, PU_NONE | PU_MOUSEBUTTON1 | PU_KEYBOARD );
+        popup_below( hwnd, menu, SHORT1FROMMP( mp1 ) );
         return( (MRESULT)TRUE );
     }
     case WM_COMMAND: {

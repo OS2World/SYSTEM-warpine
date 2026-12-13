@@ -211,6 +211,22 @@ pub fn system_menu_items(frame_flags: u32) -> Vec<MenuItem> {
 }
 
 impl WindowManager {
+    /// A pop-up menu window (one on the desktop, not a menu bar) takes the
+    /// size the GUI draws its items at, as PM's menu formats itself, so
+    /// `WinQueryWindowPos` gives it before the menu shows (round five S2;
+    /// the size of the menu shown, unverified for OS/2's own measures).
+    pub fn size_popup_menu(&mut self, menu: u32) {
+        let Some(w) = self.get_window(menu) else { return };
+        // WinCreateMenu names every menu FID_MENU: a pop-up is told by its
+        // parent, the desktop.
+        if w.style & MS_ACTIONBAR != 0 || w.parent != HWND_DESKTOP { return; }
+        let items = crate::gui::system_menu::menu_popup_items(&w.menu_items, None);
+        let face = self.menu_face(menu);
+        let (dw, dh) = self.screen_size();
+        let (cx, cy) = crate::gui::popup_menu::popup_extent(&items, (dw as i32, dh as i32), face);
+        if let Some(w) = self.get_window_mut(menu) { (w.cx, w.cy) = (cx, cy); }
+    }
+
     /// The menu window `menu` belongs to: itself, or for a pull-down's
     /// handle (ADR-0155) the menu window whose item it stands for.
     pub fn menu_root(&self, menu: u32) -> u32 {
@@ -678,6 +694,7 @@ impl Loader {
         l.insert(at, MenuItem { id, style, attr, text, children, image: None, row_h: 0, col_w: 0, handle });
         let frame = wm.find_frame_for_hwnd(root);
         wm.mark_dirty(frame);
+        wm.size_popup_menu(menu);
         at as u32
     }
 }
@@ -693,6 +710,27 @@ mod tests {
 
     fn bar() -> Vec<MenuItem> {
         vec![item(1, 0, vec![item(11, 0, vec![]), item(12, 0, vec![])]), item(2, MIA_DISABLED, vec![item(21, 0, vec![])])]
+    }
+
+    /// Round five S2: a pop-up menu window (on the desktop) takes the size
+    /// the GUI draws it at, so a program can place it before it shows (the
+    /// Task Bar hangs its menus below the bar); a frame's menu bar does not.
+    #[test]
+    fn a_popup_menu_window_takes_its_drawn_size() {
+        let mut wm = WindowManager::new();
+        let popup = wm.create_window("#Menu".into(), HWND_DESKTOP, 0);
+        let separator = MenuItem { style: MIS_SEPARATOR, text: String::new(), ..item(9, 0, vec![]) };
+        wm.get_window_mut(popup).unwrap().menu_items = vec![item(1, 0, vec![]), separator, item(2, 0, vec![])];
+        wm.size_popup_menu(popup);
+        let w = wm.get_window(popup).unwrap();
+        // Two rows and a separator, the edges and the bottom pad.
+        assert_eq!(w.cy, 2 * crate::gui::popup_menu::POPUP_ITEM_H + crate::gui::popup_menu::POPUP_SEPARATOR_H + 2 + MENU_BOTTOM_PAD);
+        assert!(w.cx > 0);
+        let frame = wm.create_window("F".into(), HWND_DESKTOP, 0);
+        let menubar = wm.create_window("#Menu".into(), frame, 0);
+        wm.get_window_mut(menubar).unwrap().menu_items = bar();
+        wm.size_popup_menu(menubar);
+        assert_eq!(wm.get_window(menubar).unwrap().cy, 0, "a frame's menu is laid out by its frame");
     }
 
     #[test]

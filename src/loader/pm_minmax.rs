@@ -349,12 +349,40 @@ impl WindowManager {
         if moved { self.mark_all_dirty(); }
     }
 
+    /// The session's screen size: the one it was resized to, else the one
+    /// this process started with ([`desktop_size`]).
+    pub fn screen_size(&self) -> (u32, u32) {
+        self.session_desktop.unwrap_or_else(desktop_size)
+    }
+
+    /// The session's desktop was resized to `w` × `h` pels (round five S2,
+    /// ADR-0190 addendum): the screen size programs see follows, and the
+    /// Workplace Shell's desktop frame (`WrpSetDesktopWindow`) is sized to
+    /// the new screen, keeping the strip it leaves at its top (the Task
+    /// Bar's), its client told (`WM_SIZE`). Other frames keep their places,
+    /// as on an OS/2 desktop.
+    pub fn session_resized(&mut self, w: u32, h: u32) {
+        let (_, old_h) = self.screen_size();
+        self.session_desktop = Some((w, h));
+        let frame = self.desktop_frame;
+        let Some(client) = self.frame_to_client.get(&frame).copied() else { return };
+        let old = self.get_window(client).map_or((0, 0), |c| (c.cx, c.cy));
+        let Some(win) = self.get_window_mut(frame) else { return };
+        let inset = (old_h as i32 - (win.y + win.cy)).max(0);
+        (win.x, win.y, win.cx, win.cy) = (0, 0, w as i32, (h as i32 - inset).max(1));
+        let surface = self.layout_frame(frame);
+        self.resize_surface(frame, surface.0, surface.1);
+        let new = self.get_window(client).map_or(surface, |c| (c.cx, c.cy));
+        self.mark_all_dirty();
+        self.post_size(client, old, new);
+    }
+
     /// The session's work area in OS/2 desktop coordinates (bottom-left
     /// origin): `(x, y, cx, cy)`. The desktop server's when it gave one,
     /// else the desktop less this process's own Task Bar strip (an
     /// in-process desktop), else the whole desktop (ADR-0192).
     pub fn work_area(&self) -> (i32, i32, i32, i32) {
-        let (dw, dh) = desktop_size();
+        let (dw, dh) = self.screen_size();
         let (dw, dh) = (dw as i32, dh as i32);
         let top_left = self.session_work_area.or_else(|| {
             let (edge, t) = self.taskbar_strip?;
@@ -710,6 +738,36 @@ mod tests {
         wm.get_window_mut(frame).unwrap().x = mx;
         wm.place_default_frames_again();
         assert_eq!(wm.get_window(frame).map(|w| (w.x, w.y)), Some((mx, my)));
+    }
+
+    /// Round five S2: a resized session desktop gives programs its new
+    /// screen size, and the Workplace desktop frame covers it, keeping the
+    /// strip it left at its top; other frames stay where they are.
+    #[test]
+    fn the_desktop_frame_follows_the_session_desktop() {
+        let (mut wm, other, _) = frame();
+        let hmq = wm.create_mq(HMQ_CP);
+        let desk = wm.create_window("Desk".into(), 1, hmq);
+        let client = wm.create_window("DeskC".into(), desk, hmq);
+        wm.frame_to_client.insert(desk, client);
+        let (dw, dh) = desktop_size();
+        {
+            let w = wm.get_window_mut(desk).unwrap();
+            (w.x, w.y, w.cx, w.cy) = (0, 0, dw as i32, dh as i32 - 28);
+            w.visible = true;
+        }
+        wm.layout_frame(desk);
+        wm.frame_surface(desk);
+        wm.set_desktop_frame(desk);
+        drain(&wm, client);
+        wm.session_resized(1280, 900);
+        assert_eq!(wm.screen_size(), (1280, 900));
+        assert_eq!(wm.sys_value(SV_CXSCREEN), 1280);
+        assert_eq!(wm.sys_value(SV_CYSCREEN), 900);
+        let d = rect(&wm, desk);
+        assert_eq!((d.x, d.y, d.cx, d.cy), (0, 0, 1280, 900 - 28), "the whole screen but its top strip");
+        assert!(drain(&wm, client).iter().any(|m| m.0 == WM_SIZE), "its client is told");
+        assert_eq!((rect(&wm, other).x, rect(&wm, other).y), (100, 200), "other frames stay");
     }
 
     #[test]

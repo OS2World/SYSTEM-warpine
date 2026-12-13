@@ -60,3 +60,11 @@ Nothing keeps a window on top of others or reserves a strip of the screen. Only 
 ## Addendum (2026-12-12): the Warpine button's typeface
 
 The Task Bar's Warpine button draws its label in IBM Plex Serif Bold Italic, one of the embedded Plex faces, through a logical font (`GpiCreateLogFont`, face `IBM Plex Serif Bold Italic`, 16 pels), which marks it as the session's own menu beside the other buttons in the system font (the user's choice). Where the font cannot be made, the label falls back to the system font.
+
+## Addendum (2026-12-13): the bar's menus hang below it; saved icons come out from under it (round five, S2)
+
+- **Menus below the bar.** The Task Bar's menus (the Warpine menu, the Window List, a program button's menu) opened over the bar, kept on the screen, as `WinPopupMenu` places a menu's lower-left corner at the point given and the bar could not know a menu's height before it showed. A pop-up menu window (a menu on the desktop, not a frame's menu bar) now takes the size the GUI draws it at as its items go in (`WindowManager::size_popup_menu` from `MM_INSERTITEM`, measured by `popup_menu::popup_extent`), as PM's menus format themselves, so `WinQueryWindowPos` gives it; the bar (`taskbar.c`'s `popup_below`) places each menu that height below its bottom edge, so it hangs from the bar.
+- **Saved desktop icons under the bar.** A desktop icon whose saved position (`.ICONPOS`) was taken before the bar took its strip at the top lay above the desktop view's container, out of sight: when the desktop view places its icons, one whose cell (48 pels) reaches past the container's top is moved down into it, and the positions are stored again, so this happens once. Icons the container placed itself are left as it placed them.
+- **Warpine's own (unverified):** a pop-up menu window's size as Warpine draws it (OS/2's own measures are not public); the 48-pel cell height kept clear of the view's top.
+- **Tests:** `pm_menuitems.rs`'s `a_popup_menu_window_takes_its_drawn_size`; `gui_the_shells_task_bar_lists_the_programs` now finds the Window List below the bar (its picture looked at). The icons' move has no test of its own (it needs a saved `.ICONPOS` on the shell's Desktop folder); the shell tests show it leaves icons the container placed where they were.
+

@@ -2243,6 +2243,8 @@ impl SdlRenderer {
                 }
                 ServerMsg::Resized { width, height } => {
                     self.resize_desktop(width, height);
+                    // The Workplace desktop follows (round five S2).
+                    shared.window_mgr.lock_or_recover().session_resized(width, height);
                     self.force_full = true;
                 }
                 ServerMsg::Clipboard(text) => {
@@ -2767,8 +2769,10 @@ impl SdlRenderer {
                 // Only the view of the desktop changes: PM windows
                 // keep their size and position, as on an OS/2
                 // desktop. (Positions count from the bottom edge, so
-                // a change of height moves them on the screen.)
+                // a change of height moves them on the screen.) The
+                // Workplace desktop follows the screen (round five S2).
                 self.resize_desktop(w, h);
+                shared.window_mgr.lock_or_recover().session_resized(w, h);
                 self.force_full = true;
             }
             WindowEvent::Exposed => {

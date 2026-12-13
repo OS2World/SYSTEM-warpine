@@ -1313,13 +1313,25 @@ SOM_Scope BOOL SOMLINK wpfo_wpRestoreState( WPFolder *somSelf, ULONG ulReserved 
     return( TRUE );
 }
 
+static void store_icons( WPFolder *somSelf, HWND cnr );
+
+/* The height of a desktop icon's cell (the icon and a line of its title),
+ * which a moved icon keeps clear of the view's top (Warpine's own,
+ * unverified). */
+#define DESKTOP_ICON_CELL_H 48
+
 /* The icon view's records moved to their saved positions (.ICONPOS), or
- * to where their ICONPOS= setup put them (percent of the view). */
+ * to where their ICONPOS= setup put them (percent of the view). On the
+ * desktop, an icon saved before the Task Bar took its strip at the top
+ * (round five S2, ADR-0192 addendum) is moved down into the view, once:
+ * the positions are stored again. */
 static void place_icons( WPFolder *somSelf, HWND cnr )
 {
     PMINIRECORDCORE rec;
     RECTL           r;
     char            id[CCHMAXSTRING];
+    BOOL            desktop = wrp_wps_is_desktop_view( WinQueryWindow( WinQueryWindow( cnr, QW_PARENT ), QW_PARENT ) );
+    BOOL            moved = FALSE;
     _wpInitIconPosData( somSelf );
     WinQueryWindowRect( cnr, &r );
     for( rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
@@ -1328,13 +1340,23 @@ static void place_icons( WPFolder *somSelf, HWND cnr )
         WPObject *obj = (WPObject *)OBJECT_FROM_PREC( rec );
         POINTL    at;
         LONG      px, py;
-        if( obj && _wpIdentify( obj, id ) && _wpQueryIconPosition( somSelf, id, &at, NULL ) ) rec->ptlIcon = at;
-        else if( obj && wrp_wps_initial_icon_pos( obj, &px, &py ) ) {
+        BOOL      saved = FALSE;
+        if( obj && _wpIdentify( obj, id ) && _wpQueryIconPosition( somSelf, id, &at, NULL ) ) {
+            rec->ptlIcon = at;
+            saved = TRUE;
+        } else if( obj && wrp_wps_initial_icon_pos( obj, &px, &py ) ) {
             rec->ptlIcon.x = ( r.xRight - r.xLeft ) * px / 100;
             rec->ptlIcon.y = ( r.yTop - r.yBottom ) * py / 100;
         }
+        /* Only a saved position: the container places the others itself. */
+        if( desktop && saved && rec->ptlIcon.y + DESKTOP_ICON_CELL_H > r.yTop - r.yBottom ) {
+            rec->ptlIcon.y = r.yTop - r.yBottom - DESKTOP_ICON_CELL_H;
+            if( rec->ptlIcon.y < 0 ) rec->ptlIcon.y = 0;
+            moved = TRUE;
+        }
     }
     _wpFreeIconPosData( somSelf );
+    if( moved ) store_icons( somSelf, cnr );
     WinInvalidateRect( cnr, NULL, TRUE );
 }
 

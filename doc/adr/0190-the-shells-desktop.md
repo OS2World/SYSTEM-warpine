@@ -69,3 +69,9 @@ The consequence recorded above, "the shell does not end when the session's deskt
 
 What changed in between is not established. A candidate is that 16-bit programs now start the signal listener (`d6fee4c1`), but the shell is a 32-bit program, so that is unconfirmed. `the_shell_and_its_programs_end_with_the_session_s_desktop` now holds the behaviour.
 
+## Addendum (2026-12-13): the desktop follows the session's size (round five, S2)
+
+- **The gap:** the desktop view was sized to the screen once, when it opened; a session desktop resized since (the desktop server's window resized by the user, or the in-process desktop's) left it at its old size, and `SV_CXSCREEN` / `SV_CYSCREEN` kept the size the process started with.
+- **The decision:** the window manager keeps the session's current size (`WindowManager::session_desktop`, set on `ServerMsg::Resized` and on the in-process desktop's window resize: `session_resized`); `WinQuerySysValue`'s screen values and the work area follow it. The Workplace Shell's desktop frame (`WrpSetDesktopWindow`) is then sized by Warpine to the new screen, keeping the strip it leaves at its top (the Task Bar's), its client told by `WM_SIZE`, so libwps's folder view lays its container out again. Other frames keep their places, as on an OS/2 desktop.
+- **Tests:** `pm_minmax.rs`'s `the_desktop_frame_follows_the_session_desktop` (the frame covers a resized screen less its top strip, `WM_SIZE` to its client, `SV_CXSCREEN` / `SV_CYSCREEN`, other frames unmoved).
+

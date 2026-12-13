@@ -232,6 +232,13 @@ impl Level {
 /// menu of very many or very long items must not make it gigabytes large.
 /// What lies beyond the desktop would not show anyway (the menu is moved
 /// onto it); a menu that fits keeps its natural size.
+/// The size a pop-up menu of `items` in `face` is drawn at on a `desktop`
+/// (round five S2: a pop-up menu window reports it, so a program can place
+/// the menu, as the Task Bar hangs its menus below it).
+pub fn popup_extent(items: &[PopupItem], desktop: (i32, i32), face: FontSpec) -> (i32, i32) {
+    menu_size(items, desktop, FontSpec { px: face.px.min(POPUP_ITEM_H as u16), ..face })
+}
+
 fn menu_size(items: &[PopupItem], desktop: (i32, i32), spec: FontSpec) -> (i32, i32) {
     let text_w = items.iter().filter(|i| !i.separator)
         .map(|i| font::text_width(&menu_label(&i.text), spec)).max().unwrap_or(0);
