@@ -273,12 +273,10 @@ pub enum DrawOp {
     /// holds the source pels bottom row first (`src[row * w + col]`); a
     /// `None` pel (outside the source) leaves the destination unchanged.
     /// Without `src`, S is 0 (for operations that ignore the source).
-    /// `hi_src`: the source's host pixels at a whole display scale (the
-    /// block under `src`'s pels, `w`·dp × `h`·dp, top row first), which a
-    /// surface at that scale takes for S in place of the pels (ADR-0159
-    /// addendum).
+    /// `hi_src`: the source's host pixels, which a surface at a display
+    /// scale takes for S in place of the pels (ADR-0159 addenda).
     Blit { x: i32, y: i32, w: u32, h: u32, src: Option<Vec<Option<u32>>>, rop: u8, pattern: Pattern,
-           hi_src: Option<Arc<HostImage>> },
+           hi_src: Option<HostSource> },
     /// `w` × `h` ARGB pels (bottom row first, alpha in the high byte)
     /// blended over the surface, source over (icons with soft edges,
     /// ADR-0147 addendum). `hi`: the same picture larger, which a surface
@@ -441,9 +439,10 @@ impl DrawOp {
                 for (points, _) in figures.iter_mut() { points.iter_mut().for_each(mv); }
                 mv_fill(fill);
             }
-            DrawOp::Blit { x, y, pattern, .. } => {
+            DrawOp::Blit { x, y, pattern, hi_src, .. } => {
                 mv_xy(x, y);
                 mv(&mut pattern.origin);
+                if let Some(s) = hi_src { mv_xy(&mut s.x, &mut s.y); }
             }
             DrawOp::BlitAlpha { x, y, .. } => mv_xy(x, y),
             DrawOp::Clear => {}
@@ -475,9 +474,9 @@ pub struct Surface {
     /// apart stay apart (a clock in one corner and a cursor in another do
     /// not damage the window between them), up to `MAX_DAMAGE_RECTS`.
     changed: Damage,
-    /// A window surface's copy in host pixels at the session's dp (ADR-0159
-    /// step 2b, addendum 2026-12-09); `None` at dp 1 and for memory
-    /// presentation spaces' bitmaps, which stay pels.
+    /// A window surface's or bitmap's copy in host pixels at the session's
+    /// dp (ADR-0159 step 2b, addenda 2026-12-09 and 2026-12-13); `None` at
+    /// dp 1 and for bitmaps past their bound (`MAX_BITMAP_HOST_PX`).
     hires: Option<Box<HiRes>>,
     /// A scratch surface drawing at a display scale (`figures_at_scale`):
     /// its scale and its origin in the host pixels `(dp, ox, oy)`, so that
@@ -505,6 +504,20 @@ pub struct HiRes {
     /// The pels as this copy last took them: one that differs was written
     /// past the drawing operations and is enlarged when the copy is read.
     snapshot: Vec<u32>,
+}
+
+/// A blit's source in host pixels (ADR-0159 addenda): `image` spans the
+/// target rectangle `(x, y, w, h)` (pels, PM, as the blit's own before any
+/// clipping, which may be larger than the part drawn), stretched or
+/// compressed to its host pixels: at a fractional scale a source's cells
+/// and a target's can differ in size, and a stretched blit's always do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostSource {
+    pub image: Arc<HostImage>,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
 }
 
 /// A picture larger than the pels it is drawn as (HiDPI step 5): `w` ×
@@ -719,13 +732,14 @@ impl Surface {
     }
 
     /// The host pixels under the `w` × `h` pels with lower-left corner
-    /// `(x, y)` (PM), top row first, when the copy is at a whole scale and
-    /// the block lies on the surface: a blit's source at the scale
-    /// (ADR-0159 addendum). `None` otherwise.
+    /// `(x, y)` (PM), top row first, when the surface has a copy and the
+    /// block lies on it: a blit's source at the scale (ADR-0159 addenda; at
+    /// a fractional scale the block's host size follows its cells). `None`
+    /// otherwise.
     pub fn host_block(&mut self, x: i64, y: i64, w: i64, h: i64) -> Option<Arc<HostImage>> {
-        let dp = self.hires.as_ref()?.dp;
+        self.hires.as_ref()?;
         let (sw, sh) = (i64::from(self.width), i64::from(self.height));
-        if dp.fract() != 0.0 || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > sw || y + h > sh { return None; }
+        if w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > sw || y + h > sh { return None; }
         let r = Rect::new(x as i32, (sh - y - h) as i32, (x + w) as i32, (sh - y) as i32);
         self.sync_hires(r);
         let hr = self.hires_rect(r);
@@ -878,11 +892,15 @@ impl Surface {
     fn blit_at_scale(h: &mut HiRes, op: &DrawOp) -> bool {
         let DrawOp::Blit { x, y, w, h: bh, ref src, rop, pattern, ref hi_src } = *op else { return false };
         if src.as_ref().is_some_and(|v| v.len() != w as usize * bh as usize) { return true; }
-        // The source's host copy only when it is the block's at this scale.
-        let hi_src = hi_src.as_deref().filter(|img| {
-            let k = h.dp.round() as u32;
-            h.dp.fract() == 0.0 && img.w == w.saturating_mul(k) && img.h == bh.saturating_mul(k)
-                && img.argb.len() == img.w as usize * img.h as usize
+        // The source's host pixels, mapped onto the host pixels of the
+        // target rectangle they span (i64: its corners come from the guest).
+        let hi_src = hi_src.as_ref().and_then(|s| {
+            let img = &*s.image;
+            let ok = img.w > 0 && img.h > 0 && img.argb.len() == img.w as usize * img.h as usize;
+            let g = |v: i64| (v as f64 * h.dp).round() as i64;
+            let (tx, ty) = (g(i64::from(s.x)), g(i64::from(s.y)));
+            let (tw, th) = (g(i64::from(s.x) + i64::from(s.w)) - tx, g(i64::from(s.y) + i64::from(s.h)) - ty);
+            (ok && tw > 0 && th > 0).then_some((img, tx, ty, tw, th))
         });
         let (hw, hh) = (h.surface.width as i64, h.surface.height as i64);
         // The pels whose cells lie on the copy (i64: x, y, w, h come from
@@ -890,7 +908,6 @@ impl Surface {
         let (pw, ph) = ((hw as f64 / h.dp).ceil() as i64, (hh as f64 / h.dp).ceil() as i64);
         let cols = (-(x as i64)).max(0)..(w as i64).min(pw - x as i64);
         let rows = (-(y as i64)).max(0)..(bh as i64).min(ph - y as i64);
-        let (gx, gy) = (h.g(x), h.g(y));
         for r in rows {
             for c in cols.clone() {
                 let s = match src {
@@ -908,7 +925,12 @@ impl Surface {
                     let row = (hh as i32 - 1 - hy) as usize * hw as usize;
                     for hx in hx0..hx1 {
                         let s = match hi_src {
-                            Some(img) => img.argb[(img.h as i32 - 1 - (hy - gy)) as usize * img.w as usize + (hx - gx) as usize],
+                            Some((img, tx, ty, tw, th)) => {
+                                let (iw, ih) = (i64::from(img.w), i64::from(img.h));
+                                let sx = ((i64::from(hx) - tx) * iw).div_euclid(tw).clamp(0, iw - 1);
+                                let sy = ((i64::from(hy) - ty) * ih).div_euclid(th).clamp(0, ih - 1);
+                                img.argb[((ih - 1 - sy) * iw + sx) as usize]
+                            }
                             None => s,
                         };
                         let d = &mut h.surface.buffer[row + hx as usize];
@@ -2148,23 +2170,38 @@ mod tests {
         // enlarged pels would have lost them.
         let mut s = Surface::new(4, 4);
         s.set_dp(2.0);
-        let img = HostImage { w: 4, h: 2, argb: (0..8).map(|i| 0x010101 * i).collect() };
-        s.draw(DrawOp::Blit { x: 1, y: 1, w: 2, h: 1, src: Some(vec![Some(0x111111), Some(0x222222)]), rop: 0xCC,
-                              pattern: Pattern::solid(0), hi_src: Some(Arc::new(img)) });
+        let src = || Some(vec![Some(0x111111), Some(0x222222)]);
+        let at = |w, h, argb: Vec<u32>, (x, y, tw, th)| Some(HostSource { image: Arc::new(HostImage { w, h, argb }), x, y, w: tw, h: th });
+        let blit = |s: &mut Surface, hi_src| s.draw(DrawOp::Blit { x: 1, y: 1, w: 2, h: 1, src: src(), rop: 0xCC,
+                                                                  pattern: Pattern::solid(0), hi_src });
+        blit(&mut s, at(4, 2, (0..8).map(|i| 0x010101 * i).collect(), (1, 1, 2, 1)));
         // Host rows 2 and 3 from the bottom; the image's top row is row 3.
         assert_eq!((2..6).map(|x| host_at(&mut s, x, 3)).collect::<Vec<_>>(), vec![0, 0x010101, 0x020202, 0x030303]);
         assert_eq!((2..6).map(|x| host_at(&mut s, x, 2)).collect::<Vec<_>>(), vec![0x040404, 0x050505, 0x060606, 0x070707]);
         assert_eq!(s.pel(1, 1), Some(0x111111), "the pels are the source's pels");
-        let wrong = HostImage { w: 3, h: 2, argb: vec![0x999999; 6] };
-        s.draw(DrawOp::Blit { x: 1, y: 1, w: 2, h: 1, src: Some(vec![Some(0x111111), Some(0x222222)]), rop: 0xCC,
-                              pattern: Pattern::solid(0), hi_src: Some(Arc::new(wrong)) });
+        // A source of another size is stretched over the target's host
+        // pixels (a stretched blit, or cells of another size at 1.5).
+        blit(&mut s, at(2, 1, vec![0x0A0A0A, 0x0B0B0B], (1, 1, 2, 1)));
+        assert_eq!((2..6).map(|x| host_at(&mut s, x, 2)).collect::<Vec<_>>(), vec![0x0A0A0A, 0x0A0A0A, 0x0B0B0B, 0x0B0B0B]);
+        // It spans the blit's whole target, of which only a part is drawn.
+        blit(&mut s, at(4, 1, vec![1, 2, 3, 4], (0, 1, 4, 1)));
+        assert_eq!((2..6).map(|x| host_at(&mut s, x, 2)).collect::<Vec<_>>(), vec![2, 2, 3, 3], "its middle half");
+        // At 1.5 the target's host pixels take the source's in proportion.
+        let mut f = Surface::new(4, 4);
+        f.set_dp(1.5);
+        f.draw(DrawOp::Blit { x: 0, y: 0, w: 2, h: 1, src: src(), rop: 0xCC, pattern: Pattern::solid(0),
+                              hi_src: at(3, 2, vec![5, 6, 7, 5, 6, 7], (0, 0, 2, 1)) });
+        assert_eq!((0..3).map(|x| host_at(&mut f, x, 0)).collect::<Vec<_>>(), vec![5, 6, 7]);
+        // A source of no size is left for the pels.
+        blit(&mut s, at(0, 0, Vec::new(), (1, 1, 2, 1)));
         assert_eq!((2..6).map(|x| host_at(&mut s, x, 2)).collect::<Vec<_>>(), vec![0x111111, 0x111111, 0x222222, 0x222222]);
     }
 
-    /// A window's host pixels as a blit's source: the block under the
-    /// pels at a whole scale, none at a fractional one or off the surface.
+    /// A surface's host pixels as a blit's source: the block under the
+    /// pels, at a whole or fractional scale (its host size following the
+    /// cells); none off the surface or without a copy.
     #[test]
-    fn host_blocks_are_taken_at_whole_scales_only() {
+    fn host_blocks_follow_their_cells_at_any_scale() {
         let mut s = Surface::new(6, 4);
         s.set_dp(2.0);
         s.draw(DrawOp::Pel { x: 2, y: 1, color: 0xABCDEF, mix: Mix::Overpaint });
@@ -2174,7 +2211,10 @@ mod tests {
         assert!(s.host_block(5, 0, 2, 1).is_none(), "off the surface");
         let mut f = Surface::new(6, 4);
         f.set_dp(1.5);
-        assert!(f.host_block(0, 0, 2, 2).is_none(), "a fractional scale");
+        let b = f.host_block(0, 0, 2, 2).expect("a block at 1.5");
+        assert_eq!((b.w, b.h), (3, 3), "two pels' cells are 3 host pixels");
+        let b = f.host_block(1, 1, 1, 1).expect("one pel");
+        assert_eq!((b.w, b.h), (1, 1), "pel 1's cell is host pixels 2..3 (rounded)");
         assert!(Surface::new(6, 4).host_block(0, 0, 2, 2).is_none(), "no copy at 1");
     }
 

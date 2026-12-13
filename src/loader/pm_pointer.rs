@@ -68,6 +68,28 @@ use crate::gui::GUIMessage;
 // The RT_POINTER decoder lives in pointer_codec.rs (pure, fuzzed).
 pub use super::pointer_codec::decode_pointer_resource;
 
+/// An RT_POINTER resource as the picture to show, carrying its bitmap
+/// array's larger entry for the session's scale (`hi`, HiDPI step 5), and
+/// the array's mini entry; `None` when it is no pointer.
+pub fn pointer_from_resource(res: &[u8]) -> Option<(PointerImage, Option<PointerImage>)> {
+    let set = super::pointer_codec::decode_pointer_set(res)?;
+    let mut image = set.image;
+    image.hi = larger_render(image.width, &set.larger, crate::gui::scale::active_dp());
+    Some((image, set.mini))
+}
+
+/// Of `larger` (a picture's larger entries, smallest first), the one to
+/// draw a `width`-pel picture from at scale `dp`: the smallest at least
+/// `width · dp` wide, else the largest; none at scale 1.
+pub fn larger_render(width: u32, larger: &[PointerImage], dp: f32) -> Option<Arc<crate::gui::surface::HostImage>> {
+    if (dp - 1.0).abs() < 1e-3 { return None; }
+    let want = (width as f32 * dp).round() as u32;
+    let pick = larger.iter().find(|l| l.width >= want).or(larger.last())?;
+    Some(Arc::new(crate::gui::surface::HostImage {
+        w: pick.width, h: pick.height, argb: crate::gui::assets::rgba_to_argb(&pick.rgba),
+    }))
+}
+
 /// The system pointer a built-in control shows over itself: the I-beam
 /// over text it edits (entry fields, MLEs), else the arrow; `None` for a
 /// window that is not a control (frames, menus, title bars, clients).
@@ -163,6 +185,10 @@ pub struct PointerManager {
     /// The POINTERINFO of pointers made from bitmaps (WinCreatePointer,
     /// WinCreatePointerIndirect): fPointer, the hot spot and the bitmaps.
     infos: HashMap<u32, [u32; 7]>,
+    /// The mini icons of pointers that have one (a bitmap array's mini
+    /// entry, or `WinCreatePointerIndirect`'s mini bitmaps): what
+    /// `WinDrawPointer`'s `DP_MINI` draws.
+    minis: HashMap<u32, Arc<PointerImage>>,
     next: u32,
     /// The pointer set by WinSetPointer (0 = none).
     current: u32,
@@ -175,7 +201,7 @@ pub struct PointerManager {
 impl Default for PointerManager {
     fn default() -> Self {
         let arrow = SYS_HPOINTER_BASE + SPTR_ARROW;
-        PointerManager { created: HashMap::new(), infos: HashMap::new(), next: FIRST_CREATED_HPOINTER,
+        PointerManager { created: HashMap::new(), infos: HashMap::new(), minis: HashMap::new(), next: FIRST_CREATED_HPOINTER,
                          current: arrow, level: 0, shown: Some(arrow) }
     }
 }
@@ -211,6 +237,13 @@ impl PointerManager {
         Some(h)
     }
 
+    /// [`Self::create`], with the mini icon `mini` when there is one.
+    pub fn create_with_mini(&mut self, shape: PointerShape, mini: Option<PointerImage>, owner: u32) -> Option<u32> {
+        let h = self.create(shape, owner)?;
+        if let Some(mini) = mini { self.set_mini(h, mini); }
+        Some(h)
+    }
+
     /// Thread `tid` ended: its pointers are the process's, for any thread
     /// to destroy (ADR-0191 addendum; they could never be destroyed).
     pub fn forget_thread(&mut self, tid: u32) {
@@ -224,6 +257,7 @@ impl PointerManager {
         if self.created.get(&hptr).is_none_or(|c| c.owner != tid && c.owner != PROCESS_OWNER) { return false; }
         self.created.remove(&hptr);
         self.infos.remove(&hptr);
+        self.minis.remove(&hptr);
         if self.current == hptr {
             self.current = Self::system_handle(SPTR_ARROW);
         }
@@ -235,6 +269,14 @@ impl PointerManager {
 
     /// The POINTERINFO pointer `hptr` was made from, if it was.
     pub fn info(&self, hptr: u32) -> Option<[u32; 7]> { self.infos.get(&hptr).copied() }
+
+    /// Record the mini icon of created pointer `hptr`.
+    pub fn set_mini(&mut self, hptr: u32, mini: PointerImage) {
+        if self.created.contains_key(&hptr) { self.minis.insert(hptr, Arc::new(mini)); }
+    }
+
+    /// The mini icon of `hptr`, if it has one.
+    pub fn mini(&self, hptr: u32) -> Option<Arc<PointerImage>> { self.minis.get(&hptr).cloned() }
 
     /// WinSetPointer: `hptr` (0 hides the pointer); false for no pointer.
     pub fn set(&mut self, hptr: u32) -> bool {
@@ -349,12 +391,12 @@ impl super::Loader {
         if !self.pointer_desktop_ok(tid, hwnd) { return ApiResult::Normal(0); }
         let Ok(id) = u16::try_from(id) else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
         let res = self.shared.resource_mgr.lock_or_recover().find(hmod, crate::lx::header::RT_POINTER, id);
-        let image = res
+        let decoded = res
             .and_then(|(addr, size)| self.guest_read_bytes(addr, size as usize))
-            .and_then(|bytes| decode_pointer_resource(&bytes));
+            .and_then(|bytes| pointer_from_resource(&bytes));
         // A resource that is not a pointer counts as missing (unverified).
-        let Some(image) = image else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
-        let h = self.shared.pointers.lock_or_recover().create(PointerShape::Image(Arc::new(image)), tid);
+        let Some((image, mini)) = decoded else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
+        let h = self.shared.pointers.lock_or_recover().create_with_mini(PointerShape::Image(Arc::new(image)), mini, tid);
         match h {
             Some(h) => ApiResult::Normal(h),
             None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
@@ -668,6 +710,41 @@ pub(crate) mod tests {
         };
         let img = decode_pointer_resource(&array(&[color_pointer(), big])).unwrap();
         assert_eq!((img.width, img.height), (32, 32));
+    }
+
+    /// A black-and-white n × m pointer, all black (`m` its height).
+    fn mono_rect(n: u32, m: u32) -> Vec<u8> {
+        let mut f = file_header(BFT_POINTER, (0, 0), 0, n as u16, 2 * m as u16, 1);
+        f.extend([0, 0, 0, 0xFF, 0xFF, 0xFF]);
+        let off = f.len() as u32;
+        f[FH_OFF_BITS..FH_OFF_BITS + 4].copy_from_slice(&off.to_le_bytes());
+        f.extend(vec![0u8; (n.div_ceil(32) * 4 * 2 * m) as usize]);
+        f
+    }
+
+    /// HiDPI step 5: a bitmap array's larger entries of the same shape and
+    /// kind travel with the picture shown, smallest first, and its mini
+    /// entry (16 pels) is kept for DP_MINI.
+    #[test]
+    fn bitmap_arrays_give_larger_and_mini_entries() {
+        let res = array(&[mono_rect(64, 64), mono_rect(16, 16), mono_rect(32, 32), mono_rect(40, 40),
+                          mono_rect(64, 32), color_pointer(), mono_rect(64, 64)]);
+        let set = super::super::pointer_codec::decode_pointer_set(&res).unwrap();
+        assert_eq!((set.image.width, set.image.height), (32, 32));
+        assert_eq!(set.larger.iter().map(|l| (l.width, l.height)).collect::<Vec<_>>(), vec![(40, 40), (64, 64)],
+                   "one per width, not the 64 × 32 one nor the colour one");
+        assert_eq!(set.mini.map(|m| m.width), Some(16));
+        // A picture of the mini size has no mini entry.
+        let set = super::super::pointer_codec::decode_pointer_set(&array(&[mono_rect(16, 16)])).unwrap();
+        assert!(set.mini.is_none() && set.larger.is_empty());
+        // The entry drawn at a scale: the smallest wide enough, else the
+        // largest; none at 1.
+        let set = super::super::pointer_codec::decode_pointer_set(&res).unwrap();
+        assert_eq!(larger_render(32, &set.larger, 1.25).map(|h| h.w), Some(40));
+        assert_eq!(larger_render(32, &set.larger, 1.5).map(|h| h.w), Some(64));
+        assert_eq!(larger_render(32, &set.larger, 3.0).map(|h| h.w), Some(64));
+        assert!(larger_render(32, &set.larger, 1.0).is_none());
+        assert!(larger_render(32, &[], 2.0).is_none());
     }
 
     #[test]

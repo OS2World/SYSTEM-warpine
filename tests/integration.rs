@@ -8336,6 +8336,27 @@ fn gui_icons_from_handles_at_scale_two_match_the_golden() {
         &format!("{PICBUTTON_STEPS}1700 dump {{dump}}\n1900 quit\n"), &[("WARPINE_SCALE", "2")], 2.0);
 }
 
+/// pm_hidpi_test (ADR-0159 step 5, addendum 2026-12-13): an icon of a
+/// bitmap array shows its 32-pel picture and, with DP_MINI, its 16-pel mini
+/// icon; a memory bitmap stretched by GpiBitBlt doubles its pels. Alt+F4
+/// closes the window the goldens show.
+#[test]
+fn gui_pm_hidpi_test_draws_icons_and_bitmaps() {
+    assert_scripted_checks_pass("samples/pm_hidpi_test/pm_hidpi_test.exe", "pm_hidpi_test", 12,
+        "1500 key alt+f4\n5000 quit\n");
+}
+
+/// pm_hidpi_test's window at scales 1 and 2: at 2 the icon is drawn from
+/// its 64-pel entry (a one-host-pixel border and a diagonal the 32-pel one
+/// lacks), the mini icon from its own pels, and the memory bitmap's text,
+/// as it is and stretched, from the bitmap's host pixels.
+#[test]
+fn gui_pictures_at_scale_two_match_the_golden() {
+    check_gui_golden("pm_hidpi_test", "samples/pm_hidpi_test/pm_hidpi_test.exe", "2000 dump {dump}\n2200 quit\n");
+    check_gui_golden_scaled("pm_hidpi_test_scale2", "samples/pm_hidpi_test/pm_hidpi_test.exe",
+        "2000 dump {dump}\n2200 quit\n", &[("WARPINE_SCALE", "2")], 2.0);
+}
+
 #[test]
 fn gui_pm_button_test_matches_golden() {
     check_gui_golden("pm_button_test", "samples/pm_button_test/pm_button_test.exe",

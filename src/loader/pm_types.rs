@@ -333,7 +333,16 @@ pub struct Bitmap {
     pub planes: u16,
     /// Its pels when made, counted in `WindowManager::bitmap_pels`.
     pels: u64,
+    /// The host pixels of its copy at the session's scale (0 without
+    /// one), counted in `WindowManager::bitmap_host_px`.
+    host_px: u64,
 }
+
+/// Most host pixels the copies of a process's bitmaps at a display scale
+/// hold together (ADR-0159 addendum; Warpine's own bound, unverified): 32 M,
+/// 128 MB, so a scale cannot multiply [`MAX_PROCESS_BITMAP_PELS`]. Bitmaps
+/// past it stay pels, enlarged where they are drawn.
+pub const MAX_BITMAP_HOST_PX: u64 = 32 << 20;
 
 /// Most pels a process's bitmaps may hold together (Warpine's own bound,
 /// unverified; code review 2026-12-06: each 8192 × 8192 `GpiCreateBitmap`
@@ -849,6 +858,8 @@ pub struct WindowManager {
     /// The pels of `bitmaps`, at most [`MAX_PROCESS_BITMAP_PELS`] when
     /// made by the guest (`bitmap_room`).
     bitmap_pels: u64,
+    /// The host pixels of `bitmaps`' copies, at most [`MAX_BITMAP_HOST_PX`].
+    bitmap_host_px: u64,
     /// GPI regions (`GpiCreateRegion`, clip regions), by handle.
     pub regions: super::pm_region::RegionTable,
     /// Device contexts (`DevOpenDC`, `WinOpenWindowDC`) by handle.
@@ -1092,6 +1103,7 @@ impl WindowManager {
             surfaces: HashMap::new(),
             bitmaps: HashMap::new(),
             bitmap_pels: 0,
+            bitmap_host_px: 0,
             regions: Default::default(),
             palettes: Default::default(),
             dcs: HashMap::new(),
@@ -2229,18 +2241,33 @@ impl WindowManager {
         };
         let s = Surface::shared(w, h);
         // A window's surface keeps a copy in host pixels at the session's
-        // scale (ADR-0159 step 2b); bitmaps stay pels.
+        // scale (ADR-0159 step 2b); bitmaps too, within their bound.
         s.lock_or_recover().set_dp(self.session_scale.dp);
         self.surfaces.insert(frame, s.clone());
         Some(s)
     }
 
     /// The session's scales (ADR-0159), once the GUI knows them: every
-    /// window surface made before keeps its copy in host pixels at them.
+    /// window surface and bitmap made before keeps its copy in host pixels
+    /// at them.
     pub fn set_session_scale(&mut self, scale: crate::gui::scale::SessionScale) {
         self.session_scale = scale;
         for s in self.surfaces.values() {
             s.lock_or_recover().set_dp(scale.dp);
+        }
+        // Bitmaps made before take theirs again, oldest first.
+        let mut handles: Vec<u32> = self.bitmaps.keys().copied().collect();
+        handles.sort_unstable();
+        for h in &handles {
+            if let Some(b) = self.bitmaps.get_mut(h) {
+                b.surface.lock_or_recover().set_dp(1.0);
+                self.bitmap_host_px -= std::mem::take(&mut b.host_px);
+            }
+        }
+        for h in handles {
+            let Some(surface) = self.bitmaps.get(&h).map(|b| b.surface.clone()) else { continue };
+            let px = self.give_host_copy(&mut surface.lock_or_recover());
+            if let Some(b) = self.bitmaps.get_mut(&h) { b.host_px = px; }
         }
     }
 
@@ -2327,21 +2354,40 @@ impl WindowManager {
     }
 
     /// Register a bitmap of `width` × `height` pels and return its handle.
-    pub fn create_bitmap(&mut self, surface: Surface, bit_count: u16, planes: u16) -> u32 {
+    pub fn create_bitmap(&mut self, mut surface: Surface, bit_count: u16, planes: u16) -> u32 {
         let h = self.next_hbm;
         self.next_hbm += 1;
         let pels = u64::from(surface.width) * u64::from(surface.height);
         self.bitmap_pels += pels;
+        let host_px = self.give_host_copy(&mut surface);
         self.bitmaps.insert(h, Bitmap {
-            surface: Arc::new(Mutex::new(surface)), bit_count, planes, pels,
+            surface: Arc::new(Mutex::new(surface)), bit_count, planes, pels, host_px,
         });
         h
+    }
+
+    /// Give bitmap surface `s` a copy in host pixels at the session's
+    /// scale, as windows have (ADR-0159 addendum: drawing into a memory
+    /// presentation space is then crisp where it is blitted), while the
+    /// process's copies stay within [`MAX_BITMAP_HOST_PX`]; the host pixels
+    /// taken (0: none, at scale 1 or past the bound).
+    fn give_host_copy(&mut self, s: &mut Surface) -> u64 {
+        let dp = self.session_scale.dp;
+        if (dp - 1.0).abs() < 1e-3 { return 0; }
+        let (hw, hh) = crate::gui::scale::to_host(s.width, s.height, dp);
+        let px = u64::from(hw) * u64::from(hh);
+        if self.bitmap_host_px + px > MAX_BITMAP_HOST_PX { return 0; }
+        s.set_dp(dp);
+        if (s.dp() - 1.0).abs() < 1e-3 { return 0; }
+        self.bitmap_host_px += px;
+        px
     }
 
     /// Bitmap `hbm`, no longer registered.
     pub fn remove_bitmap(&mut self, hbm: u32) -> Option<Bitmap> {
         let b = self.bitmaps.remove(&hbm)?;
         self.bitmap_pels -= b.pels;
+        self.bitmap_host_px -= b.host_px;
         Some(b)
     }
 
@@ -2891,6 +2937,30 @@ mod tests {
     /// A pull-down is as wide as its widest row (label, accelerator text,
     /// their room), never narrower than MENU_DROPDOWN_W; owner-drawn rows
     /// take the width their owner measured.
+    /// ADR-0159 addendum 2026-12-13: bitmaps made at a display scale keep
+    /// a copy in host pixels, within MAX_BITMAP_HOST_PX together; one past
+    /// it stays pels; a removed one gives its share back; a scale known
+    /// later gives the bitmaps made before theirs.
+    #[test]
+    fn bitmaps_keep_host_copies_within_their_bound() {
+        use super::super::mutex_ext::MutexExt;
+        let mut wm = WindowManager::new();
+        let small = wm.create_bitmap(crate::gui::surface::Surface::new(10, 10), 24, 1);
+        assert_eq!(wm.bitmaps[&small].surface.lock_or_recover().dp(), 1.0, "none at scale 1");
+        wm.set_session_scale(crate::gui::scale::SessionScale::from_milli(2000, 1000).unwrap());
+        assert_eq!(wm.bitmaps[&small].surface.lock_or_recover().dp(), 2.0, "given one when the scale came");
+        assert_eq!(wm.bitmap_host_px, 400);
+        // 4096 × 2048 pels are 32 M host pixels at 2: past the bound with
+        // the small one.
+        let big = wm.create_bitmap(crate::gui::surface::Surface::new(4096, 2048), 24, 1);
+        assert_eq!(wm.bitmaps[&big].surface.lock_or_recover().dp(), 1.0, "past the bound: pels");
+        assert!(wm.remove_bitmap(small).is_some());
+        assert_eq!(wm.bitmap_host_px, 0);
+        let again = wm.create_bitmap(crate::gui::surface::Surface::new(100, 50), 24, 1);
+        assert_eq!(wm.bitmaps[&again].surface.lock_or_recover().dp(), 2.0);
+        assert_eq!(wm.bitmap_host_px, 200 * 100);
+    }
+
     #[test]
     fn pulldowns_are_as_wide_as_their_items() {
         use super::*;
@@ -2969,7 +3039,7 @@ mod tests {
             clipboard_open: _, clipboard_opener: _, clipboard_text: _, accel_tables: _, accel_codepages: _,
             next_hwnd: _, next_hps: _, next_hmq: _, next_haccel: _, drag_pointer: _, cursor_rate_ms: _,
             first_scroll_rate_ms: _, scroll_rate_ms: _, sys_values: _, alt_alone: _, cursor_blink_off: _,
-            bitmaps: _, bitmap_pels: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
+            bitmaps: _, bitmap_pels: _, bitmap_host_px: _, regions: _, palettes: _, next_hbm: _, next_hdc: _, input: _,
             input_seq: _, session_work_area: _, handle_slot: _, activation_claimed: _, remote_sends: _,
             session_link: _, input_tag: _, input_tag_used: _, input_ack: _, vio_screen: _, vio_cell: _,
             session_scale: _, sys_colors: _, key_state: _, pending_guest_frees: _, owner_drawing: _,

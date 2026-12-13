@@ -509,8 +509,10 @@ typedef struct _MLEOVERFLOW {
 #define DLGC_SCROLLBAR        0x0080
 #define DLGC_MENU             0x0100
 #define DLGC_MLE              0x0400
+#define DP_NORMAL             0x0000
 #define DP_HALFTONED          0x0001
 #define DP_INVERTED           0x0002
+#define DP_MINI               0x0004  /* the PM Reference's DP_MINIICON */
 #define EDI_FIRSTTABITEM      0x0000
 #define EDI_LASTTABITEM       0x0001
 #define EDI_NEXTTABITEM       0x0002

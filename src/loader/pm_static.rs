@@ -331,8 +331,9 @@ impl Loader {
                 let res = self.shared.resource_mgr.lock_or_recover()
                     .find(EXE_RESOURCE_MODULE, crate::lx::header::RT_POINTER, id)?;
                 let bytes = self.guest_read_bytes(res.0, res.1 as usize)?;
-                let img = super::pm_pointer::decode_pointer_resource(&bytes)?;
-                Some(Picture { w: img.width, h: img.height, pels: crate::gui::assets::rgba_to_argb(&img.rgba), hi: None })
+                // With its bitmap array's larger entry (HiDPI step 5).
+                let (img, _) = super::pm_pointer::pointer_from_resource(&bytes)?;
+                Some(Picture { w: img.width, h: img.height, pels: crate::gui::assets::rgba_to_argb(&img.rgba), hi: img.hi })
             }
             StaticKind::SysIcon => {
                 let pels = crate::gui::assets::icon_argb(id as u32)?.to_vec();

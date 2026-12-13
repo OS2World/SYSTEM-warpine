@@ -28,7 +28,7 @@ mod gui {
         pub struct HostImage;
     }
     pub mod pointer {
-        #[derive(Debug)]
+        #[derive(Clone, Debug)]
         pub struct PointerImage {
             pub width: u32,
             pub height: u32,
@@ -48,10 +48,26 @@ mod bitmap_codec;
 #[allow(dead_code)]
 mod pointer_codec;
 
+/// The invariants of every decoded picture.
+fn check(img: &gui::pointer::PointerImage) {
+    assert!(img.width > 0 && img.height > 0 && img.width <= 256 && img.height <= 256);
+    assert_eq!(img.rgba.len(), (img.width * img.height * 4) as usize, "four bytes per pel");
+    assert!((0..img.width as i32).contains(&img.hot_x) && (0..img.height as i32).contains(&img.hot_y));
+}
+
 fuzz_target!(|data: &[u8]| {
-    if let Some(img) = pointer_codec::decode_pointer_resource(data) {
-        assert!(img.width > 0 && img.height > 0 && img.width <= 256 && img.height <= 256);
-        assert_eq!(img.rgba.len(), (img.width * img.height * 4) as usize, "four bytes per pel");
-        assert!((0..img.width as i32).contains(&img.hot_x) && (0..img.height as i32).contains(&img.hot_y));
+    if let Some(set) = pointer_codec::decode_pointer_set(data) {
+        check(&set.image);
+        // A bitmap array's larger entries (HiDPI) and mini entry.
+        let mut last = set.image.width;
+        for l in &set.larger {
+            check(l);
+            assert!(l.width > last, "larger entries grow");
+            last = l.width;
+        }
+        if let Some(m) = &set.mini {
+            check(m);
+            assert!(m.width == pointer_codec::MINI_SIZE && set.image.width > m.width);
+        }
     }
 });

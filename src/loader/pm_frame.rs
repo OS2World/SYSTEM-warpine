@@ -764,9 +764,9 @@ impl Loader {
         let id = u16::try_from(id).ok()?;
         let res = self.shared.resource_mgr.lock_or_recover().find(hmod, crate::lx::header::RT_POINTER, id)?;
         let bytes = self.guest_read_bytes(res.0, res.1 as usize)?;
-        let image = super::pointer_codec::decode_pointer_resource(&bytes)?;
+        let (image, mini) = super::pm_pointer::pointer_from_resource(&bytes)?;
         let shape = crate::gui::pointer::PointerShape::Image(std::sync::Arc::new(image));
-        self.shared.pointers.lock_or_recover().create(shape, tid)
+        self.shared.pointers.lock_or_recover().create_with_mini(shape, mini, tid)
     }
 
     /// `WinDefWindowProc` for the frame formatting messages of a frame

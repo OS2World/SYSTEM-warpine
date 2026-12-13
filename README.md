@@ -46,7 +46,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 
 - **Applications** — `make -C apps install` puts them on drive C (ADR-0150), or `make -C apps package` builds the Text Editor as a `.WAP` package (ADR-0165); the Workplace Shell process gives each a program object in the Productivity folder; the Text Editor cannot print yet.
 - **More GPI** — palettes, pattern sets, transformed line widths, glyphs and blits, and elliptic and polygon regions are missing.
-- **HiDPI** — programs' own icons, patterned lines and areas, raster-operation blits and transformed text are still their pels enlarged at a scale; the full-screen console in IBM Plex Mono has not been seen on a real display yet.
+- **HiDPI** — the mouse pointer, and icons that hold no larger picture, are still their pels enlarged at a scale; the full-screen console in IBM Plex Mono has not been seen on a real display yet.
 - **Games and video** — DIVE and OpenGL are not implemented; the spooler reports no printers.
 
 _Screenshots captured from uncommitted changes on top of `d50f54c4` on 2026-12-13, every image retaken with the windows' shadows (ADR-0195), the text window at the top as before; the HiDPI pair in host pixels._
@@ -117,7 +117,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3589 unit tests and 416 integration tests (these need /dev/kvm)
+cargo test                                  # 3592 unit tests and 418 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)

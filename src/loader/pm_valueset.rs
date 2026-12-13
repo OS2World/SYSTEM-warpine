@@ -775,16 +775,28 @@ impl Loader {
     /// icons are Warpine's pictograms (`pm_msgbox::icon_pels`). FALSE when
     /// there is no picture.
     pub(super) fn paint_icon_handle(&self, p: &Painter, (x, y, w, h): (i32, i32, i32, i32), hptr: u32, fit: bool) -> bool {
-        let shape = self.shared.pointers.lock_or_recover().shape(hptr);
+        let (shape, mini) = {
+            let mgr = self.shared.pointers.lock_or_recover();
+            (mgr.shape(hptr), mgr.mini(hptr))
+        };
         match shape {
-            Some(PointerShape::Image(img)) => {
+            Some(PointerShape::Image(full)) => {
+                // A small place takes the mini icon when there is one, as
+                // the system icons do (ADR-0147 addendum), its own pels at
+                // every scale (a program's may be drawn otherwise than its
+                // picture).
+                let small = w <= crate::gui::assets::MINI_ICON_SIZE as i32 && h <= crate::gui::assets::MINI_ICON_SIZE as i32;
+                let (img, hi) = match mini {
+                    Some(m) if small => (m, None),
+                    _ => (full.clone(), full.hi.clone()),
+                };
                 let (iw, ih) = (img.width as i32, img.height as i32);
                 // RGBA rows from the top, as ARGB (alpha kept: soft edges).
                 let pel = |sx: i32, sy: i32| {
                     let i = ((ih - 1 - sy) * iw + sx) as usize * 4;
                     img.rgba.get(i..i + 4).map_or(0, |c| (c[3] as u32) << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32)
                 };
-                blit_scaled(p, (x, y, w, h), (iw, ih), fit || iw > w || ih > h, pel, img.hi.clone());
+                blit_scaled(p, (x, y, w, h), (iw, ih), fit || iw > w || ih > h, pel, hi);
                 true
             }
             Some(PointerShape::System(_)) => {

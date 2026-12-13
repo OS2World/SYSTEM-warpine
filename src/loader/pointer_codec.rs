@@ -107,11 +107,30 @@ fn decode_entry(res: &[u8], fh: usize) -> Option<(PointerImage, bool)> {
     Some((PointerImage { width: w, height: h, hot_x, hot_y, rgba, hi: None }, color))
 }
 
+/// The size of a mini icon, half the display's pointer size (`SV_CXICON`
+/// / 2; PM Reference, `WinDrawPointer`'s `DP_MINI`).
+pub(crate) const MINI_SIZE: u32 = POINTER_SIZE / 2;
+
+/// An RT_POINTER resource decoded ([`decode_pointer_set`]).
+#[derive(Debug)]
+pub struct PointerSet {
+    /// The picture shown.
+    pub image: PointerImage,
+    /// A bitmap array's larger entries of the same picture (the same
+    /// proportions, colour or not as `image`), smallest first, one per
+    /// width: drawn in its place at a display scale (HiDPI step 5).
+    pub larger: Vec<PointerImage>,
+    /// A bitmap array's mini entry (`MINI_SIZE` wide; colour first), drawn
+    /// by `WinDrawPointer`'s `DP_MINI` and in small places.
+    pub mini: Option<PointerImage>,
+}
+
 /// Decode an RT_POINTER resource (a pointer or icon file, or a bitmap
 /// array of them) into the image to show: from an array, the first entry
 /// of the display's pointer size (`POINTER_SIZE`), a colour one before a
-/// black-and-white one, else the first entry.
-pub fn decode_pointer_resource(res: &[u8]) -> Option<PointerImage> {
+/// black-and-white one, else the first entry; with the array's larger and
+/// mini entries.
+pub fn decode_pointer_set(res: &[u8]) -> Option<PointerSet> {
     let mut candidates = Vec::new();
     if u16_at(res, 0)? == BFT_BITMAPARRAY {
         let mut at = 0usize;
@@ -135,11 +154,36 @@ pub fn decode_pointer_resource(res: &[u8]) -> Option<PointerImage> {
         let device_size = c.image.width == POINTER_SIZE && c.image.height == POINTER_SIZE;
         (device_size, c.color)
     };
-    let mut best: Option<Candidate> = None;
-    for c in candidates {
-        if best.as_ref().is_none_or(|b| score(&c) > score(b)) {
-            best = Some(c);
+    let mut best = 0;
+    for (i, c) in candidates.iter().enumerate() {
+        if score(c) > score(&candidates[best]) { best = i; }
+    }
+    if candidates.is_empty() { return None; }
+    let chosen = candidates.swap_remove(best);
+    let (cw, ch) = (chosen.image.width as u64, chosen.image.height as u64);
+    let same_shape = |c: &Candidate| c.image.width as u64 * ch == c.image.height as u64 * cw;
+    // Mini: the first colour one, else the first; not when the picture
+    // shown is that small itself.
+    let mut mini: Option<Candidate> = None;
+    if chosen.image.width > MINI_SIZE {
+        for c in candidates.iter().filter(|c| c.image.width == MINI_SIZE && same_shape(c)) {
+            if mini.as_ref().is_none_or(|m| c.color && !m.color) {
+                mini = Some(Candidate { image: c.image.clone(), color: c.color });
+            }
         }
     }
-    best.map(|b| b.image)
+    let mut larger: Vec<PointerImage> = Vec::new();
+    for c in candidates {
+        if c.color == chosen.color && c.image.width > chosen.image.width && same_shape(&c)
+            && !larger.iter().any(|l| l.width == c.image.width) {
+            larger.push(c.image);
+        }
+    }
+    larger.sort_by_key(|l| l.width);
+    Some(PointerSet { image: chosen.image, larger, mini: mini.map(|m| m.image) })
+}
+
+/// The picture [`decode_pointer_set`] shows.
+pub fn decode_pointer_resource(res: &[u8]) -> Option<PointerImage> {
+    decode_pointer_set(res).map(|s| s.image)
 }

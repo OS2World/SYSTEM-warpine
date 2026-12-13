@@ -1,0 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_hidpi_test.rc - the icon written by make_icons.py */
+#include "pm_hidpi_test.h"
+
+ICON ID_ICON_SIZES sizes.ico
