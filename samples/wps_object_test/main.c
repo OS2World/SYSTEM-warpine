@@ -432,6 +432,9 @@ static void library_icon_checks( WPObject *drives, WPObject *disk )
 }
 
 static void drop_on_program( HAB hab, WPObject *prog, PROGDETAILS *set );
+static void launchpad_program_drop( HAB hab, WPObject *prog );
+static void wait_for_runs( HAB hab, WPObject *prog );
+static LONG file_size( const char *name );
 static void open_with_association( HAB hab, WPObject *prog );
 
 static BOOL exists( const char *name )
@@ -1318,6 +1321,75 @@ static void trash_checks( void )
 
 /* The LaunchPad (ADR-0192): buttons set up by OBJECTS=, added, not
  * twice, removed. */
+/* The LaunchPad bar's client of `bar`, and where things are on it (its
+ * layout, wplaunch.c: a 10-pel grip, 44-pel buttons, an 8-pel strip of
+ * drawers' arrows above them). */
+#define LP_GRIP_CX   10
+#define LP_BUTTON_CX 44
+#define LP_BUTTON_CY 44
+static HWND lp_client( HWND bar ) { return( WinWindowFromID( bar, FID_CLIENT ) ); }
+
+/* The open drawer's frame (its client of class WrpLaunchPadDrawer), or
+ * NULLHANDLE. */
+static HWND open_drawer( void )
+{
+    HENUM e = WinBeginEnumWindows( HWND_DESKTOP );
+    HWND  w, found = NULLHANDLE;
+    char  cls[32];
+    while( !found && ( w = WinGetNextWindow( e ) ) != NULLHANDLE ) {
+        HWND c = WinWindowFromID( w, FID_CLIENT );
+        if( c && WinQueryClassName( c, sizeof( cls ), cls ) && strcmp( cls, "WrpLaunchPadDrawer" ) == 0 ) found = w;
+    }
+    WinEndEnumWindows( e );
+    return( found );
+}
+
+/* A DM_DROP of `obj` on the bar's client at client point (x, y). */
+static void drop_on_bar( HWND client, WPObject *obj, LONG x, LONG y, BOOL over_only, MRESULT *over )
+{
+    PDRAGINFO pdi = DrgAllocDraginfo( 1 );
+    DRAGITEM  it;
+    POINTL    p;
+    if( !pdi ) return;
+    memset( &it, 0, sizeof( it ) );
+    _wpFormatDragItem( obj, &it );
+    DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
+    pdi->hwndSource = NULLHANDLE;
+    pdi->usOperation = DO_DEFAULT;
+    p.x = x;
+    p.y = y;
+    WinMapWindowPoints( client, HWND_DESKTOP, &p, 1 );
+    pdi->xDrop = (SHORT)p.x;
+    pdi->yDrop = (SHORT)p.y;
+    if( over ) *over = WinSendMsg( client, DM_DRAGOVER, MPFROMP( pdi ), 0 );
+    if( !over_only ) WinSendMsg( client, DM_DROP, MPFROMP( pdi ), 0 );
+    DrgDeleteDraginfoStrHandles( pdi );
+    DrgFreeDraginfo( pdi );
+}
+
+/* A file dropped on a program object's LaunchPad button starts the
+ * program with it (round six), as a drop on the program object does. */
+static void launchpad_program_drop( HAB hab, WPObject *prog )
+{
+    WPLaunchPad *lp = (WPLaunchPad *)_wpclsNew( _WPLaunchPad, "Pad of a program", "", NULL, FALSE );
+    WPObject    *file;
+    HWND         bar, client;
+    MRESULT      over = 0;
+    make_file( "DROP ME.TXT", "x" );
+    file = _wpclsQueryObjectFromPath( _WPFileSystem, "DROP ME.TXT" );
+    if( !lp || !file || !_wpAddToLaunchPad( lp, prog ) ) { check( "launchpad drop: a pad, a file, a button", FALSE ); return; }
+    bar = _wpViewObject( (WPObject *)lp, NULLHANDLE, OPEN_CONTENTS, 0 );
+    client = bar ? lp_client( bar ) : NULLHANDLE;
+    drop_on_bar( client, file, LP_GRIP_CX + LP_BUTTON_CX / 2, LP_BUTTON_CY / 2, FALSE, &over );
+    check( "launchpad: a program's button takes a file", SHORT1FROMMR( over ) == DOR_DROP );
+    wait_for_runs( hab, prog );
+    check( "... dropped there, the program started with it", file_size( "DROP ME.TXT" ) == 7 );
+    check( "... and no button was added for the file", _wpQueryLaunchPadObjects( lp, NULL, 0 ) == 1 );
+    _wpUnlockObject( file );
+    _wpDelete( file, 0 );
+    _wpFree( (WPObject *)lp );
+}
+
 static void launchpad_checks( void )
 {
     WPLaunchPad *lp;
@@ -1332,6 +1404,60 @@ static void launchpad_checks( void )
     check( "launchpad: not twice", !_wpAddToLaunchPad( lp, drives ) );
     check( "launchpad: removed", _wpRemoveFromLaunchPad( lp, 0 ) && _wpQueryLaunchPadObjects( lp, h, 4 ) == 1
            && h[0] == _wpQueryHandle( drives ) && !_wpRemoveFromLaunchPad( lp, 5 ) );
+    /* Drawers (round six): a button's column of objects. */
+    {
+        WPObject *trash = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_TRASH>", FALSE );
+        WPObject *desk = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE );
+        HAB       hab = WinQueryAnchorBlock( HWND_DESKTOP );
+        HWND      bar, client, drawer;
+        check( "drawer: an object added to button 0's drawer", trash && _wpAddToDrawer( lp, 0, trash )
+               && _wpQueryDrawerObjects( lp, 0, h, 4 ) == 1 && h[0] == _wpQueryHandle( trash ) );
+        check( "drawer: not twice, nor to a button that is none, nor itself",
+               !_wpAddToDrawer( lp, 0, trash ) && !_wpAddToDrawer( lp, 3, trash ) && !_wpAddToDrawer( lp, 0, (WPObject *)lp ) );
+        {
+            /* Its record: the version (1), then button 0's count and handle. */
+            ULONG rec[8], cb = sizeof( rec );
+            check( "drawer: kept with the state", _wpSaveState( (WPObject *)lp )
+                   && _wpRestoreData( (WPObject *)lp, "WPLaunchPad", 3, (PBYTE)rec, &cb ) && cb == 3 * sizeof( ULONG )
+                   && rec[0] == 1 && rec[1] == 1 && rec[2] == _wpQueryHandle( trash ) );
+            check( "... and read back", _wpRestoreState( (WPObject *)lp, 0 )
+                   && _wpQueryDrawerObjects( lp, 0, h, 4 ) == 1 && h[0] == _wpQueryHandle( trash ) );
+            check( "drawer: an object taken out", _wpAddToDrawer( lp, 0, drives ) && _wpRemoveFromDrawer( lp, 0, 1 )
+                   && _wpQueryDrawerObjects( lp, 0, NULL, 0 ) == 1 && !_wpRemoveFromDrawer( lp, 0, 4 ) );
+        }
+        bar = _wpViewObject( (WPObject *)lp, NULLHANDLE, OPEN_CONTENTS, 0 );
+        client = bar ? lp_client( bar ) : NULLHANDLE;
+        /* A click on the button's arrow opens its drawer above it; Esc
+         * closes it. */
+        WinSendMsg( client, WM_BUTTON1UP, MPFROM2SHORT( LP_GRIP_CX + LP_BUTTON_CX / 2, LP_BUTTON_CY + 2 ), 0 );
+        drawer = open_drawer();
+        check( "drawer: its arrow opens it", drawer != NULLHANDLE );
+        if( drawer ) {
+            SWP sd, sb;
+            WinQueryWindowPos( drawer, &sd );
+            WinQueryWindowPos( bar, &sb );
+            check( "... above the bar", sd.y >= sb.y + sb.cy - 2 );
+            WinSendMsg( WinWindowFromID( drawer, FID_CLIENT ), WM_CHAR, MPFROMSH2CH( KC_VIRTUALKEY, 1, 0 ), MPFROM2SHORT( 0, VK_ESC ) );
+            check( "... Esc closes it", !WinIsWindow( hab, drawer ) && open_drawer() == NULLHANDLE );
+        }
+        /* An object dropped on the arrow goes into the drawer. */
+        if( desk ) drop_on_bar( client, desk, LP_GRIP_CX + LP_BUTTON_CX / 2, LP_BUTTON_CY + 2, FALSE, NULL );
+        check( "drawer: an object dropped on its arrow goes in it", desk && _wpQueryDrawerObjects( lp, 0, h, 4 ) == 2
+               && h[1] == _wpQueryHandle( desk ) && _wpQueryLaunchPadObjects( lp, NULL, 0 ) == 1 );
+        if( bar ) WinDestroyWindow( bar );
+        /* Junk drawer records: another version, a count past a drawer's
+         * size; each reads no drawer. */
+        {
+            ULONG bad[3] = { 9, 1, 0 }, big[3] = { 1, 200, 0 };
+            check( "drawer junk: another version and a huge count read nothing",
+                   _wpSaveData( (WPObject *)lp, "WPLaunchPad", 3, (PBYTE)bad, sizeof( bad ) )
+                   && _wpRestoreState( (WPObject *)lp, 0 ) && _wpQueryDrawerObjects( lp, 0, NULL, 0 ) == 0
+                   && _wpSaveData( (WPObject *)lp, "WPLaunchPad", 3, (PBYTE)big, sizeof( big ) )
+                   && _wpRestoreState( (WPObject *)lp, 0 ) && _wpQueryDrawerObjects( lp, 0, NULL, 0 ) == 0 );
+        }
+        if( trash ) _wpUnlockObject( trash );
+        if( desk ) _wpUnlockObject( desk );
+    }
     /* Junk saved data (round three; stored data is untrusted, ADR-0191):
      * a handle list of an odd size naming no object, a position cut
      * short. Restored, the bar holds the one whole handle and shows it
@@ -2148,6 +2274,7 @@ static void view_checks( void )
                a != NULLHANDLE && !_wpFindUseItem( prog, USAGE_OPENVIEW, NULL ) );
         drop_on_program( hab, prog, &set );
         open_with_association( hab, prog );
+        launchpad_program_drop( hab, prog );
         _wpFree( prog );
     program_done:;
     }

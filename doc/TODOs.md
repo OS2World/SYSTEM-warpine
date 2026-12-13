@@ -35,7 +35,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The Interface Repository (ADR-0145): IBM's `.ir` files are not read.
 - [ ] **`somidl`**, if needed: OIDL `.csc` input, `TC_<Name>` TypeCode constants for declared types (the kernel has TypeCodes, ADR-0128), DSOM.
 - [ ] **Smaller**: C++ SOM objects on the stack and in static storage; `SOMU` classes, IDL metadata.
-- [ ] **The Task Bar and LaunchPad, what is left** (ADR-0192; the bar's menus hanging below it and saved desktop icons moved out from under it done in round five, ADR-0192 addendum 2026-12-13): the LaunchPad's drawers and a drop onto a program's button starting it with the file.
 - [ ] **WPS classes** (ADR-0129: guest code in the SDK's `libwps.a`)
   - [ ] Pop-up menus: the Print item.
   - [ ] The folder menu bar: Find, and a system-wide menu bar setting.

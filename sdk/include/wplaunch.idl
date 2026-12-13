@@ -5,7 +5,10 @@
 // switches to a program that already runs (marked under its button); an
 // object dropped on the bar gets a button. The buttons are the objects'
 // handles, kept with the object's state (OBJECTS=<ID>,<ID>,… sets them up).
-// The class is Warpine's own.
+// Each button has a drawer (round six): a small column of objects that
+// opens above it from the arrow over its icon; objects dropped on the
+// arrow or the open drawer go in it. A file dropped on a program object's
+// button starts the program with it. The class is Warpine's own.
 #ifndef wplaunch_idl
 #define wplaunch_idl
 
@@ -22,16 +25,31 @@ interface WPLaunchPad : WPAbstract
     // The button at ulIndex (0 the first) taken off.
     ULONG wpQueryLaunchPadObjects(in PULONG pulHandles, in ULONG cMax);
     // The buttons' object handles, in order (at most cMax); their count.
+    BOOL wpAddToDrawer(in ULONG ulButton, in WPObject Object);
+    // The object at the end of button ulButton's drawer (FALSE when there is
+    // no such button, the object is in that drawer already, or it is full).
+    BOOL wpRemoveFromDrawer(in ULONG ulButton, in ULONG ulIndex);
+    // The drawer's object at ulIndex taken out.
+    ULONG wpQueryDrawerObjects(in ULONG ulButton, in PULONG pulHandles, in ULONG cMax);
+    // The drawer's object handles, in order (at most cMax); their count.
 
 #ifdef __SOMIDL__
     implementation {
-        releaseorder: wpAddToLaunchPad, wpRemoveFromLaunchPad, wpQueryLaunchPadObjects;
+        releaseorder: wpAddToLaunchPad, wpRemoveFromLaunchPad, wpQueryLaunchPadObjects,
+                      wpAddToDrawer, wpRemoveFromDrawer, wpQueryDrawerObjects;
         callstyle = oidl;
         filestem = wplaunch;
         functionprefix = wplp_;
         metaclass = M_WPLaunchPad;
         ULONG count;
         ULONG handles[32];
+        // Each button's drawer: its count, and its objects' handles at
+        // drawers[button * 8 …] (8 a drawer).
+        ULONG drawerCount[32];
+        ULONG drawers[256];
+        // The open drawer's window and its button.
+        HWND drawer;
+        ULONG drawerButton;
         HWND bar;
         LONG barX;
         LONG barY;
