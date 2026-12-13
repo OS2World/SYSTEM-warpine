@@ -665,6 +665,7 @@ static void close_views( WPObject *somSelf, BOOL keep_running );
  * object does not end it. */
 SOM_Scope BOOL SOMLINK wpobj_wpFree( WPObject *somSelf )
 {
+    if( !wrp_wps_free_begin( somSelf ) ) return( FALSE );
     close_views( somSelf, TRUE );
     wrp_wps_close_pickers( somSelf );
     _somFree( somSelf );
@@ -690,22 +691,124 @@ SOM_Scope BOOL SOMLINK wpobj_wpIsObjectInitialized( WPObject *somSelf )
     return( WPObjectGetData( somSelf )->initialized );
 }
 
+/* ---- Lock holders (ADR-0191 addendum 2026-12-13) ----
+ * A lock keeps an object from going dormant; wpFree also waits for the
+ * locks other threads hold, so none of them uses it after it is freed.
+ * Each lock is counted for the thread that took it (four by id, the rest
+ * together), or for the folder listing it was handed to. All in the
+ * critical section. */
+
+#define LOCK_SLOTS ( sizeof( ( (WPObjectData *)0 )->lockTids ) / sizeof( ULONG ) )
+
+/* One lock more, the calling thread's. */
+static void hold_locked( WPObject *obj )
+{
+    WPObjectData *somThis = WPObjectGetData( obj );
+    ULONG         me = (ULONG)wrp_wps_this_thread(), k, free_slot = LOCK_SLOTS;
+    _locks++;
+    for( k = 0; k < LOCK_SLOTS; k++ ) {
+        if( _lockCounts[k] && _lockTids[k] == me ) { _lockCounts[k]++; return; }
+        if( !_lockCounts[k] && free_slot == LOCK_SLOTS ) free_slot = k;
+    }
+    if( free_slot < LOCK_SLOTS ) {
+        _lockTids[free_slot] = me;
+        _lockCounts[free_slot] = 1;
+    } else {
+        _lockOthers++;
+    }
+}
+
+/* One lock fewer: the calling thread's, else one of the threads past the
+ * slots, else another thread's (a lock may be given back by another
+ * thread than took it). FALSE when it holds none but listings'. */
+static BOOL release_locked( WPObject *obj )
+{
+    WPObjectData *somThis = WPObjectGetData( obj );
+    ULONG         me = (ULONG)wrp_wps_this_thread(), k;
+    if( _locks <= _lockListed ) return( FALSE );
+    _locks--;
+    for( k = 0; k < LOCK_SLOTS; k++ ) {
+        if( _lockCounts[k] && _lockTids[k] == me ) { _lockCounts[k]--; return( TRUE ); }
+    }
+    if( _lockOthers ) { _lockOthers--; return( TRUE ); }
+    for( k = 0; k < LOCK_SLOTS; k++ ) {
+        if( _lockCounts[k] ) { _lockCounts[k]--; return( TRUE ); }
+    }
+    return( TRUE );
+}
+
+/* The locks threads other than the calling one hold. */
+static ULONG others_locked( WPObject *obj )
+{
+    WPObjectData *somThis = WPObjectGetData( obj );
+    ULONG         me = (ULONG)wrp_wps_this_thread(), mine = 0, k;
+    for( k = 0; k < LOCK_SLOTS; k++ ) if( _lockCounts[k] && _lockTids[k] == me ) mine = _lockCounts[k];
+    return( _locks - _lockListed - mine );
+}
+
+void wrp_wps_lock_to_listing_locked( WPObject *obj )
+{
+    if( release_locked( obj ) ) {
+        WPObjectGetData( obj )->locks++;
+        WPObjectGetData( obj )->lockListed++;
+    }
+}
+
+void wrp_wps_unlock_listed_locked( WPObject *obj )
+{
+    WPObjectData *somThis = WPObjectGetData( obj );
+    if( _lockListed ) { _lockListed--; _locks--; }
+}
+
+ULONG wrp_wps_listed_locks( WPObject *obj )
+{
+    return( WPObjectGetData( obj )->lockListed );
+}
+
+BOOL wrp_wps_dying_locked( WPObject *obj )
+{
+    return( WPObjectGetData( obj )->dying );
+}
+
+/* How long wpFree waits for other threads' locks, in steps of
+ * FREE_WAIT_STEP_MS (Warpine's choice, unverified): 2 s. */
+#define FREE_WAIT_STEPS   2000
+#define FREE_WAIT_STEP_MS 1
+
+/* wpFree's first step, in every class's override: once no other thread
+ * holds a lock on `obj`, it is marked dying, so no look-up hands it out
+ * again. FALSE when other threads still hold it after the wait: the free
+ * is refused (ADR-0191 addendum 2026-12-13). A second call (a parent
+ * class's wpFree) finds it dying already. */
+BOOL wrp_wps_free_begin( WPObject *obj )
+{
+    ULONG step;
+    for( step = 0; step < FREE_WAIT_STEPS; step++ ) {
+        BOOL ok;
+        DosEnterCritSec();
+        ok = WPObjectGetData( obj )->dying || others_locked( obj ) == 0;
+        if( ok ) WPObjectGetData( obj )->dying = TRUE;
+        DosExitCritSec();
+        if( ok ) return( TRUE );
+        DosSleep( FREE_WAIT_STEP_MS );
+    }
+    return( FALSE );
+}
+
 /* Lock counts change in the critical section: several threads lock and
  * unlock one object (ADR-0191 rule 8). */
 SOM_Scope void SOMLINK wpobj_wpLockObject( WPObject *somSelf )
 {
     DosEnterCritSec();
-    WPObjectGetData( somSelf )->locks++;
+    hold_locked( somSelf );
     DosExitCritSec();
 }
 
 SOM_Scope BOOL SOMLINK wpobj_wpUnlockObject( WPObject *somSelf )
 {
-    WPObjectData *somThis = WPObjectGetData( somSelf );
-    BOOL          ok;
+    BOOL ok;
     DosEnterCritSec();
-    ok = _locks != 0;
-    if( ok ) _locks--;
+    ok = release_locked( somSelf );
     DosExitCritSec();
     return( ok );
 }
@@ -732,12 +835,12 @@ WPFolder *wrp_wps_folder_of_locked( WPObject *obj )
 
 void wrp_wps_lock_live_locked( WPObject *obj )
 {
-    WPObjectGetData( obj )->locks++;
+    hold_locked( obj );
 }
 
 void wrp_wps_unlock_live_locked( WPObject *obj )
 {
-    if( WPObjectGetData( obj )->locks ) WPObjectGetData( obj )->locks--;
+    release_locked( obj );
 }
 
 void wrp_wps_set_folder_locked( WPObject *obj, WPFolder *folder )
@@ -847,7 +950,10 @@ WPObject *wrp_wps_lock_serial( ULONG s )
 {
     WPObject *obj;
     DosEnterCritSec();
-    if( ( obj = of_serial_locked( s ) ) != NULL ) WPObjectGetData( obj )->locks++;
+    if( ( obj = of_serial_locked( s ) ) != NULL ) {
+        if( WPObjectGetData( obj )->dying ) obj = NULL;
+        else hold_locked( obj );
+    }
     DosExitCritSec();
     return( obj );
 }
@@ -856,7 +962,7 @@ BOOL wrp_wps_unlock_serial( ULONG s )
 {
     WPObject *obj;
     DosEnterCritSec();
-    if( ( obj = of_serial_locked( s ) ) != NULL && WPObjectGetData( obj )->locks ) WPObjectGetData( obj )->locks--;
+    if( ( obj = of_serial_locked( s ) ) != NULL ) release_locked( obj );
     DosExitCritSec();
     return( obj != NULL );
 }
@@ -904,8 +1010,8 @@ BOOL wrp_wps_lock_if_awake( WPObject *obj )
     BOOL found = FALSE;
     if( !obj ) return( FALSE );
     DosEnterCritSec();
-    found = live_locked( obj );
-    if( found ) WPObjectGetData( obj )->locks++;
+    found = live_locked( obj ) && !WPObjectGetData( obj )->dying;
+    if( found ) hold_locked( obj );
     DosExitCritSec();
     return( found );
 }
@@ -916,7 +1022,7 @@ BOOL wrp_wps_unlock_if_awake( WPObject *obj )
     if( !obj ) return( FALSE );
     DosEnterCritSec();
     found = live_locked( obj );
-    if( found && WPObjectGetData( obj )->locks ) WPObjectGetData( obj )->locks--;
+    if( found ) release_locked( obj );
     DosExitCritSec();
     return( found );
 }
@@ -1018,9 +1124,11 @@ static WPObject *lookup_and_lock( HOBJECT h )
         for( a = awake; a && !listed; a = a->next ) {
             if( a->handle == h ) {
                 listed = TRUE;
-                if( a->ready || a->maker == me ) {
+                /* One being freed is waited for too: once it is gone the
+                 * handle is no longer listed. */
+                if( ( a->ready || a->maker == me ) && !WPObjectGetData( a->obj )->dying ) {
                     obj = a->obj;
-                    WPObjectGetData( obj )->locks++;
+                    hold_locked( obj );
                 }
             }
         }

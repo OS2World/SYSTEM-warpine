@@ -144,6 +144,8 @@ static MRESULT EXPENTRY view_frame_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARA
     WrpViewFrame **link, *f;
     PFNWP          old;
     WPObject      *obj;
+    ULONG          serial = 0;
+    MRESULT        r;
     /* The list is shared by the process's threads: read and changed in a
      * critical section. */
     DosEnterCritSec();
@@ -153,8 +155,13 @@ static MRESULT EXPENTRY view_frame_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARA
     if( f && msg == WM_DESTROY ) *link = f->next;
     old = f ? f->old : 0;
     obj = f ? f->obj : 0;
+    if( obj && msg != WM_DESTROY ) serial = wrp_wps_serial( obj );
     DosExitCritSec();
     if( !f ) return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+    /* Its object locked while the message is handled, so another thread's
+     * wpFree waits for it; one freed or being freed meanwhile is an
+     * orphan's (ADR-0191 addendum 2026-12-13). */
+    if( serial && !wrp_wps_lock_serial( serial ) ) { obj = 0; serial = 0; }
     /* Its object freed on another thread: the frame goes, on its own
      * thread (wrp_wps_close_view_later). */
     if( msg == WM_WRPCLOSEVIEW && !obj ) {
@@ -167,7 +174,9 @@ static MRESULT EXPENTRY view_frame_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARA
     } else if( msg == WM_SYSCOMMAND && SHORT1FROMMP( mp1 ) == SC_MINIMIZE && _wpQueryMinWindow( obj ) == MINWIN_HIDDEN ) {
         mp1 = MPFROMSHORT( SC_HIDE );
     }
-    return( old( hwnd, msg, mp1, mp2 ) );
+    r = old( hwnd, msg, mp1, mp2 );
+    if( serial ) wrp_wps_unlock_serial( serial );
+    return( r );
 }
 
 void wrp_wps_view_frame( WPObject *obj, HWND frame )

@@ -121,7 +121,9 @@ static WPFileSystem *wait_awake( const char *path, BOOL *busy )
             PSZ name = WPFileSystemGetData( a->obj )->realName;
             if( name && same_path( name, path ) ) {
                 listed = TRUE;
-                if( a->ready || a->maker == me ) {
+                /* One being freed is waited for: once gone, it is no longer
+                 * listed (ADR-0191 addendum 2026-12-13). */
+                if( ( a->ready || a->maker == me ) && !wrp_wps_dying_locked( (WPObject *)a->obj ) ) {
                     found = a->obj;
                     _wpLockObject( (WPObject *)found );
                 }
@@ -601,6 +603,8 @@ SOM_Scope BOOL SOMLINK wpfs_wpFree( WPFileSystem *somSelf )
 {
     WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
     FILESTATUS3       st;
+    /* Before the file goes: other threads' locks waited for first. */
+    if( !wrp_wps_free_begin( (WPObject *)somSelf ) ) return( FALSE );
     if( _realName && query_status( _realName, &st ) ) {
         APIRET rc = ( st.attrFile & FILE_DIRECTORY ) ? DosDeleteDir( _realName ) : DosDelete( _realName );
         if( rc != NO_ERROR ) return( FALSE );

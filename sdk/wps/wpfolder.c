@@ -96,7 +96,7 @@ static void unregister_folder( WPFolder *f )
  * listing, given back for one already listed, nothing for an object freed
  * meanwhile (its locks went with it), so no caller gives a lock back to an
  * object made since at a freed one's address (pre-release review). */
-typedef enum { LIST_ADD, LIST_MOVE } ListHow;
+typedef enum { LIST_ADD, LIST_MOVE, LIST_POPULATE } ListHow;
 static void drop_item_locked( WPFolderData *somThis, WrpFolderItem *i );
 
 /* LIST_MOVE also takes `obj` out of every other folder's list and records
@@ -134,13 +134,28 @@ static BOOL place_item( WPFolder *folder, WPObject *obj, BOOL locked, ListHow ho
         }
         wrp_wps_set_folder_locked( obj, folder );
     }
-    if( wrp_wps_live_locked( obj ) && !find_item( somThis, obj ) ) {
+    /* A populate found the object by its path before another thread moved
+     * it elsewhere: the move recorded its new folder in this critical
+     * section, so it is not listed here again (ADR-0191 addendum
+     * 2026-12-13). */
+    if( how == LIST_POPULATE && wrp_wps_live_locked( obj ) ) {
+        WPFolder *now = wrp_wps_folder_of_locked( obj );
+        if( now && now != folder ) {
+            if( locked ) wrp_wps_unlock_live_locked( obj );
+            locked = FALSE;
+            obj = 0;
+        }
+    }
+    if( obj && wrp_wps_live_locked( obj ) && !find_item( somThis, obj ) ) {
         i->prev = (WrpFolderItem *)_last;
         if( _last ) ( (WrpFolderItem *)_last )->next = i;
         else _first = i;
         _last = i;
         added = TRUE;
-    } else if( locked && wrp_wps_live_locked( obj ) ) {
+        /* The caller's lock is the listing's now, held for no thread, so
+         * another thread's wpFree does not wait for it. */
+        if( locked ) wrp_wps_lock_to_listing_locked( obj );
+    } else if( obj && locked && wrp_wps_live_locked( obj ) ) {
         wrp_wps_unlock_live_locked( obj );
     }
     DosExitCritSec();
@@ -170,7 +185,7 @@ BOOL wrp_wps_move_content( WPFolder *folder, WPObject *obj, BOOL locked )
  * critical section is held). */
 static void drop_item_locked( WPFolderData *somThis, WrpFolderItem *i )
 {
-    if( i->locked ) wrp_wps_unlock_live_locked( i->obj );
+    if( i->locked ) wrp_wps_unlock_listed_locked( i->obj );
     if( i->prev ) i->prev->next = i->next;
     else _first = i->next;
     if( i->next ) i->next->prev = i->prev;
@@ -222,8 +237,8 @@ static void populate_one( WPFolder *somSelf, const char *path, BOOL directory, v
     if( !( obj = _wpclsQueryObjectFromPath( _WPFileSystem, (PSZ)path ) ) ) return;
     /* Not listed (already listed, or freed by another thread since its
      * look-up): its lock back without a method call on a freed object
-     * (round three's review). */
-    add_item( somSelf, obj, TRUE );
+     * (round three's review); nor one moved elsewhere meanwhile. */
+    place_item( somSelf, obj, TRUE, LIST_POPULATE );
 }
 
 SOM_Scope BOOL SOMLINK wpfo_wpPopulate( WPFolder *somSelf, ULONG ulReserved, PSZ pszPath, BOOL fFoldersOnly )
@@ -365,6 +380,7 @@ static BOOL check_locks( WPObject *obj, void *arg )
     c->holds = 0;
     each_awake( count_holds, c );
     if( c->holds > wrp_wps_lock_count( obj ) ) return( broken( c, "listings hold more locks than the object has", obj ) );
+    if( c->holds != wrp_wps_listed_locks( obj ) ) return( broken( c, "the listings' locks are not the ones counted for them", obj ) );
     return( TRUE );
 }
 
@@ -481,6 +497,16 @@ SOM_Scope ULONG SOMLINK wpfo_wpQueryFldrFlags( WPFolder *somSelf )
     return( WPFolderGetData( somSelf )->flags );
 }
 
+/* Several threads populate and modify one folder (ADR-0191 rule 8). */
+SOM_Scope BOOL SOMLINK wpfo_wpModifyFldrFlags( WPFolder *somSelf, ULONG ulFlags, ULONG ulFlagMask )
+{
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    DosEnterCritSec();
+    _flags = ( _flags & ~ulFlagMask ) | ( ulFlags & ulFlagMask );
+    DosExitCritSec();
+    return( TRUE );
+}
+
 /* The list let go; its objects stay awake (those wpPopulate locked are
  * unlocked). */
 SOM_Scope void SOMLINK wpfo_wpUnInitData( WPFolder *somSelf )
@@ -509,6 +535,7 @@ SOM_Scope void SOMLINK wpfo_wpUnInitData( WPFolder *somSelf )
 /* The contents first, then the directory. */
 SOM_Scope BOOL SOMLINK wpfo_wpFree( WPFolder *somSelf )
 {
+    if( !wrp_wps_free_begin( (WPObject *)somSelf ) ) return( FALSE );
     if( _wpDeleteContents( somSelf, 0 ) != OK_DELETE ) return( FALSE );
     return( WPFolder_parent_WPFileSystem_wpFree( somSelf ) );
 }
@@ -848,12 +875,30 @@ void wrp_wps_forget_view_folder( HWND frame )
     WinSetWindowPtr( client, QW_FOLDER, NULL );
 }
 
+static MRESULT folder_view_message( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2, WPFolder *folder );
+
 static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     WPFolder *folder = (WPFolder *)WinQueryWindowPtr( hwnd, QW_FOLDER );
+    ULONG     serial = 0;
+    MRESULT   r;
     /* Its folder freed on another thread: nothing of it is asked (its
      * records' objects are their own, found by serial where it matters). */
     if( folder && wrp_wps_view_orphaned( hwnd ) ) folder = 0;
+    /* Locked while the message is handled, so another thread's wpFree
+     * waits for it; one freed or being freed meanwhile counts as gone
+     * (ADR-0191 addendum 2026-12-13). */
+    if( folder && msg != WM_DESTROY ) {
+        serial = wrp_wps_serial( (WPObject *)folder );
+        if( !serial || !wrp_wps_lock_serial( serial ) ) { folder = 0; serial = 0; }
+    }
+    r = folder_view_message( hwnd, msg, mp1, mp2, folder );
+    if( serial ) wrp_wps_unlock_serial( serial );
+    return( r );
+}
+
+static MRESULT folder_view_message( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2, WPFolder *folder )
+{
     switch( msg ) {
     case WM_SIZE:
         /* The desktop's container has no border to show. */

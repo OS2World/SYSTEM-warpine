@@ -1030,6 +1030,9 @@ static void APIENTRY busy_thread( ULONG n )
         WPObject *card = _wpclsNew( _Card, "Busy", "TEXT=x", ( i + n ) & 1 ? busy_a : busy_b, FALSE );
         if( !card ) continue;
         _wpMoveObject( card, ( i + n ) & 1 ? busy_b : busy_a );
+        /* Read again while the others move (round five): a file found by
+         * its path before a move must not be listed here again. */
+        _wpModifyFldrFlags( ( i + n ) & 1 ? busy_a : busy_b, 0, FOI_POPULATEDWITHALL | FOI_POPULATEDWITHFOLDERS );
         _wpPopulate( ( i + n ) & 1 ? busy_a : busy_b, 0, NULL, FALSE );
         _wpFree( card );
     }
@@ -1054,6 +1057,44 @@ static void threads_checks( void )
     for( k = 0; k < 3; k++ ) if( ok[k] ) DosWaitThread( &t[k], DCWW_WAIT );
     check( "threads: three threads made, moved and freed objects at once", started == 3 && busy_done == 3 );
     check( "threads: the lists hold after them", wrp_wps_check_invariants( why, sizeof( why ) ) );
+}
+
+/* wpFree waits for the locks other threads hold (ADR-0191 addendum
+ * 2026-12-13): refused while another thread holds one past the wait, done
+ * once it is given back; the caller's own lock does not keep it. */
+static WPObject     *held;
+static volatile LONG hold_state;
+
+static void APIENTRY holding_thread( ULONG unused )
+{
+    (void)unused;
+    _wpLockObject( held );
+    hold_state = 1;
+    while( hold_state != 2 ) DosSleep( 1 );
+    _wpUnlockObject( held );
+    hold_state = 3;
+}
+
+static void free_wait_checks( void )
+{
+    WPFolder *here = _wpclsQueryFolder( _WPObject, "WPSBUSYA", FALSE );
+    WPObject *card;
+    TID       t;
+    if( !here ) { check( "free waits: a folder", FALSE ); return; }
+    held = _wpclsNew( _Card, "Held", "TEXT=x", here, FALSE );
+    hold_state = 0;
+    if( !held || DosCreateThread( &t, holding_thread, 0, 0, 65536 ) != NO_ERROR ) {
+        check( "free waits: a card and a thread", FALSE );
+        return;
+    }
+    while( hold_state != 1 ) DosSleep( 1 );
+    check( "wpFree: refused while another thread holds a lock", !_wpFree( held ) );
+    check( "... the object still works", strcmp( _wpQueryTitle( held ), "Held" ) == 0 );
+    hold_state = 2;
+    DosWaitThread( &t, DCWW_WAIT );
+    check( "wpFree: done once the other thread gave its lock back", _wpFree( held ) );
+    card = _wpclsNew( _Card, "Mine", "TEXT=x", here, TRUE );
+    check( "wpFree: the caller's own lock does not keep it", card && _wpFree( card ) );
 }
 
 static void junk_checks( void )
@@ -3018,7 +3059,7 @@ int main( int argc, char **argv )
             { "class registry", class_registry_checks }, { "file", file_checks },
             { "folder", folder_checks }, { "view", view_checks }, { "copy and move", copy_move_checks },
             { "listing locks", listing_lock_checks }, { "kept pointers", kept_pointer_checks },
-            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "location", location_checks }, { "same file", same_file_checks }, { "same handle", same_handle_checks },
+            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "free waits", free_wait_checks }, { "location", location_checks }, { "same file", same_file_checks }, { "same handle", same_handle_checks },
             { "corrupt records", corrupt_checks }, { "junk records", junk_checks }, { "trash", trash_checks },
             { "LaunchPad", launchpad_checks }, { "drag", drag_checks }, { "DosMove", dos_move_checks },
             { "picker", picker_checks }, { "help", help_checks }, { "drives", drives_checks },

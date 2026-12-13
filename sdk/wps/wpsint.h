@@ -149,6 +149,15 @@ void      wrp_wps_set_initialized( WPObject *obj );
 void      wrp_wps_unset_folder_locked( WPObject *obj, WPFolder *folder );
 void      wrp_wps_lock_live_locked( WPObject *obj );
 void      wrp_wps_unlock_live_locked( WPObject *obj );
+/* Lock holders (ADR-0191 addendum 2026-12-13): the caller's lock handed to
+ * a folder listing, a listing's lock given back, the listings' count. */
+void      wrp_wps_lock_to_listing_locked( WPObject *obj );
+void      wrp_wps_unlock_listed_locked( WPObject *obj );
+ULONG     wrp_wps_listed_locks( WPObject *obj );
+BOOL      wrp_wps_dying_locked( WPObject *obj );
+/* wpFree's first step: waits for other threads' locks, then no look-up
+ * hands the object out; FALSE: still held, the free refused. */
+BOOL      wrp_wps_free_begin( WPObject *obj );
 void      wrp_wps_set_folder_locked( WPObject *obj, WPFolder *folder );
 WPFolder *wrp_wps_folder_of_locked( WPObject *obj );
 /* A dying object out of every live folder's list (wpfolder.c). */

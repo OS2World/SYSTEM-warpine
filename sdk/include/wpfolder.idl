@@ -46,6 +46,10 @@ interface WPFolder : WPFileSystem
     // Every object of the folder deleted (wpDelete); NO_DELETE when one
     // is refused.
     ULONG wpQueryFldrFlags();
+    BOOL wpModifyFldrFlags(in ULONG ulFlags, in ULONG ulFlagMask);
+    // The flags under ulFlagMask set to ulFlags' (the Reference):
+    // clearing FOI_POPULATEDWITHALL makes the next wpPopulate read the
+    // directory again.
 
     // Icon positions, kept in the directory's .ICONPOS EA: a block of
     // ICONPOS entries (a POINTL, then the object's wpIdentify string).
@@ -85,7 +89,7 @@ interface WPFolder : WPFileSystem
                       wpInitIconPosData, wpFreeIconPosData, wpStoreIconPosData,
                       wpQueryIconPosition, wpQueryNextIconPos, wpSetNextIconPos,
                       wpQueryFldrSort, wpSetFldrSort, wpAddFolderSortPage,
-                      wpQueryMenuBarVisibility, wpSetMenuBarVisibility;
+                      wpQueryMenuBarVisibility, wpSetMenuBarVisibility, wpModifyFldrFlags;
         callstyle = oidl;
         filestem = wpfolder;
         functionprefix = wpfo_;

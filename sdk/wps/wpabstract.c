@@ -111,6 +111,8 @@ SOM_Scope BOOL SOMLINK wpab_wpSaveImmediate( WPAbstract *somSelf )
 SOM_Scope BOOL SOMLINK wpab_wpFree( WPAbstract *somSelf )
 {
     WPAbstractData *somThis = WPAbstractGetData( somSelf );
+    /* Before its record goes: other threads' locks waited for first. */
+    if( !wrp_wps_free_begin( (WPObject *)somSelf ) ) return( FALSE );
     if( _handle ) {
         char key[9];
         handle_key( _handle, key );
