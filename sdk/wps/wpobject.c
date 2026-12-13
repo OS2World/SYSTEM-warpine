@@ -1959,6 +1959,7 @@ static void open_view_items( HWND menu, ULONG flags )
     if( flags & CTXT_ARRANGE ) arrange_items( menu );
     if( flags & CTXT_SORT ) insert_item( menu, MIT_END, WPMENUID_SORT, MIS_TEXT, NULLHANDLE, "~Sort" );
     if( flags & CTXT_SELECT ) insert_submenu( menu, WPMENUID_SELALL + 0x100, "Se~lect", sel_ids, sel_texts, 2 );
+    if( flags & CTXT_FIND ) insert_item( menu, MIT_END, WPMENUID_FIND, MIS_TEXT, NULLHANDLE, "~Find..." );
     if( flags & CTXT_CLOSE ) insert_item( menu, MIT_END, WPMENUID_CLOSE, MIS_TEXT, NULLHANDLE, "C~lose" );
 }
 
@@ -1974,6 +1975,7 @@ static void pulldown_items( HWND menu, ULONG type )
         insert_submenu( menu, WPMENUID_OPEN, "~Open as", view_ids, view_texts, 3 );
         insert_item( menu, MIT_END, WPMENUID_PROPERTIES, MIS_TEXT, NULLHANDLE, "~Settings" );
         insert_item( menu, MIT_END, WPMENUID_REFRESH, MIS_TEXT, NULLHANDLE, "~Refresh now" );
+        insert_item( menu, MIT_END, WPMENUID_FIND, MIS_TEXT, NULLHANDLE, "~Find..." );
         insert_item( menu, MIT_END, WPMENUID_CLOSE, MIS_TEXT, NULLHANDLE, "C~lose" );
         break;
     case MENU_EDITPULLDOWN:
@@ -2049,7 +2051,7 @@ SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, H
         if( !wrp_wps_folder_menu( menu, type ) ) { WinDestroyWindow( menu ); return( NULLHANDLE ); }
         return( menu );
     } else if( type == MENU_OPENVIEWPOPUP ) {
-        flags = CTXT_OPEN | CTXT_REFRESH | CTXT_ARRANGE | CTXT_SORT | CTXT_SELECT;
+        flags = CTXT_OPEN | CTXT_REFRESH | CTXT_ARRANGE | CTXT_SORT | CTXT_SELECT | CTXT_FIND;
         if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
         /* The session's desktop view has no Close; it has Shut down
          * (ADR-0190). */

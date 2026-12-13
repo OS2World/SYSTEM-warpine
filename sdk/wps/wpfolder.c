@@ -1689,6 +1689,9 @@ SOM_Scope BOOL SOMLINK wpfo_wpMenuItemSelected( WPFolder *somSelf, HWND hwndFram
     case WPMENUID_REFRESH:
         refresh_views( somSelf );
         return( TRUE );
+    case WPMENUID_FIND:
+        /* Find... (round six): the dialog; the search runs from it. */
+        return( wrp_wps_find_dialog( somSelf ) != NULLHANDLE );
     case WPMENUID_ARRANGE:
     case WPMENUID_ARRANGE + 0x100:
     case WRP_WPS_MENUID_ARRANGE_GRID:

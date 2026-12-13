@@ -353,3 +353,12 @@ The rest of the *Workplace Shell Programming Reference*'s `WPDisk` methods, and 
 - **No Lock, Eject or Format.** On OS/2 these are for removable media and for disks the system can format; a Warpine drive is neither, so its menu has none of them (`wpLockDrive` and `wpEjectDisk` still answer `NO_ERROR`).
 - **Warpine's own (unverified)**: `WPMENUID_CHKDSK`'s value (0x27); the report's wording and contents; the bounds; leaving out Lock, Eject and Format.
 - **Tests**: `wps_object_test`'s Check disk checks (the item after Open; the report of drive C; two more directories and files counted after making them; no report for a drive that is not there; 332 checks).
+
+## Addendum (2026-12-13): a folder's Find... (round six)
+
+- **The item:** Find... in the folder menu bar's Folder pull-down and in a folder's open-view pop-up menu (`WPMENUID_FIND`, 0x0027, Warpine's value; `CTXT_FIND`, the Reference's flag) opens a dialog: a name pattern (the drives' wildcards `*` and `?`, no path), a "Search sub-folders" check box, Find and Cancel (`sdk/wps/wpfind.c`, `wrp_wps_find_dialog`; modeless, as the folder picker is).
+- **The search** (`wrp_wps_find`) reads the folder's directory through the drives (`DosFindFirst` / `DosFindNext`), the sub-folders too when asked, at most `FIND_MAX_RESULTS` (4096) objects and 16 folders deep, and refuses a pattern with a path or `..`.
+- **The results** are shown in the "Find results" folder, `C:\WARPINE\FIND`, made when first needed, as shadows of the objects found: a folder lists only its own objects (ADR-0191 rule 8), so the objects themselves are not listed there, and opening a shadow opens its object as from its own folder. Each search first takes the folder's shadows out (only shadows: a file put there stays). Nothing found leaves it empty, with a message box.
+- **Warpine's own (unverified):** the dialog and its layout, the results folder and its place, the bounds; the Reference names the menu item, not where its results go.
+- **Tests:** `wps_object_test`'s "find" group: a pattern in the folder only and with sub-folders, the old results taken out, the bound, nothing found, a pattern with a path refused, the Folder pull-down's item, the dialog (457 checks).
+

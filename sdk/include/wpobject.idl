@@ -141,6 +141,8 @@ const unsigned long WPMENUID_HELP_FOR_HELP = 0x0025;
 // A data file's Open as submenu (Warpine's values): the submenu, then its
 // associated programs, WPMENUID_OPENAS_FIRST onwards.
 const unsigned long WPMENUID_OPENAS        = 0x0026;
+// A folder's Find... (round six; Warpine's value).
+const unsigned long WPMENUID_FIND          = 0x0027;
 const unsigned long WPMENUID_OPENAS_FIRST  = 0x0030;
 const unsigned long WPMENUID_OPENAS_MAX    = 16;
 const unsigned long WPMENUID_USER          = 0x6500;

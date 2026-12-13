@@ -215,6 +215,16 @@ HWND wrp_wps_pick_folder( WPObject *obj, ULONG action );
 /* The folder picker for `n` objects at once (a folder's Selected pull-down,
  * round five): one target folder for all of them. */
 HWND wrp_wps_pick_folders( WPObject **objs, ULONG n, ULONG action );
+
+/* A folder's Find... (wpfind.c, round six; ADR-0129 addendum): the most
+ * objects one search finds; the search of `in` for `pattern` (its
+ * sub-folders too with `subfolders`), its results shown as shadows in the
+ * "Find results" folder, which is returned (NULL: a pattern that is no
+ * name, or no results folder; *found the number of shadows made); the
+ * dialog asking for the pattern. */
+#define FIND_MAX_RESULTS 4096
+WPFolder *wrp_wps_find( WPFolder *in, const char *pattern, BOOL subfolders, ULONG max, ULONG *found );
+HWND      wrp_wps_find_dialog( WPFolder *folder );
 /* Every open folder picker of obj closed, as by Cancel (before wpFree). */
 void wrp_wps_close_pickers( WPObject *obj );
 

@@ -1084,6 +1084,65 @@ static void APIENTRY unlocking_thread( ULONG obj )
     _wpUnlockObject( (WPObject *)obj );
 }
 
+/* A folder's Find... (round six; ADR-0129 addendum): the search into the
+ * "Find results" folder, as shadows; libwps' own entry points. */
+WPFolder *wrp_wps_find( WPFolder *in, const char *pattern, BOOL subfolders, ULONG max, ULONG *found );
+HWND      wrp_wps_find_dialog( WPFolder *folder );
+
+/* The shadows in `f`, and whether one shadows an object titled `title`. */
+static ULONG shadows_in( WPFolder *f, const char *title, BOOL *seen )
+{
+    WPObject *o;
+    ULONG     n = 0;
+    if( seen ) *seen = FALSE;
+    _wpPopulate( f, 0, NULL, FALSE );
+    for( o = _wpQueryContent( f, NULL, QC_FIRST ); o; o = _wpQueryContent( f, o, QC_NEXT ) ) {
+        WPObject *of;
+        if( !_somIsA( o, _WPShadow ) ) continue;
+        n++;
+        of = _wpQueryShadowedObject( (WPShadow *)o, FALSE );
+        if( seen && of && title && strcmp( _wpQueryTitle( of ), title ) == 0 ) *seen = TRUE;
+    }
+    return( n );
+}
+
+static void find_checks( void )
+{
+    WPFolder *dir, *results;
+    ULONG     found = 99;
+    BOOL      seen;
+    HWND      menu, dlg;
+    char      text[32];
+    DosCreateDir( "WPSFIND", NULL );
+    DosCreateDir( "WPSFIND\\Sub", NULL );
+    make_file( "WPSFIND\\alpha.txt", "a" );
+    make_file( "WPSFIND\\beta.dat", "b" );
+    make_file( "WPSFIND\\Sub\\gamma.txt", "c" );
+    dir = _wpclsQueryFolder( _WPObject, "WPSFIND", FALSE );
+    if( !dir ) { check( "find: a folder", FALSE ); return; }
+    results = wrp_wps_find( dir, "*.txt", FALSE, 0, &found );
+    check( "Find: *.txt in the folder only finds one", results && found == 1 );
+    check( "... the results folder is titled Find results", results && strcmp( _wpQueryTitle( (WPObject *)results ), "Find results" ) == 0 );
+    check( "... holding a shadow of alpha.txt", results && shadows_in( results, "alpha.txt", &seen ) == 1 && seen );
+    results = wrp_wps_find( dir, "*.txt", TRUE, 0, &found );
+    check( "Find: with sub-folders, two; the old results taken out",
+           results && found == 2 && shadows_in( results, "gamma.txt", &seen ) == 2 && seen );
+    results = wrp_wps_find( dir, "*", TRUE, 2, &found );
+    check( "Find: a bound of two stops at two", results && found == 2 && shadows_in( results, NULL, NULL ) == 2 );
+    results = wrp_wps_find( dir, "*.none", TRUE, 0, &found );
+    check( "Find: nothing found leaves the results empty", results && found == 0 && shadows_in( results, NULL, NULL ) == 0 );
+    check( "Find: a pattern with a path is refused",
+           !wrp_wps_find( dir, "..\\*", TRUE, 0, &found ) && found == 0 && !wrp_wps_find( dir, "", FALSE, 0, &found ) );
+    menu = _wpDisplayMenu( (WPObject *)dir, NULLHANDLE, NULLHANDLE, NULL, MENU_FOLDERPULLDOWN | MENU_NODISPLAY, 0 );
+    text[0] = '\0';
+    if( menu ) WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( WPMENUID_FIND, sizeof( text ) ), MPFROMP( text ) );
+    check( "Find: the Folder pull-down has Find...", strcmp( text, "~Find..." ) == 0 );
+    if( menu ) WinDestroyWindow( menu );
+    dlg = wrp_wps_find_dialog( dir );
+    check( "Find: its dialog opens", dlg != NULLHANDLE );
+    if( dlg ) WinDestroyWindow( dlg );
+}
+
 static void free_wait_checks( void )
 {
     WPFolder *here = _wpclsQueryFolder( _WPObject, "WPSBUSYA", FALSE );
@@ -3369,7 +3428,7 @@ int main( int argc, char **argv )
             { "class registry", class_registry_checks }, { "file", file_checks },
             { "folder", folder_checks }, { "view", view_checks }, { "copy and move", copy_move_checks },
             { "listing locks", listing_lock_checks }, { "kept pointers", kept_pointer_checks },
-            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "free waits", free_wait_checks }, { "location", location_checks }, { "same file", same_file_checks }, { "same handle", same_handle_checks },
+            { "dormant", dormant_checks }, { "view thread", view_thread_checks }, { "threads", threads_checks }, { "free waits", free_wait_checks }, { "find", find_checks }, { "location", location_checks }, { "same file", same_file_checks }, { "same handle", same_handle_checks },
             { "corrupt records", corrupt_checks }, { "junk records", junk_checks }, { "trash", trash_checks },
             { "LaunchPad", launchpad_checks }, { "drag", drag_checks }, { "DosMove", dos_move_checks },
             { "picker", picker_checks }, { "help", help_checks }, { "drives", drives_checks },
