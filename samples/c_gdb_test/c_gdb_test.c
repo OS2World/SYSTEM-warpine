@@ -4,7 +4,7 @@
  *
  * Built with -g by GCC or clang; lx-link writes c_gdb_test.dbg beside
  * c_gdb_test.exe, the debug companion GDB reads with symbol-file while it
- * debugs the program through Warpine's stub (warpine --gdb <port>). The
+ * debugs the program through Warpine's stub (warpine --gdb unix:PATH, or a port with WARPINE_GDB_TCP=1). The
  * integration test sets a breakpoint on add_points, prints its arguments
  * and a structure, finishes it for the return value, and reads a global.
  *

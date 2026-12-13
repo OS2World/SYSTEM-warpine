@@ -64,3 +64,11 @@ The stub listens on 127.0.0.1 and takes a client only of Warpine's own user (the
 **Warpine's own (unverified):** the `unix:` prefix, the mode, refusing an existing file but a stale socket, removing it at the first client.
 
 **Tests:** `gdb_stub.rs`'s `gdb_addresses_are_ports_or_unix_sockets`, `a_unix_socket_listens_for_this_user_alone` and `a_stale_unix_socket_is_replaced`; `gdb_listens_on_a_unix_socket` (a client answered, the file gone once it is in); a GDB 18 session over the socket read registers by hand.
+
+## Addendum (2026-12-13): a TCP port only on request
+
+- **The gap left (2026-12-09):** a package's process of the same user with `network = "client"` or `"server"` can reach `--gdb <port>` on 127.0.0.1, and attach to the program being debugged: the stub's check is the peer's user, which is the same. A confined Warpine cannot look into another process to tell a package's client (Landlock keeps `/proc/<pid>` of processes outside its domain from it), and GDB's remote protocol has no authentication (its attach sequence reads registers before any `monitor` command could carry a token).
+- **The decision:** `--gdb <port>` is refused unless the user sets `WARPINE_GDB_TCP=1` (`gdb_stub::GDB_TCP_ENV`, `GdbAddress::allowed`), the refusal naming `--gdb unix:PATH` as the way: a Unix socket of mode 0600, whose path a package's mount namespace does not hold. With the variable set, the port listens as before, the user having accepted that any local process of theirs can reach it. The documentation shows `unix:PATH` first.
+- **Not done:** looking up a TCP peer's process (`/proc/net/tcp` inode, then `/proc/*/fd`) to tell a package's: racy, and closed to a confined Warpine anyway.
+- **Tests:** `gdb_stub.rs`'s `a_tcp_port_needs_the_users_opt_in`; the integration tests that use a port set the variable.
+

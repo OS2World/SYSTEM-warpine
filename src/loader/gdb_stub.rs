@@ -24,11 +24,12 @@
 // Who may attach (review finding 17): the stub listens on 127.0.0.1 and
 // takes a client only of this process's user, as the kernel's TCP table
 // shows the peer's socket (`peer_uid`) — what a Unix socket of mode 0600
-// would allow, without changing `--gdb <port>`. Other connections are
-// closed and the stub waits on. A package's process of the same user, with
-// `network = "client"` or `"server"`, can reach 127.0.0.1 too, and a
-// confined Warpine cannot look into another process to tell (Landlock keeps
-// it from them): `--gdb unix:PATH` listens on a Unix socket instead, mode
+// would allow. Other connections are closed and the stub waits on. A
+// package's process of the same user, with `network = "client"` or
+// `"server"`, can reach 127.0.0.1 too, and a confined Warpine cannot look
+// into another process to tell (Landlock keeps it from them), so a port is
+// taken only when the user sets `WARPINE_GDB_TCP=1` (ADR-0102 addendum
+// 2026-12-13): `--gdb unix:PATH` listens on a Unix socket instead, mode
 // 0600, whose path a package's mount namespace does not hold (ADR-0169;
 // code review 2026-12-08), its peer's user from `SO_PEERCRED`. Registers the client writes change only
 // EFLAGS's user bits (`USER_EFLAGS`), and Warpine's protected memory
@@ -725,7 +726,27 @@ pub enum GdbAddress {
     Unix(PathBuf),
 }
 
+/// The variable a user sets to let `--gdb <port>` listen on TCP (ADR-0102
+/// addendum 2026-12-13): any local process of the user, a package's with
+/// network access too, can reach that port, so it is not the default.
+pub const GDB_TCP_ENV: &str = "WARPINE_GDB_TCP";
+
 impl GdbAddress {
+    /// Whether this address may be listened at: a Unix socket always (its
+    /// path is not in a package's namespace, mode 0600); a TCP port only
+    /// with the user's explicit opt-in (`tcp_allowed`, [`GDB_TCP_ENV`] =
+    /// `1`), as a confined Warpine cannot tell a package's client on
+    /// 127.0.0.1 from the user's debugger.
+    pub fn allowed(&self, tcp_allowed: bool) -> Result<(), String> {
+        match self {
+            GdbAddress::Unix(_) => Ok(()),
+            GdbAddress::Port(_) if tcp_allowed => Ok(()),
+            GdbAddress::Port(port) => Err(format!(
+                "--gdb {port}: a TCP port is open to every local process of this user, packages' too; \
+                 use --gdb unix:PATH, or set {GDB_TCP_ENV}=1 to listen on the port anyway")),
+        }
+    }
+
     /// `--gdb`'s argument: a port number, or `unix:` and a path.
     pub fn parse(arg: &str) -> Option<GdbAddress> {
         match arg.strip_prefix("unix:") {
@@ -1029,6 +1050,19 @@ mod tests {
         assert_eq!(GdbAddress::parse("1234"), Some(GdbAddress::Port(1234)));
         assert_eq!(GdbAddress::parse("unix:/tmp/x.sock"), Some(GdbAddress::Unix(PathBuf::from("/tmp/x.sock"))));
         for bad in ["unix:", "99999", "", "x"] { assert_eq!(GdbAddress::parse(bad), None, "{bad}"); }
+    }
+
+    /// ADR-0102 addendum 2026-12-13: a TCP port only with the user's
+    /// opt-in (a package's process could reach it); a Unix socket always.
+    #[test]
+    fn a_tcp_port_needs_the_users_opt_in() {
+        let port = GdbAddress::Port(1234);
+        let err = port.allowed(false).expect_err("refused without the opt-in");
+        assert!(err.contains("unix:PATH") && err.contains(GDB_TCP_ENV), "{err}");
+        assert_eq!(port.allowed(true), Ok(()));
+        let unix = GdbAddress::Unix(PathBuf::from("/run/user/1/g.sock"));
+        assert_eq!(unix.allowed(false), Ok(()));
+        assert_eq!(unix.allowed(true), Ok(()));
     }
 
     /// A Unix socket's file is the user's alone (mode 0600), a file already

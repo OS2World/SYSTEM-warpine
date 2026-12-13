@@ -471,7 +471,7 @@ fn main() {
         std::process::exit(loader::inherit::EXIT_NESTING_LIMIT);
     }
 
-    // Parse the optional --gdb <port> flag. Warpine's own options come
+    // Parse the optional --gdb unix:PATH / <port> flag. Warpine's own options come
     // before the program; everything from the program's path on is the
     // guest's (a guest argument "--gdb 4444", passed on by DosExecPgm or
     // CMD.EXE, must not open a debugger port; code review 2026-12-03).
@@ -484,13 +484,21 @@ fn main() {
         } else if args[i] == "--gdb" {
             i += 1;
             if i >= args.len() {
-                eprintln!("--gdb requires a port number");
+                eprintln!("--gdb requires unix:PATH or a port number");
                 std::process::exit(1);
             }
-            gdb_port = Some(loader::gdb_stub::GdbAddress::parse(&args[i]).unwrap_or_else(|| {
+            let addr = loader::gdb_stub::GdbAddress::parse(&args[i]).unwrap_or_else(|| {
                 eprintln!("Invalid GDB port or socket (a port, or unix:PATH): {}", args[i]);
                 std::process::exit(1);
-            }));
+            });
+            // A TCP port only when the user asks for it (ADR-0102 addendum
+            // 2026-12-13): a package's process could reach it.
+            let tcp = env::var(loader::gdb_stub::GDB_TCP_ENV).is_ok_and(|v| v == "1");
+            if let Err(why) = addr.allowed(tcp) {
+                eprintln!("warpine: {why}");
+                std::process::exit(1);
+            }
+            gdb_port = Some(addr);
         } else {
             remaining_args.push(&args[i]);
         }

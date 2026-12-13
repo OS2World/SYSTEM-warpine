@@ -42,7 +42,7 @@ warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 | Argument | Type | Description |
 |----------|------|-------------|
 | `<os2_executable>` | Path | Path to an OS/2 LX or NE executable |
-| `--gdb <port>` or `--gdb unix:<path>` | u16 or a path | Enable the GDB Remote Stub on the given TCP port (loopback), or on a Unix socket at `<path>` (mode 0600; GDB's `target remote <path>`; its file goes once the client is in, and an existing file there is not replaced). Give it before the executable: everything after the executable's path is the program's own arguments. Only a client of the same user is taken (the TCP table's owner, or `SO_PEERCRED`); on the TCP port a package's process of that user with network access could connect too, so `unix:` is the choice while packages run: their mount namespaces do not hold the path (ADR-0102 addendum) |
+| `--gdb unix:<path>` or `--gdb <port>` | a path or u16 | Enable the GDB Remote Stub on a Unix socket at `<path>`, or on the given TCP port (loopback) only with `WARPINE_GDB_TCP=1` set (any local process of the user, a package's with network access too, can reach a port; refused otherwise, ADR-0102 addendum 2026-12-13) (mode 0600; GDB's `target remote <path>`; its file goes once the client is in, and an existing file there is not replaced). Give it before the executable: everything after the executable's path is the program's own arguments. Only a client of the same user is taken (the TCP table's owner, or `SO_PEERCRED`); on the TCP port a package's process of that user with network access could connect too, so `unix:` is the choice while packages run: their mount namespaces do not hold the path (ADR-0102 addendum) |
 | `--compat` | Flag | Print API compatibility report and exit |
 | `--host-notification SUMMARY [BODY]` | Flag | Show one notification on the host's desktop through its session bus (ADR-0171), confined as the desktop server; prints its id or why not, and exits (0 when shown) |
 | `--inf-toc` | Path | Print an INF / HLP help file's title and table of contents (one panel a line, indented by its heading level, hidden panels marked) and exit; 1 for a file that is not one (ADR-0132) |
@@ -510,7 +510,9 @@ At `debug` level, each intercepted API call is logged with its vCPU ID, function
 ### Starting the GDB Stub
 
 ```bash
-cargo run -- --gdb 1234 samples/hello/hello.exe
+cargo run -- --gdb unix:/run/user/$UID/hello.gdb samples/hello/hello.exe
+# or a TCP port, only on request (any local process of the user can reach it):
+WARPINE_GDB_TCP=1 cargo run -- --gdb 1234 samples/hello/hello.exe
 ```
 
 The vCPU pauses at the entry point and waits for a GDB connection.
@@ -548,7 +550,7 @@ gdb -ex 'target remote :1234'
 A program built with `-g` by GCC or clang and linked by `lx-link` has a debug companion beside it, `prog.dbg` (ADR-0102): the linked code at its addresses, the symbols, and the DWARF. A WE program's companion is ELF64 for x86-64, and the stub speaks x86-64 to it (its registers, R8–R15 included; ADR-0180 addendum). It reads and writes memory below 4 GB and in the high-memory window from 4 GB up, as the program's calls reach it (ADR-0187 addendum); breakpoints go into code, which lies below 4 GB; the same commands apply. Load it before connecting:
 
 ```bash
-warpine --gdb 1234 prog.exe
+WARPINE_GDB_TCP=1 warpine --gdb 1234 prog.exe
 gdb -ex 'symbol-file prog.dbg' -ex 'target remote :1234' -ex 'break main' -ex 'continue'
 # or on a Unix socket only this user can reach:
 warpine --gdb unix:$XDG_RUNTIME_DIR/prog.gdb prog.exe

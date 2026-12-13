@@ -2296,9 +2296,12 @@ Warpine includes a built-in GDB Remote Serial Protocol (RSP) stub that allows `g
 **Usage:**
 
 ```bash
-warpine --gdb 1234 samples/hello/hello.exe
+warpine --gdb unix:/run/user/$UID/hello.gdb samples/hello/hello.exe
 # In another terminal:
-gdb -ex 'target remote :1234'
+gdb -ex 'target remote /run/user/'$UID'/hello.gdb'
+# A TCP port only on request (WARPINE_GDB_TCP=1): every local process of
+# the user, a package's with network access too, can reach it.
+WARPINE_GDB_TCP=1 warpine --gdb 1234 samples/hello/hello.exe
 ```
 
 **Architecture:**
@@ -2361,7 +2364,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3623: 3432 warpine + 36 `gen_api` + 55 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3624: 3433 warpine + 36 `gen_api` + 55 `lx_link` + 16 `os2rc` + 31 `somidl` + 6 `os2msg` + 26 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2737,8 +2740,8 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
-- **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3623 unit tests (3432 warpine + 36 gen_api + 55 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 419 integration tests, compatibility report (`warpine --compat`).
+- **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb unix:PATH`, or a port with `WARPINE_GDB_TCP=1`), API call ring buffer (`api_ring.rs`, 256 entries).
+- **Testing** — 3624 unit tests (3433 warpine + 36 gen_api + 55 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat), 419 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

@@ -3646,7 +3646,7 @@ fn gdb_debugs_a_we_program() {
     assert_eq!((&elf[..4], elf[4], u16::from_le_bytes([elf[18], elf[19]])), (&b"\x7fELF"[..], 2, 62), "ELF64, EM_X86_64");
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut child = Command::new(warpine())
-        .args(["--gdb", &port.to_string()]).arg(&exe)
+        .env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()]).arg(&exe)
         .env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
         .envs(PINNED_ENV.iter().copied())
@@ -3707,7 +3707,7 @@ fn gdb_reaches_a_we_programs_memory_above_4_gb() {
     let dbg = dir.path().join("h.dbg");
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut child = Command::new(warpine())
-        .args(["--gdb", &port.to_string()]).arg(&exe)
+        .env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()]).arg(&exe)
         .env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
         .envs(PINNED_ENV.iter().copied())
@@ -4272,7 +4272,7 @@ fn gdb_interrupts_a_program_spinning_in_guest_code() {
     assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut child = Command::new(warpine())
-        .args(["--gdb", &port.to_string()]).arg(dir.path().join("c_gdb_test.exe")).arg("spin")
+        .env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()]).arg(dir.path().join("c_gdb_test.exe")).arg("spin")
         .env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", dir.path())
         .env("XDG_STATE_HOME", dir.path())
@@ -4359,7 +4359,7 @@ fn gdb_debugs_a_c_program_at_the_source_level() {
         // retries the connection until the stub listens (tcp auto-retry).
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let mut child = Command::new(warpine())
-            .args(["--gdb", &port.to_string()]).arg(&exe)
+            .env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()]).arg(&exe)
             .env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", dir.path())
             .env("XDG_STATE_HOME", dir.path())
@@ -4564,7 +4564,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
             {
                 use std::io::{Read, Write};
                 let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-                let mut child = Command::new("timeout").arg("60").arg(warpine()).args(["--gdb", &port.to_string()])
+                let mut child = Command::new("timeout").arg("60").arg(warpine()).env("WARPINE_GDB_TCP", "1").args(["--gdb", &port.to_string()])
                     .arg(&package).args(mode)
                     .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
                     .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)

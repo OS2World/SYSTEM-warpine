@@ -109,7 +109,7 @@ samples/build_sdk.sh gcc                            # every C sample with GCC (o
 cargo run -- --compat                               # the implemented APIs; --licenses: licences and notices
 cargo run -- --install-desktop-entries              # packages, CMD.EXE and the shell in the host's menus (--remove-desktop-entries)
 RUST_LOG=debug WARPINE_TRACE=strace cargo run -- samples/hello/hello.exe   # an strace-like API log (or json)
-cargo run -- --gdb 1234 samples/hello/hello.exe     # then: gdb -ex 'target remote :1234' (or --gdb unix:PATH)
+cargo run -- --gdb unix:/tmp/h.gdb samples/hello/hello.exe   # then: gdb -ex 'target remote /tmp/h.gdb' (a port needs WARPINE_GDB_TCP=1)
 ```
 
 Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers in Podman (`vendor/setup_compilers.sh`), the CI matrix run locally (`ci/run.sh`) and source-level debugging with `lx-link`'s debug companions are described in the [developer guide](doc/developer_guide.md) and the [reference manual](doc/reference_manual.md).
@@ -117,7 +117,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3623 unit tests and 419 integration tests (these need /dev/kvm)
+cargo test                                  # 3624 unit tests and 419 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
