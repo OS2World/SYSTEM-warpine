@@ -1556,7 +1556,7 @@ impl super::Loader {
                         // pointer next to Warpine's protected memory, or in a
                         // shared block not held, made the host panic).
                         let room = guest_stack_ok(esp) && self.guest_read::<u32>(esp as u32).is_some()
-                            && frame_fits(self, esp, MAX_HOST_FRAME_BYTES).is_some();
+                            && frame_fits(self, esp, host_frame_bytes(self.is_we())).is_some();
                         if !room {
                             log::warn!("[VCPU {}] API call {} with ESP 0x{:08X} outside the usable stack: ending the process",
                                        vcpu_id, ordinal, esp);
@@ -2072,11 +2072,25 @@ fn return_slot(loader: &super::Loader, saved_rsp: u64) -> u64 {
     saved_rsp - if loader.is_we() { 8 } else { 4 }
 }
 
+/// A WE call's stack pointer for `nargs` arguments below `top`: past the
+/// red zone and the arguments beyond six, 16-byte aligned before the
+/// 8-byte return address (System V AMD64 psABI).
+fn we_call_sp(top: u64, nargs: usize) -> u64 {
+    let extra = nargs.saturating_sub(6) as u64;
+    ((top - WE_RED_ZONE - 8 * extra) & !0xF) - 8
+}
+
 /// The place for `len` bytes of data a guest call gets a pointer to, just
 /// below `top` (the stack the call must leave alone): there for a 32-bit
 /// program, below the red zone and 16-byte aligned for a WE one.
 fn guest_data_below(loader: &super::Loader, top: u64, len: u64) -> u64 {
-    if loader.is_we() { (top - WE_RED_ZONE - len) & !0xF } else { top - len }
+    if loader.is_we() { guest_data_below_we(top, len) } else { top - len }
+}
+
+/// [`guest_data_below`] for a WE program: below the red zone, 16-byte
+/// aligned.
+fn guest_data_below_we(top: u64, len: u64) -> u64 {
+    (top - WE_RED_ZONE - len) & !0xF
 }
 
 /// Set up in `regs` a guest call of `target(args)` returning to `trap`,
@@ -2091,8 +2105,7 @@ fn set_up_guest_call<A: Copy + Into<u64>>(vcpu: &mut dyn VcpuBackend, loader: &s
     // bits, ADR-0188 addendum 2); a 32-bit one its low half.
     let args: Vec<u64> = args.iter().map(|&a| a.into()).collect();
     if loader.is_we() {
-        let extra = args.len().saturating_sub(6) as u64;
-        let sp = ((top - WE_RED_ZONE - 8 * extra) & !0xF) - 8;
+        let sp = we_call_sp(top, args.len());
         if let Some(at) = loader.we_lower(sp) {
             loader.write_out::<u64>(at, u64::from(trap));
             for (i, a) in args.iter().skip(6).enumerate() {
@@ -2342,6 +2355,20 @@ fn resume_at(regs: &mut super::vm_backend::GuestRegs, ctx: &FaultContext) {
 /// with its five-word call, more than a call chain's or a dialog's.
 const MAX_HOST_FRAME_BYTES: u32 = super::pm_owner::MAX_OWNER_BLOCK_BYTES + 32;
 const _: () = assert!(MAX_HOST_FRAME_BYTES >= super::pm_hook::CHAIN_BLOCK_BYTES + 4 * (super::pm_hook::MAX_CHAIN_ARGS as u32 + 2));
+
+/// The same for a WE program (code review 2026-12-12: its frames reached
+/// about 1300 bytes below the stack pointer, past the 1056 checked): the
+/// block below the red zone, 16-byte aligned (`guest_data_below`), then
+/// the call below another red zone, aligned, with its 8-byte return
+/// address and the arguments past six (`we_call_sp`).
+const MAX_WE_HOST_FRAME_BYTES: u32 = super::pm_owner::MAX_OWNER_BLOCK_BYTES
+    + 2 * (WE_RED_ZONE as u32 + 15) + 8 + 8 * (super::pm_hook::MAX_CHAIN_ARGS.saturating_sub(6) as u32);
+
+/// The room a call into Warpine must leave below its stack pointer for the
+/// frames Warpine builds there.
+fn host_frame_bytes(we: bool) -> u32 {
+    if we { MAX_WE_HOST_FRAME_BYTES } else { MAX_HOST_FRAME_BYTES }
+}
 
 pub(crate) fn guest_stack_ok(esp: u64) -> bool {
     (MIN_GUEST_ESP..=u64::from(GUEST_MEM_SIZE) - 16).contains(&esp)
@@ -2958,6 +2985,20 @@ pub(super) mod tests {
     /// 16-bit, with ERROR_MAX_THRDS_REACHED instead of a panic (security
     /// review 2026-12-08): the stack, TIB, page tables, the session's slot
     /// and the vCPU go back, and no thread is recorded.
+    /// Code review 2026-12-12: the deepest frame Warpine builds below a
+    /// WE program's stack pointer (an owner call's largest block, then the
+    /// call) stays within the room the thunk checks, at every alignment.
+    #[test]
+    fn a_we_frame_stays_within_the_room_checked() {
+        for misalign in 0..16u64 {
+            let top = 0x0080_0000u64 + misalign;
+            let data = super::guest_data_below_we(top, u64::from(super::super::pm_owner::MAX_OWNER_BLOCK_BYTES));
+            let sp = super::we_call_sp(data, super::super::pm_hook::MAX_CHAIN_ARGS);
+            assert!(top - sp <= u64::from(super::host_frame_bytes(true)), "{} bytes at {misalign}", top - sp);
+            assert!(top - sp > u64::from(super::host_frame_bytes(false)), "deeper than the 32-bit bound");
+        }
+    }
+
     #[test]
     fn a_thread_the_host_refuses_fails_the_call_and_gives_everything_back() {
         use super::super::threads::FIRST_CREATED_TID;

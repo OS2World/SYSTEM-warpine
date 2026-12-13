@@ -1497,8 +1497,11 @@ impl super::Loader {
         let (eaop_size, error_at) = if we { (24u32, 16u32) } else { (12, 8) };
         if buf_len < eaop_size { return (ERROR_BUFFER_OVERFLOW, 0); }
         let p_gea = if we {
-            match self.guest_read::<u64>(buf_ptr).map(u32::try_from) {
-                Some(Ok(p)) => p,
+            // Lowered as any pointer a WE program passes: a list in the
+            // high-memory window is the pool's (ADR-0187; code review
+            // 2026-12-12: it was refused above 4 GB).
+            match self.guest_read::<u64>(buf_ptr).map(|v| self.we_lower(v)) {
+                Some(Some(p)) => p,
                 _ => return (ERROR_INVALID_PARAMETER, 0),
             }
         } else {

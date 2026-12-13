@@ -351,3 +351,11 @@ Part 12 gave WE programs a VIO window reached through `DosRead` / `DosWrite` onl
 - **Left (`doc/TODOs.md`):** the Rust crates' VIO / KBD modules for WE. Done (2026-12-11): `warpine-os2-sys` declares them through one macro in the same reversed order, `extern "stdcall"` for 32-bit programs and `extern "C"` (System V) for WE ones, so `warpine_os2::vio` and `kbd` (with `kbd::status`, `KbdGetStatus`) serve both; `samples/rust_we_hello` checks the cursor, `VioWrtTTY` and `KbdGetStatus`.
 
 Tests: `pascal_calls_are_classified_by_their_reversed_parameters` (gen_api), `subsystem_calls_take_wes_arguments_as_pascal_slots`, the layout tests; `samples/we_vio_test` (9 checks with GCC and clang: `VioGetMode` with the 64-bit `VIOMODEINFO`, cells written and read back, the cursor, `VioWrtTTY` from memory above 4 GB, `KbdGetStatus`, `KbdCharIn`, the mouse).
+
+## Addendum (2026-12-13): the 2026-12-12 code review's low findings (round six, W1)
+
+- **Frames below a WE program's stack pointer.** An owner-draw or `WM_FORMATFRAME` call into a WE program builds its block below the red zone and the call below another, up to about 1300 bytes below RSP, while the thunk checked the 1056 bytes of a 32-bit frame (`MAX_HOST_FRAME_BYTES`; the writes were refused, not escaped). A WE program's calls are now checked against `MAX_WE_HOST_FRAME_BYTES` (the largest owner block, two red zones with their alignment, the return address and the arguments past six), computed from the same constants the builders use (`guest_data_below_we`, `we_call_sp`); a test walks every alignment and holds the deepest frame within it.
+- **In/out places all checked first** (ADR-0187): a registry call's 8-byte places (`INOUT_PLACES` and the output-only pointer places) are planned before any is written (`we_place_writes`), so a call refused on its second place no longer leaves a pool address in its first.
+- **`DosFindFirst`'s `GEA2LIST`** in a WE program's `EAOP2` is lowered as any pointer is (`we_lower`), so a list in the high-memory window is read instead of refused.
+- **Tests:** `vcpu.rs`'s `a_we_frame_stays_within_the_room_checked`; `we_exec.rs`'s `in_out_places_are_all_checked_before_any_is_written` and `a_find_ea_list_in_the_high_window_is_read`.
+

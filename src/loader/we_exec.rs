@@ -734,6 +734,37 @@ impl super::Loader {
     /// addresses, which the program has no mapping of; one in the
     /// high-memory window (`WE_HIGH_BASE` and up, the pool's allocatable
     /// part) the pool's; None for any other.
+    /// What a registry call's 8-byte places hold for the handler, planned
+    /// before any is written (code review 2026-12-12): each in/out place
+    /// (`inout`, its pointers `inout_pointers`) its value lowered (a
+    /// pointer, ADR-0187) or narrowed (a count), each output-only pointer
+    /// place (`pointer_outs`) its upper half cleared with the low half kept;
+    /// `None`, nothing written, when any value cannot be or a place is not
+    /// writable.
+    fn we_place_writes(&self, args: &[u32], inout: u16, inout_pointers: u16, pointer_outs: u16) -> Option<Vec<(u32, u64)>> {
+        let mut writes = Vec::new();
+        for (i, &place) in args.iter().enumerate() {
+            if place == 0 { continue; }
+            let bit = 1u16 << i;
+            if inout & bit != 0 {
+                let lowered = match self.guest_read::<u64>(place)? {
+                    0 => 0,
+                    v if inout_pointers & bit != 0 => self.we_lower(v)?,
+                    v => u32::try_from(v).ok()?,
+                };
+                if !self.guest_output_ok(place, 8) { return None; }
+                writes.push((place, u64::from(lowered)));
+            } else if pointer_outs & bit != 0 {
+                // A pointer's place is 8 bytes: its upper half cleared, the
+                // handler writes the low one.
+                let low = self.guest_read::<u32>(place)?;
+                if !self.guest_output_ok(place, 8) { return None; }
+                writes.push((place, u64::from(low)));
+            }
+        }
+        Some(writes)
+    }
+
     pub(crate) fn we_lower(&self, va: u64) -> Option<u32> {
         lower_address(self.shared.we_pool.load(Ordering::Acquire), va)
     }
@@ -1211,25 +1242,13 @@ impl super::Loader {
                         // count must fit in 32 bits.
                         let (inout, inout_pointers) = INOUT_PLACES.iter().find(|(n, _, _)| *n == entry.name)
                             .map_or((0, 0), |&(_, m, p)| (m, p));
-                        for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
-                            if inout & (1 << i) == 0 || place == 0 { continue; }
-                            let lowered = match self.guest_read::<u64>(place) {
-                                Some(0) => Some(0),
-                                Some(v) if inout_pointers & (1 << i) != 0 => self.we_lower(v),
-                                Some(v) => u32::try_from(v).ok(),
-                                None => None,
-                            };
-                            if lowered.is_none_or(|v| self.guest_write::<u64>(place, u64::from(v)).is_none()) {
-                                return self.we_return(vcpu, vcpu_id, ordinal, ApiResult::Normal(ERROR_INVALID_PARAMETER));
-                            }
-                        }
-                        // A pointer's place is 8 bytes: its upper half
-                        // cleared, the handler writes the low one.
-                        for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
-                            if call.pointer_outs & (1 << i) != 0 && place != 0 && self.guest_write::<u32>(place.wrapping_add(4), 0).is_none() {
-                                return self.we_return(vcpu, vcpu_id, ordinal, ApiResult::Normal(ERROR_INVALID_PARAMETER));
-                            }
-                        }
+                        // Every place checked before any is written (code
+                        // review 2026-12-12: a failing call left a pool
+                        // address in a place lowered before the failure).
+                        let Some(writes) = self.we_place_writes(&args[..argc.min(MAX_ARGS)], inout, inout_pointers, call.pointer_outs) else {
+                            return self.we_return(vcpu, vcpu_id, ordinal, ApiResult::Normal(ERROR_INVALID_PARAMETER));
+                        };
+                        for (place, value) in writes { self.write_out::<u64>(place, value); }
                         let result = if structs.is_empty() {
                             (entry.handler)(self, vcpu, vcpu_id, registry_args(args))
                         } else {
@@ -1552,6 +1571,76 @@ mod tests {
     /// below 4 GB are reached; with it, the window's are the pool's, the
     /// pool's own addresses and anything past the window are refused, and
     /// a pool address is given back as the window's.
+    #[test]
+    fn in_out_places_are_all_checked_before_any_is_written() {
+        // Code review 2026-12-12: a failing call left a pool address in a
+        // place lowered before the one that failed.
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        let (first, second) = (0x9000u32, 0x9008u32);
+        l.guest_write::<u64>(first, WE_HIGH_BASE + 0x10).unwrap();
+        l.guest_write::<u64>(second, 1 << 40).unwrap();
+        // The first a pointer place, the second a count that does not fit.
+        assert_eq!(l.we_place_writes(&[first, second], 0b11, 0b01, 0), None);
+        assert_eq!(l.guest_read::<u64>(first), Some(WE_HIGH_BASE + 0x10), "the first left as it was");
+        assert_eq!(l.guest_read::<u64>(second), Some(1 << 40));
+        // Both good: planned, the pointer lowered, nothing written yet.
+        l.guest_write::<u64>(second, 7).unwrap();
+        let writes = l.we_place_writes(&[first, second], 0b11, 0b01, 0).expect("both fit");
+        assert_eq!(writes, vec![(first, u64::from(WE_POOL_BASE + 0x10)), (second, 7)]);
+        assert_eq!(l.guest_read::<u64>(first), Some(WE_HIGH_BASE + 0x10), "planned, not written");
+        // An output-only pointer place keeps its low half, its upper cleared.
+        l.guest_write::<u64>(first, 0xDEAD_0000_1234).unwrap();
+        assert_eq!(l.we_place_writes(&[first], 0, 0, 0b1), Some(vec![(first, 0x1234)]));
+    }
+
+    /// Code review 2026-12-12: `DosFindFirst`'s `GEA2LIST` from a WE program
+    /// was refused in the high-memory window (narrowed, not lowered).
+    #[test]
+    fn a_find_ea_list_in_the_high_window_is_read() {
+        use crate::loader::mutex_ext::MutexExt;
+        use crate::loader::vfs::{DriveConfig, EaEntry};
+        use crate::loader::vfs_hostdir::HostDirBackend;
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"").unwrap();
+        let l = crate::loader::Loader::new_mock();
+        l.shared.we_program.store(true, Ordering::Relaxed);
+        assert!(l.enable_we_pool());
+        {
+            let mut dm = l.shared.drive_mgr.lock_or_recover();
+            dm.set_drive_config(2, DriveConfig { host_path: tmp.path().to_path_buf(), label: "T".into(), read_only: false });
+            dm.mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
+            dm.backend(2).unwrap().set_ea("a.txt", &EaEntry { name: "WANT".into(), value: b"yes".to_vec(), flags: 0 }).unwrap();
+        }
+        // The GEA2LIST in the pool, named by its window address.
+        l.guest_write::<u64>(0x9000, 0).unwrap();
+        assert_eq!(l.dos_alloc_mem(0x9000, 0x1000, PAG_COMMIT | PAG_READ | PAG_WRITE | OBJ_ANY), NO_ERROR);
+        let gea = l.guest_read::<u32>(0x9000).unwrap();
+        assert!((WE_POOL_BASE..WE_POOL_ALLOC_END).contains(&gea));
+        let mut g = vec![0u8; 4];
+        g.push(4);
+        g.extend_from_slice(b"WANT\0");
+        g.resize(g.len().next_multiple_of(4), 0);
+        let mut gl = ((g.len() + 4) as u32).to_le_bytes().to_vec();
+        gl.extend(g);
+        l.guest_write_bytes(gea, &gl).unwrap();
+        let (pdir, pcount, buf, spec) = (0x0030_0400u32, 0x0030_0404u32, 0x0032_0000u32, 0x0030_0410u32);
+        l.guest_write_bytes(spec, b"C:\\*.TXT\0").unwrap();
+        // A WE program's EAOP2: two 8-byte list pointers and oError.
+        l.guest_write::<u64>(buf, WE_HIGH_BASE + u64::from(gea - WE_POOL_BASE)).unwrap();
+        l.guest_write::<u64>(buf + 8, 0).unwrap();
+        l.guest_write::<u32>(buf + 16, 0xFFFF).unwrap();
+        l.guest_write::<u32>(pdir, 0xFFFF_FFFF).unwrap();
+        l.guest_write::<u32>(pcount, 10).unwrap();
+        assert_eq!(l.dos_find_first(spec, pdir, 0, buf, 0x400, pcount, FIL_QUERYEASFROMLIST), NO_ERROR);
+        assert_eq!(l.guest_read::<u32>(pcount), Some(1), "found, with its list");
+        // A pointer past the window is refused.
+        l.guest_write::<u64>(buf, 0x8000_0000_0000).unwrap();
+        l.guest_write::<u32>(pdir, 0xFFFF_FFFF).unwrap();
+        assert_eq!(l.dos_find_first(spec, pdir, 0, buf, 0x400, pcount, FIL_QUERYEASFROMLIST), ERROR_INVALID_PARAMETER);
+    }
+
     #[test]
     fn the_window_lowers_and_raises_pool_addresses() {
         let l = crate::loader::Loader::new_mock();
