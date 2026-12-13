@@ -64,6 +64,22 @@ pub const CWD_ENV: &str = "WARPINE_OS2CWD";
 /// A program a package's process starts from the package (ADR-0165): its
 /// path in the package; the child runs the package's file with it.
 pub const PACKAGE_PROGRAM_ENV: &str = "WARPINE_PACKAGE_PROGRAM";
+/// The identity (`<device>:<inode>`) of a `.WAP` named from outside its
+/// package, as the starter checked it beneath the drive's root: the child
+/// runs it only if the file it opens is that one (ADR-0009 addendum
+/// 2026-12-13: a link swapped in after the check is refused).
+pub const PACKAGE_IDENTITY_ENV: &str = "WARPINE_PACKAGE_IDENTITY";
+
+/// [`PACKAGE_IDENTITY_ENV`]'s value for `(device, inode)`.
+pub fn package_identity_value((dev, ino): (u64, u64)) -> String {
+    format!("{dev}:{ino}")
+}
+
+/// [`PACKAGE_IDENTITY_ENV`]'s value read back; `None` for junk.
+pub fn parse_package_identity(v: &str) -> Option<(u64, u64)> {
+    let (d, i) = v.split_once(':')?;
+    Some((d.parse().ok()?, i.parse().ok()?))
+}
 /// Folders a package's process keeps its guest from changing (its
 /// `C:\OS2`, ADR-0165 addendum), OS/2 paths separated by `;`: every process
 /// it starts, and theirs, keeps them (`DriveManager::protect_from_guest`),
@@ -316,6 +332,7 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     cmd.env(PPID_ENV, shared.process_id().to_string());
     // Set again by `ProgramFile::command` for a program of a package.
     cmd.env_remove(PACKAGE_PROGRAM_ENV);
+    cmd.env_remove(PACKAGE_IDENTITY_ENV);
     // The folders a package's process holds from its guest, for each
     // descendant (one that inherited the variable passes it on unchanged).
     if let Some(folders) = GUEST_READ_ONLY.lock_or_recover().clone() { cmd.env(GUEST_READ_ONLY_ENV, folders); }

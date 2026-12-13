@@ -64,3 +64,11 @@ Help and message files and the profiles already read through the backends.
 - a `.WAP` named from outside its package (`program_in_package`, passed on to the child as a path). Its canonical path must name the file opened beneath the drive's root (the same device and inode), so a link swapped in before the check leads nowhere. A swap between the check and the child's own open is left (`doc/TODOs.md`).
 
 The bus launcher's scan of `C:\WARPINE\APPS` (`package_files`, `provider_in`) lists and reads the packages through the drive too: through its own drive manager in the launcher, and through the shared one in a program, each package read after the drive manager's lock.
+
+## Addendum (2026-12-13): a package named from outside it, held to its identity
+
+- **The gap left (2026-12-10):** a `.WAP` named from outside its package (`C:\WARPINE\APPS\X.WAP\BIN\TOOL.EXE`) is checked beneath the drive's root, but its child opens the host path again, so a link swapped in between the check and that open was not caught.
+- **The decision:** the starter passes the file's identity as checked (`WARPINE_PACKAGE_IDENTITY`, `<device>:<inode>`, `ProgramFile::InPackage`'s `identity`), and the child (`run_package`) compares it with the file it opens before it reads anything of it; another file, or junk in the variable, is refused (`SECURITY: not the package file its starter checked`) before any guest code runs. The variable is not passed further (`inherit`'s environment clean-up).
+- **Not done, and why:** passing the opened descriptor itself (`/proc/self/fd/N`) would need the package's namespace binds and Landlock rules to follow a descriptor rather than a path; the identity check gives the same guarantee for what the child runs. The Landlock and namespace grants are made for the path, and a swapped file at it may be granted, but the child ends before guest code runs.
+- **Tests:** `process.rs`'s package test (the identity found and passed, read back); `wap_packages_built_by_gcc_and_clang_verify` runs a package with a wrong identity and sees it refused.
+

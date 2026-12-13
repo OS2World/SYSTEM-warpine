@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Security
 
+- **A package named from outside it runs only as checked** (ADR-0009 addendum 2026-12-13): the starter passes the `.WAP`'s device and inode as it checked them beneath the drive's root, and the child refuses a different file at that path (a link swapped in meanwhile) before reading it.
 - **A desktop client could make the desktop server allocate gigabytes** (code review of round four): on the GPU path, a shadow group's or a narrow box's picture was sized from the client's raw part rectangles; boxes are now cut to the screen's reach first, which changes no pel drawn.
 
 ### Fixed

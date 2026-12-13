@@ -932,11 +932,6 @@ fn bind_gdb(addr: &loader::gdb_stub::GdbAddress) -> Option<loader::gdb_stub::Gdb
 /// ADR-0165).
 const MAX_PACKAGE: u64 = wap::zip::MAX_TOTAL_SIZE;
 
-/// `warpine NAME.WAP` (ADR-0165, step 2b): mount the package read-only at
-/// `C:\WARPINE\PACKAGES\<ID>` and run its program from there, in place.
-/// The program and the package's DLLs are read through the drive; the
-/// process's name is the package's host file, so a copy of the program
-/// starts the package again.
 /// Whether this process may signal process `pid` (signal 0, which only
 /// checks the permission; `--sandbox-check signal:<pid>`).
 fn may_signal(pid: &str) -> bool {
@@ -944,6 +939,11 @@ fn may_signal(pid: &str) -> bool {
     pid.parse::<i32>().ok().filter(|&p| p > 0).is_some_and(|p| unsafe { libc::kill(p, 0) } == 0)
 }
 
+/// `warpine NAME.WAP` (ADR-0165, step 2b): mount the package read-only at
+/// `C:\WARPINE\PACKAGES\<ID>` and run its program from there, in place.
+/// The program and the package's DLLs are read through the drive; the
+/// process's name is the package's host file, so a copy of the program
+/// starts the package again.
 fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, args: &[&str]) {
     use std::io::Read;
     let fail = |e: String| -> ! {
@@ -951,8 +951,20 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         std::process::exit(1);
     };
     let mut data = Vec::new();
-    std::fs::File::open(file_path).and_then(|f| f.take(MAX_PACKAGE + 1).read_to_end(&mut data))
-        .unwrap_or_else(|e| fail(e.to_string()));
+    let file = std::fs::File::open(file_path).unwrap_or_else(|e| fail(e.to_string()));
+    // Named from outside its package, the starter checked this file beneath
+    // its drive's root: the one opened here must be it, else a link swapped
+    // in since is refused before anything of it is read (ADR-0009 addendum
+    // 2026-12-13).
+    if let Ok(v) = env::var(loader::inherit::PACKAGE_IDENTITY_ENV) {
+        use std::os::unix::fs::MetadataExt;
+        let want = loader::inherit::parse_package_identity(&v);
+        let got = file.metadata().ok().map(|m| (m.dev(), m.ino()));
+        if want.is_none() || want != got {
+            fail("SECURITY: not the package file its starter checked; not started".into());
+        }
+    }
+    file.take(MAX_PACKAGE + 1).read_to_end(&mut data).unwrap_or_else(|e| fail(e.to_string()));
     if data.len() as u64 > MAX_PACKAGE { fail("the package is too large".into()); }
 
     let loader = loader::Loader::new();

@@ -4523,6 +4523,17 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
             let other = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.tests.other");
             std::fs::create_dir_all(&other).unwrap();
             std::fs::write(other.join("SECRET.TXT"), b"other's").unwrap();
+            // ADR-0009 addendum 2026-12-13: named from outside its package,
+            // the starter passes the file's identity; another file at the
+            // path (a link swapped in after its check) is refused unread.
+            let refused = Command::new("timeout").arg("30").arg(warpine()).arg(&package)
+                .env("WARPINE_PACKAGE_IDENTITY", "0:0")
+                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+                .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
+                .output().expect("run warpine");
+            assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("not the package file its starter checked"),
+                    "{compiler}: {}", String::from_utf8_lossy(&refused.stderr));
             let out = run(&package);
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success() && !text.contains("FAIL") && text.contains(done),

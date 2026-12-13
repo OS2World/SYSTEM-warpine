@@ -407,7 +407,9 @@ impl super::Loader {
             return None;
         }
         let program = super::vfs_package::program_in_package(&package, program)?;
-        Some(ProgramFile::InPackage { package, program })
+        // The child opens the path again: it runs it only if it is this
+        // file (ADR-0009 addendum 2026-12-13).
+        Some(ProgramFile::InPackage { package, program, identity: (a.dev(), a.ino()) })
     }
 
     /// DosWaitChild (ordinal 280): wait for a child process.
@@ -733,8 +735,11 @@ mod tests {
             .mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
         let wap = c.path().join("APPS/X.WAP").canonicalize().unwrap();
         let found = loader.resolve_program("c:\\apps\\x.wap\\bin\\tool.exe");
-        assert_eq!(found, Some(ProgramFile::InPackage { package: wap.clone(), program: "BIN/Tool.EXE".into() }),
-                   "spelled as the package spells it");
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&wap).unwrap();
+        let identity = (meta.dev(), meta.ino());
+        assert_eq!(found, Some(ProgramFile::InPackage { package: wap.clone(), program: "BIN/Tool.EXE".into(), identity }),
+                   "spelled as the package spells it, with the file's identity");
         let mut bytes = Vec::new();
         found.unwrap().module().open(&loader.shared).unwrap().read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, tool, "read from inside the package");
@@ -755,8 +760,13 @@ mod tests {
         assert_eq!(loader.guest_read::<u32>(0x3100).unwrap(), 0);
         // The child runs the package with the program named.
         let mut cmd = std::process::Command::new("true");
-        ProgramFile::InPackage { package: wap.clone(), program: "BIN/Tool.EXE".into() }.command_arg(&mut cmd);
+        ProgramFile::InPackage { package: wap.clone(), program: "BIN/Tool.EXE".into(), identity }.command_arg(&mut cmd);
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), vec![wap.as_os_str()]);
+        let value = super::super::inherit::package_identity_value(identity);
+        assert!(cmd.get_envs().any(|(k, v)| k == super::super::inherit::PACKAGE_IDENTITY_ENV && v == Some(std::ffi::OsStr::new(&value))),
+                "the child is told which file it may run");
+        assert_eq!(super::super::inherit::parse_package_identity(&value), Some(identity));
+        assert_eq!(super::super::inherit::parse_package_identity("12"), None);
         assert!(cmd.get_envs().any(|(k, v)| k == super::super::inherit::PACKAGE_PROGRAM_ENV && v == Some(std::ffi::OsStr::new("BIN/Tool.EXE"))));
     }
 
@@ -984,7 +994,9 @@ pub(crate) enum ProgramFile {
     /// A program inside a package named from outside it (ADR-0170
     /// addendum: the `.WAP`'s OS/2 path, then the program's path in it):
     /// the package's host file and the program's path in it.
-    InPackage { package: std::path::PathBuf, program: String },
+    /// `identity`: the package file's `(device, inode)` as checked beneath
+    /// the drive's root, which the child holds the file it opens to.
+    InPackage { package: std::path::PathBuf, program: String, identity: (u64, u64) },
 }
 
 impl ProgramFile {
@@ -993,7 +1005,7 @@ impl ProgramFile {
         match self {
             ProgramFile::Host(p) => super::lx_loader::ModuleFile::Host(p.to_string_lossy().into_owned()),
             ProgramFile::Packaged { os2, .. } => super::lx_loader::ModuleFile::Drive(os2.clone()),
-            ProgramFile::InPackage { package, program } => super::lx_loader::ModuleFile::InPackage {
+            ProgramFile::InPackage { package, program, .. } => super::lx_loader::ModuleFile::InPackage {
                 package: package.to_string_lossy().into_owned(), path: program.clone() },
         }
     }
@@ -1004,9 +1016,14 @@ impl ProgramFile {
     pub(crate) fn command_arg(&self, cmd: &mut Command) {
         match self {
             ProgramFile::Host(p) => { cmd.arg(p); }
-            ProgramFile::Packaged { package, program, .. } | ProgramFile::InPackage { package, program } => {
+            ProgramFile::Packaged { package, program, .. } => {
                 cmd.arg(package);
                 cmd.env(super::inherit::PACKAGE_PROGRAM_ENV, program);
+            }
+            ProgramFile::InPackage { package, program, identity } => {
+                cmd.arg(package);
+                cmd.env(super::inherit::PACKAGE_PROGRAM_ENV, program);
+                cmd.env(super::inherit::PACKAGE_IDENTITY_ENV, super::inherit::package_identity_value(*identity));
             }
         }
     }
