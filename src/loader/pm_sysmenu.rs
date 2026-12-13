@@ -85,7 +85,9 @@ impl Loader {
     /// ([`show_pending_popup`](Self::show_pending_popup)).
     pub(super) fn win_popup_menu(&self, vcpu_id: u32, args: [u32; 7]) -> ApiResult {
         let [parent, owner, hwnd_menu, x, y, id_item, fs] = args;
-        let Some(wm) = self.checked_hwnds(vcpu_id, &[(owner, false), (hwnd_menu, false)]) else { return ApiResult::Normal(0) };
+        // Checked and acted on under one guard (ADR-0191 rule 2; code
+        // review, round five: the action took the lock again).
+        let Some(mut wm) = self.checked_hwnds(vcpu_id, &[(owner, false), (hwnd_menu, false)]) else { return ApiResult::Normal(0) };
         let origin = if parent == HWND_DESKTOP || parent == 0 {
             Some((0, 0))
         } else {
@@ -112,8 +114,6 @@ impl Loader {
             buttons: popup_buttons(fs), button1_down: fs & PU_MOUSEBUTTON1DOWN != 0, drops_down: false,
         };
         let id = wm.get_window(hwnd_menu).map_or(0, |m| m.id) as u16;
-        drop(wm);
-        let mut wm = self.shared.window_mgr.lock_or_recover();
         if let Some(m) = wm.get_window_mut(hwnd_menu) { m.owner = owner; }
         wm.pending_popups.insert(hwnd_menu, request);
         wm.queue_owner_call(OwnerCall { control: hwnd_menu, kind: OwnerCallKind::MenuInit { id } });

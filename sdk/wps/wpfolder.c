@@ -245,15 +245,23 @@ SOM_Scope BOOL SOMLINK wpfo_wpPopulate( WPFolder *somSelf, ULONG ulReserved, PSZ
 {
     WPFolderData     *somThis = WPFolderGetData( somSelf );
     struct populating p;
+    ULONG             flags;
     (void)ulReserved;
     (void)pszPath;
-    if( _flags & FOI_POPULATEDWITHALL ) return( TRUE );
-    if( fFoldersOnly && ( _flags & FOI_POPULATEDWITHFOLDERS ) ) return( TRUE );
+    /* The flags read and set in the critical section, as
+     * wpModifyFldrFlags changes them (code review, round five). */
+    DosEnterCritSec();
+    flags = _flags;
+    DosExitCritSec();
+    if( flags & FOI_POPULATEDWITHALL ) return( TRUE );
+    if( fFoldersOnly && ( flags & FOI_POPULATEDWITHFOLDERS ) ) return( TRUE );
     p.folders_only = fFoldersOnly;
     each_entry( somSelf, populate_one, &p );
     /* The abstract objects recorded in it (ADR-0130 addendum). */
     if( !fFoldersOnly ) wrp_wps_add_located( somSelf );
+    DosEnterCritSec();
     _flags |= fFoldersOnly ? FOI_POPULATEDWITHFOLDERS : ( FOI_POPULATEDWITHALL | FOI_POPULATEDWITHFOLDERS );
+    DosExitCritSec();
     return( TRUE );
 }
 
@@ -475,8 +483,8 @@ SOM_Scope ULONG SOMLINK wpfo_wpDeleteContents( WPFolder *somSelf, ULONG fConfirm
      * listed without a lock before its turn comes (code review
      * 2026-12-12). */
     for( k = 0, i = (WrpFolderItem *)_first; i && k < count; i = i->next ) {
-        wrp_wps_lock_live_locked( i->obj );
-        objs[k++] = i->obj;
+        /* One another thread is freeing is left to that thread. */
+        if( wrp_wps_lock_live_locked( i->obj ) ) objs[k++] = i->obj;
     }
     count = k;
     DosExitCritSec();
@@ -522,10 +530,10 @@ SOM_Scope void SOMLINK wpfo_wpUnInitData( WPFolder *somSelf )
     DosExitCritSec();
     DosEnterCritSec();
     while( _first ) drop_item_locked( somThis, (WrpFolderItem *)_first );
+    _flags = 0;
     DosExitCritSec();
     /* Its list empty, it leaves the registry of listing folders. */
     unregister_folder( somSelf );
-    _flags = 0;
     _wpFreeIconPosData( somSelf );
     if( _sortInfo ) SOMFree( _sortInfo );
     _sortInfo = NULL;
@@ -536,7 +544,10 @@ SOM_Scope void SOMLINK wpfo_wpUnInitData( WPFolder *somSelf )
 SOM_Scope BOOL SOMLINK wpfo_wpFree( WPFolder *somSelf )
 {
     if( !wrp_wps_free_begin( (WPObject *)somSelf ) ) return( FALSE );
-    if( _wpDeleteContents( somSelf, 0 ) != OK_DELETE ) return( FALSE );
+    if( _wpDeleteContents( somSelf, 0 ) != OK_DELETE ) {
+        wrp_wps_free_abort( (WPObject *)somSelf );
+        return( FALSE );
+    }
     return( WPFolder_parent_WPFileSystem_wpFree( somSelf ) );
 }
 
@@ -1524,7 +1535,9 @@ static void refresh_views( WPFolder *somSelf )
 {
     WPFolderData *somThis = WPFolderGetData( somSelf );
     PUSEITEM      u = NULL;
+    DosEnterCritSec();
     _flags = 0;
+    DosExitCritSec();
     while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
         PVIEWITEM v = (PVIEWITEM)( u + 1 );
         if( !v->hwndCnr ) continue;

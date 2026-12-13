@@ -66,7 +66,8 @@ void wrp_wps_trash_forget( WPObject *obj )
     DosEnterCritSec();
     if( the_bin && obj && obj != (WPObject *)the_bin ) {
         bin = (WPObject *)the_bin;
-        wrp_wps_lock_live_locked( bin );
+        /* A bin another thread is freeing is left alone. */
+        if( !wrp_wps_lock_live_locked( bin ) ) bin = 0;
     }
     DosExitCritSec();
     if( !bin ) return;

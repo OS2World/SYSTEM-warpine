@@ -1075,6 +1075,12 @@ static void APIENTRY holding_thread( ULONG unused )
     hold_state = 3;
 }
 
+/* A lock given back by a thread that holds none (another thread took it). */
+static void APIENTRY unlocking_thread( ULONG obj )
+{
+    _wpUnlockObject( (WPObject *)obj );
+}
+
 static void free_wait_checks( void )
 {
     WPFolder *here = _wpclsQueryFolder( _WPObject, "WPSBUSYA", FALSE );
@@ -1095,6 +1101,40 @@ static void free_wait_checks( void )
     check( "wpFree: done once the other thread gave its lock back", _wpFree( held ) );
     card = _wpclsNew( _Card, "Mine", "TEXT=x", here, TRUE );
     check( "wpFree: the caller's own lock does not keep it", card && _wpFree( card ) );
+
+    /* A lock given back by another thread than took it comes off no
+     * holder's count: the other holder still keeps the object (code
+     * review, round five). */
+    held = _wpclsNew( _Card, "Shared", "TEXT=x", here, FALSE );
+    hold_state = 0;
+    if( held && DosCreateThread( &t, holding_thread, 0, 0, 65536 ) == NO_ERROR ) {
+        TID u;
+        while( hold_state != 1 ) DosSleep( 1 );
+        _wpLockObject( held );
+        if( DosCreateThread( &u, unlocking_thread, (ULONG)held, 0, 65536 ) == NO_ERROR ) DosWaitThread( &u, DCWW_WAIT );
+        check( "wpFree: a lock given back by another thread leaves the holder's", !_wpFree( held ) );
+        hold_state = 2;
+        DosWaitThread( &t, DCWW_WAIT );
+        check( "... freed once no lock is left", _wpFree( held ) );
+    } else {
+        check( "free waits: a shared card and a thread", FALSE );
+    }
+
+    /* A refused free leaves the object findable (code review, round
+     * five: it stayed marked as being freed). */
+    DosCreateDir( "WPSKEEP", NULL );
+    make_file( "WPSKEEP\\KEEP.TXT", "keep" );
+    {
+        WPFolder *keep = _wpclsQueryFolder( _WPObject, "WPSKEEP", FALSE );
+        WPObject *file = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSKEEP\\KEEP.TXT" );
+        WPFolder *again;
+        if( file ) { _wpSetStyle( file, _wpQueryStyle( file ) | OBJSTYLE_NODELETE ); _wpUnlockObject( file ); }
+        check( "wpFree: a folder whose contents refuse is kept", keep && file && !_wpFree( (WPObject *)keep ) );
+        again = _wpclsQueryFolder( _WPObject, "WPSKEEP", FALSE );
+        check( "... and found again", again == keep );
+        if( file ) { _wpSetStyle( file, _wpQueryStyle( file ) & ~OBJSTYLE_NODELETE ); }
+        if( keep ) check( "... and freed once they let it", _wpFree( (WPObject *)keep ) );
+    }
 }
 
 static void junk_checks( void )

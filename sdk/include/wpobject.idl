@@ -392,11 +392,11 @@ interface WPObject : SOMObject
         ULONG defaultView;
         ULONG error;
         ULONG locks;
-        /* Who holds `locks` (ADR-0191 addendum 2026-12-13): up to four
+        /* Who holds `locks` (ADR-0191 addendum 2026-12-13): up to sixteen
          * threads by id with their counts, the locks of threads past them,
          * and the locks folder listings hold for no thread. */
-        ULONG lockTids[4];
-        ULONG lockCounts[4];
+        ULONG lockTids[16];
+        ULONG lockCounts[16];
         ULONG lockOthers;
         ULONG lockListed;
         /* wpFree has begun: no look-up hands it out any more. */

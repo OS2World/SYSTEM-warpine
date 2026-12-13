@@ -607,7 +607,10 @@ SOM_Scope BOOL SOMLINK wpfs_wpFree( WPFileSystem *somSelf )
     if( !wrp_wps_free_begin( (WPObject *)somSelf ) ) return( FALSE );
     if( _realName && query_status( _realName, &st ) ) {
         APIRET rc = ( st.attrFile & FILE_DIRECTORY ) ? DosDeleteDir( _realName ) : DosDelete( _realName );
-        if( rc != NO_ERROR ) return( FALSE );
+        if( rc != NO_ERROR ) {
+            wrp_wps_free_abort( (WPObject *)somSelf );
+            return( FALSE );
+        }
     }
     return( WPFileSystem_parent_WPObject_wpFree( somSelf ) );
 }

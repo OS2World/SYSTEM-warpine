@@ -700,6 +700,16 @@ SOM_Scope BOOL SOMLINK wpobj_wpIsObjectInitialized( WPObject *somSelf )
 
 #define LOCK_SLOTS ( sizeof( ( (WPObjectData *)0 )->lockTids ) / sizeof( ULONG ) )
 
+/* No lock but the listings': no thread holds any (counts a lock given
+ * back by another thread than took it left behind are dropped). */
+static void settle_holders_locked( WPObjectData *somThis )
+{
+    ULONG k;
+    if( _locks != _lockListed ) return;
+    for( k = 0; k < LOCK_SLOTS; k++ ) _lockCounts[k] = 0;
+    _lockOthers = 0;
+}
+
 /* One lock more, the calling thread's. */
 static void hold_locked( WPObject *obj )
 {
@@ -719,31 +729,45 @@ static void hold_locked( WPObject *obj )
 }
 
 /* One lock fewer: the calling thread's, else one of the threads past the
- * slots, else another thread's (a lock may be given back by another
- * thread than took it). FALSE when it holds none but listings'. */
+ * slots. A lock given back by a thread that holds none (another thread
+ * took it) comes off no thread's count: which one's it was is not known,
+ * so the holders stay counted until the object holds no lock at all
+ * (code review, round five: taking it off an arbitrary holder let that
+ * holder's object be freed under it). FALSE when it holds none but
+ * listings'. */
 static BOOL release_locked( WPObject *obj )
 {
     WPObjectData *somThis = WPObjectGetData( obj );
     ULONG         me = (ULONG)wrp_wps_this_thread(), k;
+    BOOL          done = FALSE;
     if( _locks <= _lockListed ) return( FALSE );
     _locks--;
-    for( k = 0; k < LOCK_SLOTS; k++ ) {
-        if( _lockCounts[k] && _lockTids[k] == me ) { _lockCounts[k]--; return( TRUE ); }
+    for( k = 0; k < LOCK_SLOTS && !done; k++ ) {
+        if( _lockCounts[k] && _lockTids[k] == me ) { _lockCounts[k]--; done = TRUE; }
     }
-    if( _lockOthers ) { _lockOthers--; return( TRUE ); }
-    for( k = 0; k < LOCK_SLOTS; k++ ) {
-        if( _lockCounts[k] ) { _lockCounts[k]--; return( TRUE ); }
-    }
+    if( !done && _lockOthers ) _lockOthers--;
+    settle_holders_locked( somThis );
     return( TRUE );
 }
 
-/* The locks threads other than the calling one hold. */
+/* The locks threads other than the calling one may hold: those counted
+ * for them, but never more than the locks held but the caller's own and
+ * the listings' (stale counts, kept as above, then refuse a free, never
+ * allow one). */
 static ULONG others_locked( WPObject *obj )
 {
     WPObjectData *somThis = WPObjectGetData( obj );
-    ULONG         me = (ULONG)wrp_wps_this_thread(), mine = 0, k;
-    for( k = 0; k < LOCK_SLOTS; k++ ) if( _lockCounts[k] && _lockTids[k] == me ) mine = _lockCounts[k];
-    return( _locks - _lockListed - mine );
+    ULONG         me = (ULONG)wrp_wps_this_thread(), mine = 0, others = _lockOthers, k, held;
+    for( k = 0; k < LOCK_SLOTS; k++ ) {
+        if( !_lockCounts[k] ) continue;
+        if( _lockTids[k] == me ) mine = _lockCounts[k];
+        else others += _lockCounts[k];
+    }
+    held = _locks - _lockListed;
+    if( others > held ) others = held;
+    /* The caller's own count holds: what is left past it is others'. */
+    if( held > mine && others < held - mine ) others = held - mine;
+    return( others );
 }
 
 void wrp_wps_lock_to_listing_locked( WPObject *obj )
@@ -758,6 +782,7 @@ void wrp_wps_unlock_listed_locked( WPObject *obj )
 {
     WPObjectData *somThis = WPObjectGetData( obj );
     if( _lockListed ) { _lockListed--; _locks--; }
+    settle_holders_locked( somThis );
 }
 
 ULONG wrp_wps_listed_locks( WPObject *obj )
@@ -768,6 +793,17 @@ ULONG wrp_wps_listed_locks( WPObject *obj )
 BOOL wrp_wps_dying_locked( WPObject *obj )
 {
     return( WPObjectGetData( obj )->dying );
+}
+
+/* A wpFree refused after wrp_wps_free_begin (the file could not be
+ * deleted, a folder's contents refused): the object stays, and look-ups
+ * hand it out again (code review, round five: it stayed dying, never to
+ * be found). */
+void wrp_wps_free_abort( WPObject *obj )
+{
+    DosEnterCritSec();
+    WPObjectGetData( obj )->dying = FALSE;
+    DosExitCritSec();
 }
 
 /* How long wpFree waits for other threads' locks, in steps of
@@ -833,9 +869,14 @@ WPFolder *wrp_wps_folder_of_locked( WPObject *obj )
     return( WPObjectGetData( obj )->folder );
 }
 
-void wrp_wps_lock_live_locked( WPObject *obj )
+BOOL wrp_wps_lock_live_locked( WPObject *obj )
 {
+    /* One another thread is freeing is not handed out (code review,
+     * round five: its free does not wait for a lock taken after it
+     * began). */
+    if( WPObjectGetData( obj )->dying ) return( FALSE );
     hold_locked( obj );
+    return( TRUE );
 }
 
 void wrp_wps_unlock_live_locked( WPObject *obj )
