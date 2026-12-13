@@ -651,6 +651,68 @@ mod tests {
         assert_eq!(val(l.frame_track(0, frame, TF_MOVE)), 0, "not answered yet: refused");
     }
 
+    /// Round six: a subclassed frame's keyboard size (`SC_SIZE`) is posted
+    /// `WM_TRACKFRAME` (the bottom-right corner, the pointer put there),
+    /// and the arrows step it within the minimum the program answers;
+    /// Esc puts it back.
+    #[test]
+    fn a_subclassed_frames_keyboard_size_tracks_on_its_thread() {
+        use super::super::constants::{FCF_SIZEBORDER, FCF_TITLEBAR, SC_SIZE};
+        let (l, frame) = setup(0, &[]);
+        let client = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            let client = wm.create_window("Trk".into(), frame, hmq);
+            wm.frame_to_client.insert(frame, client);
+            let w = wm.get_window_mut(frame).unwrap();
+            (w.x, w.y, w.cx, w.cy, w.visible) = (100, 200, 400, 300, true);
+            w.frame_flags = FCF_SIZEBORDER | FCF_TITLEBAR;
+            let (tx, _rx) = crate::gui::create_gui_channel();
+            wm.gui_tx = Some(tx);
+            client
+        };
+        assert!(l.frame_syscommand(client, SC_SIZE, 0));
+        let flags = TF_SETPOINTERPOS | TF_RIGHT | TF_BOTTOM;
+        let posted: Vec<(u32, u32)> = {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let mq = wm.get_mq(wm.tid_to_hmq[&0]).unwrap();
+            let msgs: Vec<(u32, u32)> = mq.lock_or_recover().messages.drain(..).map(|m| (m.msg, m.mp1)).collect();
+            msgs
+        };
+        assert_eq!(posted, vec![(WM_TRACKFRAME, flags)], "WM_TRACKFRAME, not the GUI's tracking");
+        let push = |keys: &[u32]| {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let mq = wm.get_mq(wm.tid_to_hmq[&0]).unwrap();
+            let mut q = mq.lock_or_recover();
+            for &vk in keys {
+                let (msg, mp1, mp2) = key(vk);
+                q.messages.push_back(OS2Message { hwnd: frame, msg, mp1, mp2, time: 0, x: 0, y: 0, wide: None });
+            }
+        };
+        // The frame's procedure answers with a 300 x 250 minimum.
+        let answer = |l: &Loader| {
+            let ApiResult::CallChain(chain) = l.frame_track(0, frame, flags) else { panic!("WM_QUERYTRACKINFO sent") };
+            let super::super::pm_hook::CallStep::Guest { args, .. } = &chain.steps[0] else { panic!("a send") };
+            let block = args[3];
+            assert_eq!(l.frame_query_track_info(frame, flags, block), 1);
+            l.guest_write::<i32>(block + 56, 300).unwrap();
+            l.guest_write::<i32>(block + 60, 250).unwrap();
+            l.track_frame_info_done(0, 1);
+        };
+        answer(&l);
+        // Left and Up far past the minimum, then Enter.
+        let many: Vec<u32> = std::iter::repeat_n(VK_LEFT, 40).chain(std::iter::repeat_n(VK_UP, 40)).chain([VK_NEWLINE]).collect();
+        push(&many);
+        assert_eq!(val(l.frame_track(0, frame, flags)), 1, "accepted by Enter");
+        let size = |l: &Loader| l.shared.window_mgr.lock_or_recover().get_window(frame).map(|w| (w.x, w.y, w.cx, w.cy)).unwrap();
+        assert_eq!(size(&l), (100, 250, 300, 250), "held to the answered minimum, its top-left corner kept");
+        // Esc puts it back.
+        answer(&l);
+        push(&[VK_RIGHT, VK_RIGHT, VK_ESC]);
+        assert_eq!(val(l.frame_track(0, frame, flags)), 0, "cancelled by Esc");
+        assert_eq!(size(&l), (100, 250, 300, 250), "back where it was");
+    }
+
     fn rect(l: &Loader) -> [i32; 4] {
         [0, 1, 2, 3].map(|i| l.guest_read::<i32>(PTI + TI_RCL_TRACK + 4 * i).unwrap())
     }

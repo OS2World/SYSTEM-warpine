@@ -9972,9 +9972,18 @@ fn gui_pm_subclass_test_paints_subclasses_and_formats() {
     // pointer before the button comes up; its WM_QUERYTRACKINFO keeps it
     // at least 300 x 250. The press activated the frame: a click on the
     // dialog's title bar gives it the keys back for Alt+O.
+    // Then a keyboard size of the frame (Alt+F8, round six: WM_TRACKFRAME
+    // on its own thread): four steps out, twenty in past its minimum,
+    // Enter.
+    let mut keys = String::from("4300 key alt+f8\n");
+    let mut at = 4500;
+    for k in std::iter::repeat_n("right", 4).chain(std::iter::repeat_n("left", 20)).chain(["enter"]) {
+        keys += &format!("{at} key {k}\n");
+        at += 60;
+    }
     let steps = format!("{SUBCLASS_STEPS}2200 drag 300 258 500 378\n2500 drag 497 565 200 300 1500\n\
-                         4300 click 150 538\n4700 key alt+o\n7000 quit\n");
-    assert_scripted_checks_pass("samples/pm_subclass_test/pm_subclass_test.exe", "pm_subclass_test", 33, &steps);
+                         {keys}{} click 150 538\n{} key alt+o\n{} quit\n", at + 400, at + 800, at + 3000);
+    assert_scripted_checks_pass("samples/pm_subclass_test/pm_subclass_test.exe", "pm_subclass_test", 35, &steps);
 }
 
 /// pm_subclass_test's picture: the frame with the subclass's "Tools" bar

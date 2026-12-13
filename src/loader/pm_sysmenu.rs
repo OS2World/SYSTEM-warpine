@@ -25,14 +25,17 @@
 //! `y`; the menu kept on the desktop with or without `PU_HCONSTRAIN` /
 //! `PU_VCONSTRAIN`; no `WM_INITMENU` / `WM_MENUSELECT` / `WM_MENUEND` to
 //! the owner (only `WM_INITMENU` for `FID_MENU` is documented to reach the
-//! client); a keyboard move or size (`SC_MOVE` / `SC_SIZE`) sends no
-//! `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` (a subclassed frame's pointer
-//! moves and sizes do, ADR-0089 phase 2).
+//! client); a keyboard move or size (`SC_MOVE` / `SC_SIZE`) of a frame
+//! with the built-in procedure is tracked on the GUI thread without
+//! `WM_TRACKFRAME`; a subclassed frame's is posted `WM_TRACKFRAME`
+//! (`TF_SETPOINTERPOS` with `TF_MOVE`, or a size's bottom-right corner,
+//! `TF_RIGHT | TF_BOTTOM`), as its pointer moves and sizes are (ADR-0089
+//! phase 2, round six).
 
 use super::constants::{
     FCF_SYSMENU, HWND_DESKTOP, PU_MOUSEBUTTON1, PU_MOUSEBUTTON1DOWN, PU_MOUSEBUTTON2,
     PU_MOUSEBUTTON3, PMERR_INVALID_HWND, PU_POSITIONONITEM, PU_SELECTITEM, SC_MOVE, SC_SIZE,
-    SC_SYSMENU, WS_MAXIMIZED, WS_MINIMIZED, frame_border_width,
+    SC_SYSMENU, TF_BOTTOM, TF_MOVE, TF_RIGHT, TF_SETPOINTERPOS, WS_MAXIMIZED, WS_MINIMIZED, frame_border_width,
 };
 use super::mutex_ext::MutexExt;
 use super::{ApiResult, Loader};
@@ -68,6 +71,14 @@ impl Loader {
                 GUIMessage::SystemMenu { frame, keyboard: mp2 >> 16 == 0 }
             }
             SC_MOVE | SC_SIZE if can_track(w.frame_flags, state, cmd == SC_SIZE) && !w.immovable => {
+                // A subclassed frame tracks itself (WM_TRACKFRAME, then
+                // WM_QUERYTRACKINFO through its own procedure), with the
+                // keys on its thread (round six).
+                if wm.asks_chrome_hit_test(frame) {
+                    let fs = TF_SETPOINTERPOS | if cmd == SC_SIZE { TF_RIGHT | TF_BOTTOM } else { TF_MOVE };
+                    wm.post_track_frame(frame, fs, (w.x, w.y));
+                    return true;
+                }
                 GUIMessage::TrackFrame { frame, size: cmd == SC_SIZE }
             }
             _ => return true,
@@ -226,9 +237,23 @@ mod tests {
     fn sc_move_and_sc_size_start_keyboard_tracking_when_allowed() {
         let loader = Loader::new_mock();
         let (frame, client, rx) = frame(&loader, STD);
+        // A frame with its built-in procedure: the GUI thread tracks it.
+        let pfn = std::mem::take(&mut loader.shared.window_mgr.lock_or_recover().get_window_mut(frame).unwrap().pfn_wp);
         call(&loader, ORD_WIN_DEF_WINDOW_PROC, &[client, WM_SYSCOMMAND, SC_MOVE, CMDSRC_ACCELERATOR]);
         call(&loader, ORD_WIN_DEF_WINDOW_PROC, &[client, WM_SYSCOMMAND, SC_SIZE, CMDSRC_MENU]);
         assert_eq!(messages(&rx), vec![format!("track {frame} false"), format!("track {frame} true")]);
+        // A subclassed one is posted WM_TRACKFRAME instead (round six).
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(frame).unwrap().pfn_wp = pfn;
+        call(&loader, ORD_WIN_DEF_WINDOW_PROC, &[client, WM_SYSCOMMAND, SC_MOVE, CMDSRC_ACCELERATOR]);
+        assert!(messages(&rx).is_empty(), "not the GUI thread's");
+        let posted: Vec<(u32, u32, u32)> = {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            let mq = wm.get_mq(wm.tid_to_hmq[&0]).unwrap();
+            let msgs: Vec<(u32, u32, u32)> = mq.lock_or_recover().messages.drain(..).map(|m| (m.hwnd, m.msg, m.mp1)).collect();
+            msgs
+        };
+        assert!(posted.contains(&(frame, WM_TRACKFRAME, TF_SETPOINTERPOS | TF_MOVE)), "{posted:?}");
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(frame).unwrap().pfn_wp = 0;
         // Maximized: neither.
         loader.shared.window_mgr.lock_or_recover().get_window_mut(frame).unwrap().style |= WS_MAXIMIZED;
         call(&loader, ORD_WIN_DEF_WINDOW_PROC, &[client, WM_SYSCOMMAND, SC_MOVE, 0]);

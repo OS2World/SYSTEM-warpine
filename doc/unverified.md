@@ -785,3 +785,4 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **`--gdb`'s TCP port on request** (ADR-0102 addendum 2026-12-13): the variable's name `WARPINE_GDB_TCP` and its value `1`; a port refused without it, with no lookup of the peer's process.
 - **Package views' bounds** (ADR-0170 addendum, code review round five): a package's open files hold at most 256 MB inflated (each entry once); at most 4 packages, 64 MB together, kept for looks with no handle on them (the newest always kept).
 - **Relayed keys passed through** (ADR-0014 addendum 2026-12-13): a child sharing this process's own key records echoes nothing when its output is not this process's console or this process echoes nothing itself.
+- **A subclassed frame's keyboard size** (ADR-0089 addendum, round six): `SC_SIZE` asks `WM_TRACKFRAME` for the bottom-right corner (`TF_RIGHT | TF_BOTTOM`, with `TF_SETPOINTERPOS`); the PM Reference does not say which edges.

@@ -384,6 +384,10 @@ int main( void )
                pos.x == before_loop.x && pos.y + pos.cy == before_loop.y + before_loop.cy, TRUE );
         check( "a press on its sizing border sent it WM_TRACKFRAME", n_trackframe >= 1, TRUE );
         check( "... and WinDefWindowProc asked it WM_QUERYTRACKINFO", n_querytrack >= 1, TRUE );
+        /* Then a keyboard size (Alt+F8, round six): WM_TRACKFRAME again,
+         * the arrows held to the same minimum. */
+        check( "a keyboard size sent it WM_TRACKFRAME too", n_trackframe >= 2, TRUE );
+        check( "... and was asked WM_QUERYTRACKINFO again", n_querytrack >= 2, TRUE );
         check( "... whose minimum size held the drag", pos.cx == MIN_TRACK_CX && pos.cy == MIN_TRACK_CY, TRUE );
     }
 
