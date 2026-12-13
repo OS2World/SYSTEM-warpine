@@ -55,7 +55,7 @@
 #define BRAND_PX      16
 #define LCID_BRAND    1L
 /* The button's picture (ADR-0192 addendum 2026-12-13): the Warpine logo,
- * 75 x 20, cut by assets/src/brand.sh into WPSHELL.EXE's resources
+ * 76 x 20, cut by assets/src/brand.sh into WPSHELL.EXE's resources
  * (wpshell.rc), with a mask for its transparent blit. The text in
  * BRAND_FACE is only the fallback when they cannot be loaded. */
 #define ID_BRAND      100

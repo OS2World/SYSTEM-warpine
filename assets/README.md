@@ -65,7 +65,7 @@ its SHA-256, and listed below with their source.
 | `../doc/warpine_logo.png` | The Warpine logo (2000 × 512, transparent); `../doc/warpine_logo.xcf` its source | the maintainer, GIMP |
 | `brand/warpine-mark-<n>.png` | The logo's mark (the seed) at 16–512 pels; 32–128 embedded for the host's window and menu icons | `src/brand.sh` |
 | `../doc/warpine_logo_480.png`, `_960`, `social_preview.png` | The README's wordmarks and the repository's social preview | `src/brand.sh` |
-| `../apps/wpshell/brand.bmp`, `brand_mask.bmp` | The Task Bar's Warpine button picture (75 × 20) and its mask, bound into `WPSHELL.EXE` by `wpshell.rc` | `src/brand.sh` |
+| `../apps/wpshell/brand.bmp`, `brand_mask.bmp` | The Task Bar's Warpine button picture (76 × 20) and its mask, bound into `WPSHELL.EXE` by `wpshell.rc` | `src/brand.sh` |
 | `icons/breeze.pack` | The icon library (ADR-0164): every Breeze Icons name, 16 and 32 pels | `src/breeze_library.py` |
 | `icons/folder.png` | `SPTR_FOLDER`: Breeze `places/32/folder` | `src/breeze.sh` |
 | `icons/program.png` | `SPTR_PROGRAM`, `SPTR_APPICON`: Breeze `mimetypes/32/application-x-executable` | `src/breeze.sh` |
