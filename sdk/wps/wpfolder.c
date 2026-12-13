@@ -1579,19 +1579,41 @@ static void attach_menu_bar( HWND frame )
     WinSendMsg( frame, WM_UPDATEFRAME, MPFROMLONG( FCF_MENU ), 0 );
 }
 
+/* Most objects one Selected command takes (Warpine's own bound). */
+#define MAX_SELECTED_OBJECTS 256
+
 /* A command of the Selected pull-down: to every selected object of the
- * view; TRUE when one took it. */
+ * view; TRUE when one took it. The selection is collected first, each
+ * object locked by its serial (a command such as Delete takes records out
+ * of the view, and another thread may free an object meanwhile; round
+ * five); Copy, Move and Create shadow ask one folder for them all (one
+ * folder picker), the others go to each object. */
 static BOOL selected_command( HWND frame, ULONG id )
 {
     HWND            cnr = view_cnr( WinWindowFromID( frame, FID_CLIENT ) );
     PMINIRECORDCORE r;
+    ULONG          *serials;
+    WPObject      **objs;
+    ULONG           n = 0, i;
     BOOL            any = FALSE;
     if( !cnr ) return( FALSE );
-    for( r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_SELECTED ) );
-         r && r != (PMINIRECORDCORE)-1;
-         r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMP( r ), MPFROMSHORT( CRA_SELECTED ) ) ) {
-        any = _wpMenuItemSelected( (WPObject *)OBJECT_FROM_PREC( r ), frame, id ) || any;
+    serials = (ULONG *)SOMMalloc( MAX_SELECTED_OBJECTS * sizeof( ULONG ) );
+    objs = (WPObject **)SOMMalloc( MAX_SELECTED_OBJECTS * sizeof( WPObject * ) );
+    if( !serials || !objs ) { SOMFree( serials ); SOMFree( objs ); return( FALSE ); }
+    for( r = next_selected( cnr, NULL ); r && n < MAX_SELECTED_OBJECTS; r = next_selected( cnr, r ) ) {
+        WPObject *obj = (WPObject *)OBJECT_FROM_PREC( r );
+        ULONG     s = obj ? wrp_wps_serial( obj ) : 0;
+        if( s && ( objs[n] = wrp_wps_lock_serial( s ) ) != NULL ) serials[n++] = s;
     }
+    if( id == WPMENUID_COPY || id == WPMENUID_MOVE || id == WPMENUID_CREATESHADOW ) {
+        any = n > 0 && wrp_wps_pick_folders( objs, n, id ) != NULLHANDLE;
+    } else {
+        for( i = 0; i < n; i++ ) any = _wpMenuItemSelected( objs[i], frame, id ) || any;
+    }
+    /* Given back only to objects still live (a Delete may have freed one). */
+    for( i = 0; i < n; i++ ) wrp_wps_unlock_serial( serials[i] );
+    SOMFree( serials );
+    SOMFree( objs );
     return( any );
 }
 
@@ -1646,11 +1668,22 @@ SOM_Scope BOOL SOMLINK wpfo_wpMenuItemSelected( WPFolder *somSelf, HWND hwndFram
         refresh_views( somSelf );
         return( TRUE );
     case WPMENUID_ARRANGE:
+    case WPMENUID_ARRANGE + 0x100:
+    case WRP_WPS_MENUID_ARRANGE_GRID:
+    case WRP_WPS_MENUID_ARRANGE_SELECTED:
     case WPMENUID_SORT:
     case WPMENUID_SELALL:
     case WPMENUID_DESELALL:
         if( !( cnr = menu_cnr( somSelf, hwndFrame ) ) ) return( FALSE );
-        if( ulMenuId == WPMENUID_ARRANGE ) return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 ) ) );
+        /* Arrange: standard (the row too), on the grid, or the selected
+         * objects only (round five). */
+        if( ulMenuId == WPMENUID_ARRANGE || ulMenuId == WPMENUID_ARRANGE + 0x100 )
+            return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 ) ) );
+        if( ulMenuId == WRP_WPS_MENUID_ARRANGE_GRID )
+            return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGEGRID ), 0 ) ) );
+        if( ulMenuId == WRP_WPS_MENUID_ARRANGE_SELECTED )
+            return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ),
+                                                  MPFROMLONG( CMA_ARRANGESELECTED ) ) ) );
         if( ulMenuId == WPMENUID_SORT ) return( (BOOL)LONGFROMMR( WinSendMsg( cnr, CM_SORTRECORD, MPFROMP( by_sort ), 0 ) ) );
         for( r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
              r && r != (PMINIRECORDCORE)-1;

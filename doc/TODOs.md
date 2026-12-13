@@ -39,8 +39,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Smaller**: C++ SOM objects on the stack and in static storage; `SOMU` classes, IDL metadata.
 - [ ] **The Task Bar and LaunchPad, what is left** (ADR-0192): the bar's menus open over it, kept on screen, instead of hanging below it (the guest cannot ask a menu's height before it shows); the LaunchPad's drawers and a drop onto a program's button starting it with the file; a desktop whose icons were placed before the bar came (saved positions) keeps them under it.
 - [ ] **WPS classes** (ADR-0129: guest code in the SDK's `libwps.a`)
-  - [ ] Pop-up menus: the Print item, the Help submenu's Using help and Keys help, every drive in the folder picker.
-  - [ ] The folder menu bar: fuller pull-downs (Find, Copy / Move / Delete on the selection, Arrange's choices) and a system-wide menu bar setting.
+  - [ ] Pop-up menus: the Print item.
+  - [ ] The folder menu bar: Find, and a system-wide menu bar setting.
   - [ ] `WPDataFile`'s own methods.
   - [ ] `WPFolder`'s views: the details columns' owner drawing, comparison and sorting functions, abstract objects between processes (only files cross by their path), one sort per view and `wpQuery/SetFldrSortClass`.
   - [ ] Several threads at once, what is left (ADR-0130 addendum 2026-12-11: the profile's lock, one handle allocator and the lists are done; ADR-0191: lock counts, `wpclsQueryObject`'s find-and-lock and one file's object for two threads at once): the details views' field chains, statics linked at each `wpclsQueryDetailsInfo` (their walk is bounded, not per thread).

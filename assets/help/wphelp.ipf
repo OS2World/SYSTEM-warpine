@@ -103,4 +103,33 @@ the package's maker publishes: the same fingerprint means the package is
 as they signed it. A package that is not signed says so; one whose
 signature does not hold is not run.
 :p.Nothing on this page can be changed.
+:h1 res=300 name=WPUSINGHELP.Using help
+:i1 id=help.help
+:i2 refid=help.Using help
+:p.Help explains the object, window or page you are working with. Choose
+:hp2.Help:ehp2. on an object's pop-up menu, or on a folder's menu bar, to
+read about it; :hp2.General help:ehp2. shows the object's own panel, and
+:hp2.Help index:ehp2. lists every topic of its help.
+:p.Words shown in a different colour are links: select one to go to the
+panel it names. The help window keeps the panel you are reading until you
+choose another or close the window.
+:h1 res=310 name=WPKEYSHELP.Keys help
+:i2 refid=help.Keys help
+:p.These keys work in the Workplace Shell's folders and on its objects:
+:dl compact tsize=16.
+:dt.Enter
+:dd.Open the selected object.
+:dt.Shift+F10
+:dd.Show the selected object's pop-up menu.
+:dt.Delete
+:dd.Delete the selected objects.
+:dt.F1
+:dd.Show help for the object or window.
+:dt.Ctrl+/
+:dd.Select every object in the folder.
+:dt.Ctrl+\
+:dd.Deselect every object.
+:dt.Arrow keys
+:dd.Move the cursor between objects.
+:edl.
 :euserdoc.

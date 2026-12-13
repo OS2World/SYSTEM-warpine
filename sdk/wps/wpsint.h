@@ -55,6 +55,9 @@
 #define WRP_WPS_HELP_FOLDER    120UL
 #define WRP_WPS_HELP_DESKTOP   130UL
 #define WRP_WPS_HELP_PROGRAM   140UL
+/* The Help menus' Using help and Keys help panels (round five). */
+#define WRP_WPS_HELP_USING     300UL
+#define WRP_WPS_HELP_KEYS      310UL
 /* The built-in settings pages' panels (ADR-0144). */
 #define WRP_WPS_HELP_PAGE_GENERAL 200UL
 #define WRP_WPS_HELP_PAGE_WINDOW  210UL
@@ -209,6 +212,9 @@ void wrp_wps_tree_expanded( HWND cnr, PMINIRECORDCORE rec );
  * _CREATESHADOW) with obj into the folder chosen; its frame, or NULLHANDLE. */
 #define WRP_WPS_PICKER_CLASS "WrpFolderPicker"
 HWND wrp_wps_pick_folder( WPObject *obj, ULONG action );
+/* The folder picker for `n` objects at once (a folder's Selected pull-down,
+ * round five): one target folder for all of them. */
+HWND wrp_wps_pick_folders( WPObject **objs, ULONG n, ULONG action );
 /* Every open folder picker of obj closed, as by Cancel (before wpFree). */
 void wrp_wps_close_pickers( WPObject *obj );
 
@@ -287,6 +293,11 @@ BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb );
  * Bin's Empty Trash Bin (Warpine's own ids). */
 #define WRP_WPS_MENUID_RESTORE    0x4E01UL
 #define WRP_WPS_MENUID_EMPTYTRASH 0x4E02UL
+/* Arrange's choices beside Standard (WPMENUID_ARRANGE): on the grid, and
+ * the selected objects only (round five; Warpine's own ids, the
+ * container's CMA_ARRANGEGRID and CMA_ARRANGESELECTED). */
+#define WRP_WPS_MENUID_ARRANGE_GRID     0x4E03UL
+#define WRP_WPS_MENUID_ARRANGE_SELECTED 0x4E04UL
 BOOL  wrp_wps_in_trash( WPObject *obj );
 BOOL  wrp_wps_trash_object( WPObject *obj );
 void  wrp_wps_trash_forget( WPObject *obj );

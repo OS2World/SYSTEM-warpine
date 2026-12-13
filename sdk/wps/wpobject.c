@@ -1850,18 +1850,35 @@ static void insert_submenu( HWND menu, ULONG id, const char *text, const ULONG *
     insert_item( menu, MIT_END, id, MIS_TEXT | MIS_SUBMENU, sub, text );
 }
 
-/* The Help item: a conditional cascade of Help index and General help, the
- * default (the Reference's menu ID lists name the items; Using help and
- * Keys help have no panels yet). Choosing the row chooses General help. */
+/* The Help item: a conditional cascade of Help index, General help (the
+ * default), Using help and Keys help (the Reference's menu ID lists name
+ * the items; the last two are panels of Warpine's own WPHELP.HLP, round
+ * five). Choosing the row chooses General help. */
+static const ULONG       help_ids[] = { WPMENUID_HELPINDEX, WPMENUID_EXTENDEDHELP, WPMENUID_HELP_FOR_HELP, WPMENUID_HELPKEYS };
+static const char *const help_texts[] = { "Help ~index", "~General help", "~Using help", "~Keys help" };
+#define HELP_ITEMS ( sizeof( help_ids ) / sizeof( help_ids[0] ) )
+
 static void help_items( HWND menu )
 {
-    static const ULONG       ids[] = { WPMENUID_HELPINDEX, WPMENUID_EXTENDEDHELP };
-    static const char *const texts[] = { "Help ~index", "~General help" };
     MENUITEM mi;
-    insert_submenu( menu, WPMENUID_HELP, "~Help", ids, texts, 2 );
+    insert_submenu( menu, WPMENUID_HELP, "~Help", help_ids, help_texts, (int)HELP_ITEMS );
     if( WinSendMsg( menu, MM_QUERYITEM, MPFROM2SHORT( WPMENUID_HELP, FALSE ), MPFROMP( &mi ) ) && mi.hwndSubMenu ) {
         WinSetWindowBits( mi.hwndSubMenu, QWL_STYLE, MS_CONDITIONALCASCADE, MS_CONDITIONALCASCADE );
         WinSendMsg( mi.hwndSubMenu, MM_SETDEFAULTITEMID, MPFROMLONG( WPMENUID_EXTENDEDHELP ), 0 );
+    }
+}
+
+/* Arrange: a conditional cascade of Standard (the default, chosen with
+ * the row), Grid and Selected only (round five). */
+static void arrange_items( HWND menu )
+{
+    static const ULONG       ids[] = { WPMENUID_ARRANGE, WRP_WPS_MENUID_ARRANGE_GRID, WRP_WPS_MENUID_ARRANGE_SELECTED };
+    static const char *const texts[] = { "~Standard", "~Grid", "S~elected only" };
+    MENUITEM mi;
+    insert_submenu( menu, WPMENUID_ARRANGE + 0x100, "~Arrange", ids, texts, 3 );
+    if( WinSendMsg( menu, MM_QUERYITEM, MPFROM2SHORT( WPMENUID_ARRANGE + 0x100, FALSE ), MPFROMP( &mi ) ) && mi.hwndSubMenu ) {
+        WinSetWindowBits( mi.hwndSubMenu, QWL_STYLE, MS_CONDITIONALCASCADE, MS_CONDITIONALCASCADE );
+        WinSendMsg( mi.hwndSubMenu, MM_SETDEFAULTITEMID, MPFROMLONG( WPMENUID_ARRANGE ), 0 );
     }
 }
 
@@ -1876,7 +1893,7 @@ static void open_view_items( HWND menu, ULONG flags )
     static const char *const sel_texts[] = { "Select ~all", "~Deselect all" };
     if( flags & CTXT_OPEN ) insert_submenu( menu, WPMENUID_OPEN, "~Open", view_ids, view_texts, 3 );
     if( flags & CTXT_REFRESH ) insert_item( menu, MIT_END, WPMENUID_REFRESH, MIS_TEXT, NULLHANDLE, "~Refresh" );
-    if( flags & CTXT_ARRANGE ) insert_item( menu, MIT_END, WPMENUID_ARRANGE, MIS_TEXT, NULLHANDLE, "~Arrange" );
+    if( flags & CTXT_ARRANGE ) arrange_items( menu );
     if( flags & CTXT_SORT ) insert_item( menu, MIT_END, WPMENUID_SORT, MIS_TEXT, NULLHANDLE, "~Sort" );
     if( flags & CTXT_SELECT ) insert_submenu( menu, WPMENUID_SELALL + 0x100, "Se~lect", sel_ids, sel_texts, 2 );
     if( flags & CTXT_CLOSE ) insert_item( menu, MIT_END, WPMENUID_CLOSE, MIS_TEXT, NULLHANDLE, "C~lose" );
@@ -1906,20 +1923,24 @@ static void pulldown_items( HWND menu, ULONG type )
         insert_item( menu, MIT_END, WPMENUID_DETAILS, MIS_TEXT, NULLHANDLE, "~Details view" );
         insert_item( menu, MIT_END, 0, MIS_SEPARATOR, NULLHANDLE, NULL );
         insert_item( menu, MIT_END, WPMENUID_SORT, MIS_TEXT, NULLHANDLE, "~Sort" );
-        insert_item( menu, MIT_END, WPMENUID_ARRANGE, MIS_TEXT, NULLHANDLE, "~Arrange" );
+        arrange_items( menu );
         break;
     case MENU_SELECTEDPULLDOWN: {
-        static const ULONG ids[] = { WPMENUID_OPEN, WPMENUID_PROPERTIES, WPMENUID_DELETE };
-        static const char *const texts[] = { "~Open", "~Settings", "~Delete" };
+        /* Copy, Move and Create shadow ask one folder for every selected
+         * object (round five). */
+        static const ULONG ids[] = { WPMENUID_OPEN, WPMENUID_PROPERTIES, WPMENUID_COPY, WPMENUID_MOVE,
+                                     WPMENUID_CREATESHADOW, WPMENUID_DELETE };
+        static const char *const texts[] = { "~Open", "~Settings", "~Copy...", "~Move...", "Create ~shadow...", "~Delete" };
         size_t i;
         for( i = 0; i < sizeof( ids ) / sizeof( ids[0] ); i++ )
             insert_item( menu, MIT_END, WRP_WPS_SELECTED_BASE + ids[i], MIS_TEXT, NULLHANDLE, texts[i] );
         break;
     }
-    case MENU_HELPPULLDOWN:
-        insert_item( menu, MIT_END, WPMENUID_HELPINDEX, MIS_TEXT, NULLHANDLE, "Help ~index" );
-        insert_item( menu, MIT_END, WPMENUID_EXTENDEDHELP, MIS_TEXT, NULLHANDLE, "~General help" );
+    case MENU_HELPPULLDOWN: {
+        size_t i;
+        for( i = 0; i < HELP_ITEMS; i++ ) insert_item( menu, MIT_END, help_ids[i], MIS_TEXT, NULLHANDLE, help_texts[i] );
         break;
+    }
     }
 }
 
@@ -2147,6 +2168,12 @@ SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFra
         return( _wpQueryDefaultHelp( somSelf, &panel, lib ) && ( help = help_instance( lib ) ) != NULLHANDLE
                 && LONGFROMMR( WinSendMsg( help, HM_HELP_INDEX, 0, 0 ) ) == 0 );
     }
+    /* The Workplace Shell's own panels on help and its keys, whatever the
+     * object's own library (round five; Warpine's choice). */
+    case WPMENUID_HELP_FOR_HELP:
+        return( _wpDisplayHelp( somSelf, WRP_WPS_HELP_USING, (PSZ)WRP_WPS_HELP_LIBRARY ) );
+    case WPMENUID_HELPKEYS:
+        return( _wpDisplayHelp( somSelf, WRP_WPS_HELP_KEYS, (PSZ)WRP_WPS_HELP_LIBRARY ) );
     default:              return( FALSE );
     }
 }

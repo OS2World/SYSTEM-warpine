@@ -2300,6 +2300,18 @@ static void help_checks( void )
            _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELPINDEX ) && find_top( hab, "Index" ) );
     check( "wpMenuItemSelected: General help, the default panel again",
            _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_EXTENDEDHELP ) && find_top( hab, "Objects" ) );
+    /* Round five: Using help and Keys help, the shell's own panels. */
+    check( "wpMenuItemSelected: Using help shows its panel",
+           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELP_FOR_HELP ) && find_top( hab, "Using help" ) );
+    check( "wpMenuItemSelected: Keys help shows its panel",
+           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELPKEYS ) && find_top( hab, "Keys help" ) );
+    {
+        HWND menu = _wpDisplayMenu( (WPObject *)note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
+        check( "the Help cascade: Using help and Keys help",
+               menu && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_HELP_FOR_HELP, TRUE ), 0 )
+               && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_HELPKEYS, TRUE ), 0 ) );
+        if( menu ) WinDestroyWindow( menu );
+    }
     check( "wpMenuItemHelpSelected: FALSE in WPObject", !_wpMenuItemHelpSelected( note, WPMENUID_OPEN ) );
     _wpFree( note );
 
@@ -2678,6 +2690,53 @@ static void disk_page_checks( HAB hab )
     _wpUnlockObject( disk );
 }
 
+/* Round five: the Selected pull-down's Copy and Delete on two selected
+ * records: Copy asks one folder for both (one picker, listing every drive
+ * the system can read as a root), Delete takes both. */
+static void selected_menu_checks( HAB hab, HWND frame )
+{
+    HWND            client = frame ? WinWindowFromID( frame, FID_CLIENT ) : NULLHANDLE;
+    HWND            cnr = client ? WinWindowFromID( client, 1 ) : NULLHANDLE;
+    HWND            picker = NULLHANDLE, w, tree = NULLHANDLE;
+    HENUM           e;
+    PMINIRECORDCORE r;
+    ULONG           current, map, d;
+    int             roots = 0, readable = 0, pickers = 0;
+    char            cls[32], path[4];
+    FILESTATUS3     st;
+    if( !cnr ) { check( "Selected: a view", FALSE ); return; }
+    WinSendMsg( client, WM_COMMAND, MPFROMSHORT( WPMENUID_SELALL ), MPFROM2SHORT( CMDSRC_MENU, FALSE ) );
+    WinSendMsg( client, WM_COMMAND, MPFROMSHORT( 0x5000 + WPMENUID_COPY ), MPFROM2SHORT( CMDSRC_MENU, FALSE ) );
+    pump( hab );
+    e = WinBeginEnumWindows( HWND_DESKTOP );
+    while( ( w = WinGetNextWindow( e ) ) != NULLHANDLE ) {
+        HWND c = WinWindowFromID( w, FID_CLIENT );
+        if( c && WinQueryClassName( c, sizeof( cls ), cls ) && strcmp( cls, "WrpFolderPicker" ) == 0 ) { picker = c; pickers++; }
+    }
+    WinEndEnumWindows( e );
+    check( "Selected, Copy: one folder picker for both", pickers == 1 );
+    tree = picker ? WinWindowFromID( picker, 10 ) : NULLHANDLE;
+    for( r = tree ? (PMINIRECORDCORE)WinSendMsg( tree, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) ) : NULL;
+         r && r != (PMINIRECORDCORE)-1;
+         r = (PMINIRECORDCORE)WinSendMsg( tree, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) roots++;
+    DosQueryCurrentDisk( &current, &map );
+    for( d = 0; d < 26; d++ ) {
+        if( !( map & ( 1UL << d ) ) ) continue;
+        path[0] = (char)( 'A' + d ); path[1] = ':'; path[2] = '\\'; path[3] = '\0';
+        if( DosQueryPathInfo( path, FIL_STANDARD, &st, sizeof( st ) ) == NO_ERROR ) readable++;
+    }
+    check( "the picker: a root for every drive", roots >= 1 && roots == readable );
+    /* OK into the current drive's root (selected first). */
+    if( picker ) { WinSendMsg( picker, WM_COMMAND, MPFROMSHORT( DID_OK ), MPFROM2SHORT( CMDSRC_PUSHBUTTON, FALSE ) ); pump( hab ); }
+    check( "Selected, Copy: both copied", exists( "\\a.txt" ) && exists( "\\b.txt" ) );
+    DosDelete( "\\a.txt" );
+    DosDelete( "\\b.txt" );
+    WinSendMsg( client, WM_COMMAND, MPFROMSHORT( WPMENUID_SELALL ), MPFROM2SHORT( CMDSRC_MENU, FALSE ) );
+    WinSendMsg( client, WM_COMMAND, MPFROMSHORT( 0x5000 + WPMENUID_DELETE ), MPFROM2SHORT( CMDSRC_MENU, FALSE ) );
+    pump( hab );
+    check( "Selected, Delete: both deleted", !exists( "WPSBAR\\a.txt" ) && !exists( "WPSBAR\\b.txt" ) );
+}
+
 static void menu_bar_checks( HAB hab )
 {
     char            full[CCHMAXPATH], text[32];
@@ -2707,6 +2766,25 @@ static void menu_bar_checks( HAB hab )
     check( "wpDisplayMenu: the View pull-down", menu && (LONG)WinSendMsg( menu, MM_QUERYITEMCOUNT, 0, 0 ) == 6
            && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_DETAILS, FALSE ), 0 ) );
     if( menu ) WinDestroyWindow( menu );
+    /* Round five: Arrange's choices, the Help pull-down's four items, the
+     * Selected pull-down's Copy, Move and Delete. */
+    menu = _wpDisplayMenu( (WPObject *)dir, NULLHANDLE, NULLHANDLE, NULL, MENU_VIEWPULLDOWN | MENU_NODISPLAY, 0 );
+    check( "View, Arrange: Standard, Grid and Selected only",
+           menu && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_ARRANGE, TRUE ), 0 )
+           && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( 0x4E03, TRUE ), 0 )
+           && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( 0x4E04, TRUE ), 0 ) );
+    if( menu ) WinDestroyWindow( menu );
+    menu = _wpDisplayMenu( (WPObject *)dir, NULLHANDLE, NULLHANDLE, NULL, MENU_HELPPULLDOWN | MENU_NODISPLAY, 0 );
+    check( "the Help pull-down: index, general, using and keys help",
+           menu && (LONG)WinSendMsg( menu, MM_QUERYITEMCOUNT, 0, 0 ) == 4
+           && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_HELPKEYS, FALSE ), 0 ) );
+    if( menu ) WinDestroyWindow( menu );
+    menu = _wpDisplayMenu( (WPObject *)dir, NULLHANDLE, NULLHANDLE, NULL, MENU_SELECTEDPULLDOWN | MENU_NODISPLAY, 0 );
+    check( "the Selected pull-down: Copy, Move and Delete",
+           menu && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( 0x5000 + WPMENUID_COPY, FALSE ), 0 )
+           && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( 0x5000 + WPMENUID_MOVE, FALSE ), 0 )
+           && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( 0x5000 + WPMENUID_DELETE, FALSE ), 0 ) );
+    if( menu ) WinDestroyWindow( menu );
     client = frame ? WinWindowFromID( frame, FID_CLIENT ) : NULLHANDLE;
     cnr = client ? WinWindowFromID( client, 1 ) : NULLHANDLE;
     if( client ) WinSendMsg( client, WM_COMMAND, MPFROMSHORT( WPMENUID_SELALL ), MPFROM2SHORT( CMDSRC_MENU, FALSE ) );
@@ -2725,6 +2803,7 @@ static void menu_bar_checks( HAB hab )
     pump( hab );
     check( "Selected, Settings: the selected object's Settings view", a && _wpFindUseItem( a, USAGE_OPENVIEW, NULL ) != NULL );
     if( a ) { _wpClose( a ); _wpUnlockObject( a ); }
+    selected_menu_checks( hab, frame );
     _wpClose( dir );
     check( "wpSetMenuBarVisibility: MENUBAR_DEFAULT is off, a bad value refused",
            _wpSetMenuBarVisibility( dir, MENUBAR_DEFAULT ) && _wpQueryMenuBarVisibility( dir ) == MENUBAR_OFF
