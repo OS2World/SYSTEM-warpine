@@ -14,6 +14,13 @@
  *     echo async> C:\ASYNC.TXT     Enter
  *     exit                          Enter
  * and this program, waiting for it with DosWaitChild, reads y after it.
+ * In the first CMD.EXE the test also runs a pipeline of this program
+ * copied to C:\KRT.EXE (round five: a pipeline's first program reads the
+ * window's keys too, while it feeds the next):
+ *     C:\KRT.EXE line | C:\KRT.EXE copy > C:\PIPE.TXT   Enter
+ *     piped                                              Enter
+ * "line" reads one line from its standard input and writes it out;
+ * "copy" copies its input to its output.
  * It then checks both files and paints the bottom row green (all well) or
  * red, for the test to see, and waits for the window to close.
  */
@@ -33,9 +40,44 @@ static void say( const char *s )
     VioWrtTTY( (PCH)s, strlen( s ), 0 );
 }
 
+/* The first word of this program's arguments (pib_pchcmd: its name, then
+ * its arguments), or "". */
+static const char *first_arg( void )
+{
+    PTIB ptib;
+    PPIB ppib;
+    const char *p;
+    DosGetInfoBlocks( &ptib, &ppib );
+    p = ppib->pib_pchcmd;
+    if( !p ) return "";
+    p += strlen( p ) + 1;
+    while( *p == ' ' ) p++;
+    return p;
+}
+
+/* "line": one line of standard input (the window's keys) to the output;
+ * "copy": standard input to the output until it ends. */
+static int child_mode( const char *mode )
+{
+    char buf[128];
+    ULONG got, put, n = 0;
+    if( strncmp( mode, "line", 4 ) == 0 ) {
+        while( n < sizeof( buf ) && DosRead( 0, buf + n, 1, &got ) == 0 && got == 1 ) {
+            if( buf[n] == '\n' || buf[n] == '\r' ) break;
+            n++;
+        }
+        DosWrite( 1, buf, n, &put );
+        DosWrite( 1, "\r\n", 2, &put );
+        return 0;
+    }
+    while( DosRead( 0, buf, sizeof( buf ), &got ) == 0 && got > 0 ) DosWrite( 1, buf, got, &put );
+    return 0;
+}
+
 int main( void )
 {
     static char args[] = "CMD.EXE\0/K\0";
+    const char *mode = first_arg();
     char fail[64];
     RESULTCODES res;
     APIRET rc;
@@ -46,6 +88,8 @@ int main( void )
     PID ended;
     BYTE attr;
     int ok = 1;
+
+    if( strncmp( mode, "line", 4 ) == 0 || strncmp( mode, "copy", 4 ) == 0 ) return child_mode( mode );
 
     say( "kbd_relay_test: starting CMD.EXE\r\n" );
     rc = DosExecPgm( fail, sizeof( fail ), EXEC_SYNC, (PSZ)args, NULL, &res, (PSZ)"CMD.EXE" );
@@ -59,6 +103,14 @@ int main( void )
         DosClose( hf );
     }
     if( strncmp( text, "relayed", 7 ) != 0 ) ok = 0;
+    /* The pipeline's first program read the window's keys. */
+    memset( text, 0, sizeof( text ) );
+    if( DosOpen( (PSZ)"C:\\PIPE.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                 OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL ) == 0 ) {
+        DosRead( hf, text, sizeof( text ) - 1, &got );
+        DosClose( hf );
+    }
+    if( strncmp( text, "piped", 5 ) != 0 ) ok = 0;
 
     /* The window's keys are this program's again. */
     say( "kbd_relay_test: the child ended; press z\r\n" );

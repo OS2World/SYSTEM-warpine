@@ -335,6 +335,7 @@ impl CmdShell {
         // The bytes of a pipe or `< file` go to the program's standard
         // input, which then ends; they are used up either way. The output
         // of a program before it in the pipeline is its input directly.
+        cmd.env_remove(crate::loader::key_relay::KBD_RELAY_NOECHO_ENV);
         let input = match std::mem::replace(&mut *self.input_source.borrow_mut(), InputSource::Kbd) {
             InputSource::Data(data) => {
                 cmd.stdin(std::process::Stdio::piped());
@@ -346,14 +347,21 @@ impl CmdShell {
             }
             InputSource::Kbd => {
                 use crate::loader::key_relay::{self, KBD_RELAY_ENV, KBD_RELAY_STDIN};
-                if !feeds_next && key_relay::wanted(&self.shared) {
+                // Echo belongs on the screen: an output that feeds the next
+                // program or a file takes none (round five).
+                let shown = !feeds_next && matches!(&*self.output_sink.borrow(), OutputSink::Vio);
+                // A pipeline's first program reads the keyboard too, while it
+                // feeds the next (round five); one relay at a time.
+                if key_relay::wanted(&self.shared) && !key_relay::relaying(&self.shared) {
                     if let Some((read, r)) = key_relay::start(&self.shared) {
                         cmd.stdin(std::process::Stdio::from(read)).env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
+                        if !shown { cmd.env(key_relay::KBD_RELAY_NOECHO_ENV, "1"); }
                         relay = Some(r);
                     }
                 } else if self.shared.console_mgr.lock_or_recover().key_relay {
                     // The shell's own key records are its program's too.
                     cmd.env(KBD_RELAY_ENV, KBD_RELAY_STDIN);
+                    if !shown { cmd.env(key_relay::KBD_RELAY_NOECHO_ENV, "1"); }
                 }
                 None
             }
@@ -379,9 +387,11 @@ impl CmdShell {
                 }));
                 if feeds_next {
                     // The pipeline waits for it at its end; the feeder ends
-                    // with the program's input.
+                    // with the program's input. Its key relay stays until
+                    // then (execute_pipeline).
                     *self.piped_out.borrow_mut() = child.stdout.take();
                     self.running.borrow_mut().push(child);
+                    if let Some(r) = relay.take() { *self.pipeline_relay.borrow_mut() = Some(r); }
                     return 0;
                 }
                 let status = if to_vio {

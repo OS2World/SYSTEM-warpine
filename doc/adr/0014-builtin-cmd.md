@@ -42,3 +42,11 @@ A `DosExecPgm` child of a program in an SDL window gets none of its keyboard inp
 - **Detached processes** (`EXEC_BACKGROUND`) get none: they have no keyboard.
 - **Left:** the first programs of a CMD.EXE pipeline still read the host's input (`doc/TODOs.md`).
 - **Test:** `kbd_relay_test` types into an `EXEC_ASYNCRESULT` CMD.EXE after the `EXEC_SYNC` one; `key_relay.rs`'s `a_detached_relay_ends_with_its_child`.
+
+## Addendum (2026-12-13): a pipeline's first program, and DosRead of the keys (round five)
+
+- **The gap:** a CMD.EXE pipeline's first program reads the console but feeds the next program, so CMD gave it no relay and it read the host's standard input; and a relayed child reading its keys with `DosRead` of handle 0 (rather than the KBD calls) got the raw 8-byte key records.
+- **The decision:** the first program of a pipeline whose input is the keyboard takes the window's relay too (one relay at a time), held with the pipeline's running programs until the pipeline ends (`Shell::pipeline_relay`). `DosRead` of standard input carrying key records decodes them as typed at the console (`dos_read_relayed_keys`): one character a call, Enter as CR then LF, Backspace erasing this line's characters, extended keys skipped, the records' end the input's end. The typed characters are echoed into the child's output only when that output is shown in the window: CMD.EXE and `DosExecPgm` set `WARPINE_KBD_RELAY_NOECHO` for a child whose output feeds another program, a file or the host (on OS/2 the echo goes to the screen; a child here has only its output), and no child inherits it.
+- **Warpine's own (unverified):** no echo for an output not shown.
+- **Tests:** `kbd_relay_test` runs `C:\KRT.EXE line | C:\KRT.EXE copy > C:\PIPE.TXT` in its first CMD.EXE and types `piped` into it; the file holds the line once (`gui_a_child_gets_its_parents_window_keys`).
+

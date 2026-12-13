@@ -149,6 +149,10 @@ struct CmdShell {
     /// The programs of the running pipelines that were started to feed
     /// the next command and are not waited for yet.
     running: RefCell<Vec<std::process::Child>>,
+    /// The window's key relay held for a running pipeline's first program,
+    /// which reads the keyboard while it feeds the next (ADR-0014
+    /// addendum, round five): given back when the pipeline ends.
+    pipeline_relay: RefCell<Option<super::key_relay::Relay>>,
     /// Where error output goes for the command running now (`2>`).
     error_sink: RefCell<ErrorSink>,
 }
@@ -208,6 +212,7 @@ impl CmdShell {
             feeds_next: Cell::new(false),
             piped_out: RefCell::new(None),
             running: RefCell::new(Vec::new()),
+            pipeline_relay: RefCell::new(None),
             error_sink: RefCell::new(ErrorSink::Screen),
         }
     }
@@ -526,6 +531,8 @@ impl CmdShell {
         self.piped_out.borrow_mut().take();
         let started: Vec<_> = self.running.borrow_mut().drain(first_running..).collect();
         for mut child in started { let _ = self.wait_child(&mut child); }
+        // The window's keys come back once its programs ended.
+        if first_running == 0 { self.pipeline_relay.borrow_mut().take(); }
         self.feeds_next.set(outer_feeds);
 
         result

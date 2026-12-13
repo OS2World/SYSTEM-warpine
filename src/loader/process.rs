@@ -126,6 +126,7 @@ impl super::Loader {
         use super::key_relay::{KBD_RELAY_ENV, KBD_RELAY_STDIN};
         let mut relay = None;
         cmd.env_remove(KBD_RELAY_ENV);
+        cmd.env_remove(super::key_relay::KBD_RELAY_NOECHO_ENV);
         match self.child_stdio(0) {
             ChildStdio::Host(s) => { cmd.stdin(s); }
             ChildStdio::Closed => { cmd.stdin(Stdio::null()); }
@@ -146,6 +147,11 @@ impl super::Loader {
             ChildStdio::Host(s) => { cmd.stdout(s); }
             ChildStdio::Closed => { cmd.stdout(Stdio::null()); }
             ChildStdio::Console => { cmd.stdout(Stdio::piped()); }
+        }
+        // A child given the keys echoes them into its output only when
+        // that output is shown in this window (round five).
+        if relay.is_some() && !matches!(self.child_stdio(STDOUT_HANDLE), ChildStdio::Console) {
+            cmd.env(super::key_relay::KBD_RELAY_NOECHO_ENV, "1");
         }
         match self.child_stdio(2) {
             ChildStdio::Host(s) => { cmd.stderr(s); }

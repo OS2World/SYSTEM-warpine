@@ -29,6 +29,10 @@ use super::{KbdKeyInfo, SharedState};
 pub const KBD_RELAY_ENV: &str = "WARPINE_KBD_RELAY";
 /// Its value: the records come on handle 0.
 pub const KBD_RELAY_STDIN: &str = "0";
+/// Set for a child whose output feeds another program (a pipeline's first
+/// program, round five): its `DosRead` of the keys echoes nothing, which
+/// would go into that program's input.
+pub const KBD_RELAY_NOECHO_ENV: &str = "WARPINE_KBD_RELAY_NOECHO";
 /// A record's size.
 pub const RECORD_SIZE: usize = 8;
 /// `fbStatus` of a character key, and of an extended one (as the SDL

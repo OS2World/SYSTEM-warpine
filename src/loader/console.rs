@@ -24,7 +24,7 @@ const ANSI_DSR_CURSOR: u16 = 6;
 pub const MAX_ANSI_REPLY: usize = 256;
 /// How long a read of key records waits for one before saying "no key yet",
 /// as a terminal in raw mode does (its `VTIME`, 100 ms).
-const KEY_RELAY_WAIT_MS: i32 = 100;
+pub(crate) const KEY_RELAY_WAIT_MS: i32 = 100;
 /// Glyph shown on a terminal for an ESC written as a character (CP437 0x1B).
 const ESC_GLYPH: char = '\u{2190}';
 

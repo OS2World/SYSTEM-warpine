@@ -393,6 +393,53 @@ impl super::Loader {
         }
     }
 
+    /// `DosRead` of standard input carrying a parent window's key records
+    /// (round five: a pipeline's first program read them as raw bytes):
+    /// one character a call, Enter as CR then LF, Backspace erasing what
+    /// this line typed, extended keys skipped; echoed to the output unless
+    /// the output feeds another program (`KBD_RELAY_NOECHO_ENV`). The
+    /// records' end is the input's end (0 bytes).
+    fn dos_read_relayed_keys(&self, buf_ptr: u32, actual_ptr: u32) -> u32 {
+        use super::console::KeyInput;
+        let echo = std::env::var_os(super::key_relay::KBD_RELAY_NOECHO_ENV).is_none();
+        let cp = self.shared.active_codepage.load(Ordering::Relaxed);
+        loop {
+            if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
+            let ch = match super::key_relay::read_record(super::console::KEY_RELAY_WAIT_MS) {
+                KeyInput::Key(k) if !k.is_ext() => k.ch,
+                KeyInput::Key(_) | KeyInput::Empty => continue,
+                KeyInput::End => {
+                    if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 0); }
+                    return 0;
+                }
+            };
+            let mut console = self.shared.console_mgr.lock_or_recover();
+            match ch {
+                0x0D => {
+                    console.stdin_pending_lf = true;
+                    console.stdin_cooked_chars = 0;
+                    if echo { console.write_tty(b"\r\n", cp); }
+                }
+                0x08 => {
+                    // Nothing typed on this line to erase: wait for more.
+                    if console.stdin_cooked_chars == 0 { continue; }
+                    console.stdin_cooked_chars -= 1;
+                    if echo { console.write_tty(b"\x08 \x08", cp); }
+                }
+                c => {
+                    if c >= 0x20 {
+                        console.stdin_cooked_chars += 1;
+                        if echo { console.write_tty(&[c], cp); }
+                    }
+                }
+            }
+            drop(console);
+            self.write_out::<u8>(buf_ptr, ch);
+            if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 1); }
+            return 0;
+        }
+    }
+
     /// Read from stdin (handle 0).
     ///
     /// In SDL text mode, reads from `kbd_queue` (populated by the SDL renderer)
@@ -485,6 +532,12 @@ impl super::Loader {
                 if actual_ptr != 0 { self.write_out::<u32>(actual_ptr, 1); }
                 return 0;
             }
+        }
+
+        // A parent's window's keys, as key records on standard input
+        // (ADR-0014 addendum): typed at the console, so cooked as there.
+        if self.shared.console_mgr.lock_or_recover().key_relay {
+            return self.dos_read_relayed_keys(buf_ptr, actual_ptr);
         }
 
         // Redirected standard input (a pipe or a file) is data: read as

@@ -556,9 +556,16 @@ fn gui_a_child_gets_its_parents_window_keys() {
     let sample = "samples/kbd_relay_test/kbd_relay_test.exe";
     if !sample_exists(sample) { return; }
     let Some(mut frames) = run_vio_script(sample, Some("fullscreen"), &["screen"], |d| {
-        format!("2500 text echo relayed> C:\\RELAY.TXT\n4000 key enter\n5000 text exit\n5600 key enter\n\
-                 8000 text z\n10500 text echo async> C:\\ASYNC.TXT\n12000 key enter\n13000 text exit\n13600 key enter\n\
-                 16000 text y\n18000 dump {}\n18100 quit\n", d[0].display())
+        // The sample on drive C, for the pipeline (round five: its first
+        // program reads the window's keys).
+        let drive_c = d[0].parent().unwrap().join("warpine/drive_c");
+        std::fs::create_dir_all(&drive_c).unwrap();
+        std::fs::copy(sample_path(sample), drive_c.join("KRT.EXE")).unwrap();
+        format!("2500 text echo relayed> C:\\RELAY.TXT\n4000 key enter\n\
+                 5000 text C:\\KRT.EXE line | C:\\KRT.EXE copy > C:\\PIPE.TXT\n6500 key enter\n8000 text piped\n8600 key enter\n\
+                 10000 text exit\n10600 key enter\n\
+                 13000 text z\n15500 text echo async> C:\\ASYNC.TXT\n17000 key enter\n18000 text exit\n18600 key enter\n\
+                 21000 text y\n23000 dump {}\n23100 quit\n", d[0].display())
     }) else { return };
     let (w, h, rgb) = frames.remove(0);
     let pel = |x: usize, y: usize| { let i = 3 * (y * w + x); [rgb[i], rgb[i + 1], rgb[i + 2]] };
