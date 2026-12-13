@@ -85,7 +85,8 @@ const FOCUS_MARK: i32 = 4;
 /// Ribbon strip colour (unverified).
 const RIBBON_COLOR: u32 = 0x0000_0080;
 /// Most increments a scale keeps (Warpine's bound on hostile control data).
-pub(super) const MAX_INCREMENTS: u16 = 1024;
+#[cfg(test)]
+pub(super) const MAX_INCREMENTS: u16 = super::pm_records::controls::MAX_SLIDER_INCREMENTS;
 /// Longest range in pixels (positions are USHORTs, notifications SHORTs).
 const MAX_RANGE: i32 = 32767;
 /// Longest tick mark (Warpine's bound).
@@ -147,14 +148,11 @@ pub struct SliderState {
 }
 
 /// `(scale1, scale2)` from `SLDCDATA` bytes; fields past the end of `ctl`
-/// (or its `cbSize`) are 0. Increments are bounded by [`MAX_INCREMENTS`].
+/// (or its `cbSize`) are 0. Increments are bounded by `MAX_SLIDER_INCREMENTS`.
+/// The bytes are decoded by `pm_records` (pure, fuzzed; round five, P5).
 pub fn parse_sldcdata(ctl: &[u8]) -> [Scale; 2] {
-    let cb = ctl.get(..4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-    let ctl = &ctl[..cb.min(ctl.len())];
-    let w = |off: usize| ctl.get(off..off + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
-    let scale = |inc, sp| Scale { increments: w(inc).min(MAX_INCREMENTS), spacing: w(sp) };
-    [scale(SLDCDATA_SCALE1_INCREMENTS, SLDCDATA_SCALE1_SPACING),
-     scale(SLDCDATA_SCALE2_INCREMENTS, SLDCDATA_SCALE2_SPACING)]
+    super::pm_records::controls::parse_sldcdata_scales(ctl)
+        .map(|(increments, spacing)| Scale { increments, spacing })
 }
 
 impl SliderState {

@@ -30,15 +30,9 @@ use crate::gui::pointer::{PointerImage, PointerShape};
 
 use super::{Loader, MutexExt};
 
-/// `DRAGIMAGE` fields and size.
-pub const DIM_CPTL: u32 = 2;
-pub const DIM_HIMAGE: u32 = 4;
-pub const DIM_CX_STRETCH: u32 = 8;
-pub const DIM_CY_STRETCH: u32 = 12;
-pub const DIM_FL: u32 = 16;
-pub const DIM_CX_OFFSET: u32 = 20;
-pub const DIM_CY_OFFSET: u32 = 22;
-pub const DRAGIMAGE_SIZE: u32 = 24;
+// `DRAGIMAGE`'s layout and decoder are pure, in pm_records (fuzzed,
+// ADR-0112).
+pub use super::pm_records::dragimage::*;
 
 /// `DRAGIMAGE.fl` flags (`<pmstddlg.h>`).
 pub const DRG_ICON: u32 = 0x0001;
@@ -194,21 +188,18 @@ impl Loader {
         Some(DragImage { accepted: shape(false)?, refused: shape(true)? })
     }
 
-    /// The layer of the `DRAGIMAGE` at `at`, if it is a picture. The
-    /// field addresses wrap: `at` is the program's, and near the top of
-    /// the address space `at + offset` overflowed (code review 2026-12-04).
+    /// The layer of the `DRAGIMAGE` at `at`, if it is a picture: the record
+    /// read once, whole, and decoded by `parse_drag_image` (round five,
+    /// P5); one that does not lie wholly in readable memory is none (code
+    /// review 2026-12-04: near the top of the address space `at + offset`
+    /// overflowed).
     fn drag_image_layer(&self, at: u32) -> Option<ImageLayer> {
-        let field = |off: u32| at.wrapping_add(off);
-        let h = self.guest_read::<u32>(field(DIM_HIMAGE))?;
-        let fl = self.guest_read::<u32>(field(DIM_FL))?;
-        let dx = self.guest_read::<i16>(field(DIM_CX_OFFSET))? as i32;
-        let dy = self.guest_read::<i16>(field(DIM_CY_OFFSET))? as i32;
+        let rec = parse_drag_image(&self.guest_read_bytes(at, DRAGIMAGE_SIZE as usize)?)?;
+        let (h, fl) = (rec.h_image, rec.fl);
+        let (dx, dy) = (i32::from(rec.cx_offset), i32::from(rec.cy_offset));
         let (w, ht, pels) = if fl & DRG_POLYGON != 0 {
-            let cptl = u32::from(self.guest_read::<u16>(field(DIM_CPTL))?).min(MAX_POLYGON_POINTS);
-            let raw = self.guest_read_bytes(h, cptl as usize * 8)?;
-            let points: Vec<(i32, i32)> = raw.as_chunks::<8>().0.iter().map(|p| {
-                (i32::from_le_bytes([p[0], p[1], p[2], p[3]]), i32::from_le_bytes([p[4], p[5], p[6], p[7]]))
-            }).collect();
+            let cptl = u32::from(rec.cptl).min(MAX_POLYGON_POINTS);
+            let points = parse_pointls(&self.guest_read_bytes(h, cptl as usize * 8)?);
             let (layer, (ox, oy)) = polygon_layer(&points, fl & DRG_CLOSED != 0)?;
             return Some(ImageLayer { dx: dx + ox, dy: dy + oy, ..layer });
         } else if fl & DRG_BITMAP != 0 {
@@ -221,8 +212,7 @@ impl Loader {
         };
         let layer = ImageLayer { w, h: ht, pels, dx, dy };
         if fl & DRG_STRETCH != 0 {
-            let cx = self.guest_read::<i32>(field(DIM_CX_STRETCH))?;
-            let cy = self.guest_read::<i32>(field(DIM_CY_STRETCH))?;
+            let (cx, cy) = (rec.cx_stretch, rec.cy_stretch);
             if cx > 0 && cy > 0 { return Some(layer.stretched(cx, cy)); }
         }
         Some(layer)

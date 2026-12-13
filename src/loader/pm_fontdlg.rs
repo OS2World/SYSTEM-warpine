@@ -139,7 +139,9 @@ pub const FATTR_SEL_OUTLINE: u16 = 0x0008;
 pub const FATTR_SEL_STRIKEOUT: u16 = 0x0010;
 pub const FATTR_SEL_BOLD: u16 = 0x0020;
 pub const FATTR_FONTUSE_OUTLINE: u16 = 0x0004;
-pub const FACESIZE: usize = 32;
+// The FONTDLG / FATTRS layout and FONTDLG's decoder are pure, in
+// pm_records (fuzzed, ADR-0112).
+pub use super::pm_records::fontdlg::*;
 pub const FWEIGHT_NORMAL: u16 = 5;
 pub const FWEIGHT_BOLD: u16 = 7;
 pub const FWIDTH_NORMAL: u16 = 5;
@@ -148,48 +150,6 @@ pub const FTYPE_ITALIC: u32 = 0x01;
 /// The emphasis bits the check boxes set.
 const EMPHASIS: u16 = FATTR_SEL_UNDERSCORE | FATTR_SEL_OUTLINE | FATTR_SEL_STRIKEOUT;
 
-// FONTDLG field offsets (<pmstddlg.h>; every field naturally aligned).
-const FN_CB_SIZE: usize = 0;
-const FN_PSZ_TITLE: usize = 12;
-const FN_PSZ_PREVIEW: usize = 16;
-const FN_PSZ_PT_SIZE_LIST: usize = 20;
-const FN_PFN_DLG_PROC: usize = 24;
-const FN_PSZ_FAMILYNAME: usize = 28;
-const FN_FX_POINT_SIZE: usize = 32;
-const FN_FL: usize = 36;
-const FN_FL_FLAGS: u32 = 40;
-const FN_FL_TYPE: u32 = 44;
-const FN_FL_STYLE: usize = 52;
-const FN_FL_STYLE_MASK: u32 = 56;
-const FN_CLR_FORE: usize = 60;
-const FN_CLR_BACK: usize = 64;
-const FN_LRETURN: u32 = 72;
-const FN_LSRC: u32 = 76;
-const FN_LEM_HEIGHT: u32 = 80;
-const FN_LX_HEIGHT: u32 = 84;
-const FN_LEXTERNAL_LEADING: u32 = 88;
-const FN_HMOD: usize = 92;
-const FN_FATTRS: usize = 96;
-const FN_SNOMINAL_POINT_SIZE: u32 = 152;
-const FN_US_WEIGHT: u32 = 154;
-const FN_US_WIDTH: u32 = 156;
-const FN_X: usize = 158;
-const FN_Y: usize = 160;
-const FN_US_DLG_ID: usize = 162;
-const FN_US_FAMILY_BUF_LEN: usize = 164;
-/// `sizeof(FONTDLG)`.
-pub const FONTDLG_SIZE: usize = 168;
-
-// FATTRS field offsets (<pmwin.h>).
-const FA_RECORD_LENGTH: usize = 0;
-const FA_SELECTION: usize = 2;
-const FA_FACENAME: usize = 8;
-const FA_CODEPAGE: usize = 42;
-const FA_MAX_BASELINE_EXT: usize = 44;
-const FA_AVE_CHAR_WIDTH: usize = 48;
-const FA_FONT_USE: usize = 54;
-/// `sizeof(FATTRS)`.
-pub const FATTRS_SIZE: usize = 56;
 
 /// Sizes offered without `pszPtSizeList`, and the most read from one.
 const DEFAULT_SIZES: &[u32] = &[8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48, 72];
@@ -339,68 +299,6 @@ pub fn choice_from_pres_param(value: &[u8]) -> Option<FontChoice> {
 /// size).
 pub fn system_choice() -> FontChoice {
     initial_choice("", 0, DEFAULT_POINTS, &families(0))
-}
-
-/// The `FONTDLG` fields the dialog reads.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FontDlgIn {
-    pub cb_size: u32,
-    pub psz_title: u32,
-    pub psz_preview: u32,
-    pub psz_pt_size_list: u32,
-    pub pfn_dlg_proc: u32,
-    pub psz_familyname: u32,
-    pub fx_point_size: u32,
-    pub fl: u32,
-    pub fl_style: u32,
-    pub fl_style_mask: u32,
-    pub clr_fore: u32,
-    pub clr_back: u32,
-    pub hmod: u32,
-    /// `fAttrs`: `fsSelection` and the face name.
-    pub fa_selection: u16,
-    pub fa_facename: Vec<u8>,
-    pub x: i16,
-    pub y: i16,
-    pub dlg_id: u16,
-    pub family_buf_len: u16,
-}
-
-fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
-}
-fn le16(b: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([b[at], b[at + 1]])
-}
-
-/// Parse the `FONTDLG_SIZE` bytes of a `FONTDLG`; `None` when shorter.
-pub fn parse_fontdlg(b: &[u8]) -> Option<FontDlgIn> {
-    if b.len() < FONTDLG_SIZE {
-        return None;
-    }
-    let face = &b[FN_FATTRS + FA_FACENAME..FN_FATTRS + FA_FACENAME + FACESIZE];
-    let end = face.iter().position(|&c| c == 0).unwrap_or(FACESIZE);
-    Some(FontDlgIn {
-        cb_size: le32(b, FN_CB_SIZE),
-        psz_title: le32(b, FN_PSZ_TITLE),
-        psz_preview: le32(b, FN_PSZ_PREVIEW),
-        psz_pt_size_list: le32(b, FN_PSZ_PT_SIZE_LIST),
-        pfn_dlg_proc: le32(b, FN_PFN_DLG_PROC),
-        psz_familyname: le32(b, FN_PSZ_FAMILYNAME),
-        fx_point_size: le32(b, FN_FX_POINT_SIZE),
-        fl: le32(b, FN_FL),
-        fl_style: le32(b, FN_FL_STYLE),
-        fl_style_mask: le32(b, FN_FL_STYLE_MASK as usize),
-        clr_fore: le32(b, FN_CLR_FORE),
-        clr_back: le32(b, FN_CLR_BACK),
-        hmod: le32(b, FN_HMOD),
-        fa_selection: le16(b, FN_FATTRS + FA_SELECTION),
-        fa_facename: face[..end].to_vec(),
-        x: le16(b, FN_X) as i16,
-        y: le16(b, FN_Y) as i16,
-        dlg_id: le16(b, FN_US_DLG_ID),
-        family_buf_len: le16(b, FN_US_FAMILY_BUF_LEN),
-    })
 }
 
 /// The `FATTRS` that selects `choice` (codepage `codepage`).

@@ -107,34 +107,14 @@ pub const FDM_ERROR: u32 = WM_USER + 42;
 pub const FDS_ERR_INVALID_DRIVE: u32 = 4;
 pub const FDS_ERR_INVALID_PATHFILE: u32 = 6;
 
-/// `CCHMAXPATH` (`<bsedos.h>`): a full path with its NUL.
-pub const CCHMAXPATH: usize = 260;
+// CCHMAXPATH, the FILEDLG layout and its decoder are pure, in pm_records
+// (fuzzed, ADR-0112).
+pub use super::pm_records::filedlg::*;
 
 /// Id of the static that shows the current directory (Warpine's own; the
 /// header names no such control).
 pub const FILEDLG_PATH_ID: u32 = 0x7F01;
 
-// FILEDLG field offsets (<pmstddlg.h>; every field naturally aligned).
-const FD_CB_SIZE: usize = 0;
-const FD_FL: usize = 4;
-const FD_LRETURN: u32 = 12;
-const FD_LSRC: u32 = 16;
-const FD_PSZ_TITLE: usize = 20;
-const FD_PSZ_OK_BUTTON: usize = 24;
-const FD_PFN_DLG_PROC: usize = 28;
-const FD_PSZ_ITYPE: usize = 32;
-const FD_PAPSZ_ITYPE_LIST: usize = 36;
-const FD_PSZ_IDRIVE: usize = 40;
-const FD_PAPSZ_IDRIVE_LIST: usize = 44;
-const FD_HMOD: usize = 48;
-const FD_SZ_FULL_FILE: usize = 52;
-const FD_PAPSZ_FQ_FILENAME: u32 = 312;
-const FD_UL_FQF_COUNT: u32 = 316;
-const FD_US_DLG_ID: usize = 320;
-const FD_X: usize = 322;
-const FD_Y: usize = 324;
-/// `sizeof(FILEDLG)`.
-pub const FILEDLG_SIZE: usize = 328;
 
 /// Entries read from one directory at most.
 pub const MAX_DIR_ENTRIES: usize = 4096;
@@ -157,58 +137,6 @@ pub const ALL_FILES: &str = "<All Files>";
 const COL_W: i32 = 200;
 const LIST_H: i32 = 168;
 const COMBO_DROP_H: i32 = 6 * super::CONTROL_LINE_H + 4;
-
-/// The `FILEDLG` fields the dialog reads (pointers unresolved).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FileDlgIn {
-    pub cb_size: u32,
-    pub fl: u32,
-    pub psz_title: u32,
-    pub psz_ok_button: u32,
-    pub pfn_dlg_proc: u32,
-    pub psz_itype: u32,
-    pub papsz_itype_list: u32,
-    pub psz_idrive: u32,
-    pub papsz_idrive_list: u32,
-    pub hmod: u32,
-    /// `szFullFile` up to its NUL (at most `CCHMAXPATH` bytes).
-    pub full_file: Vec<u8>,
-    pub dlg_id: u16,
-    pub x: i16,
-    pub y: i16,
-}
-
-fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
-}
-fn le16(b: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([b[at], b[at + 1]])
-}
-
-/// Parse the `FILEDLG_SIZE` bytes of a `FILEDLG`; `None` when shorter.
-pub fn parse_filedlg(b: &[u8]) -> Option<FileDlgIn> {
-    if b.len() < FILEDLG_SIZE {
-        return None;
-    }
-    let full = &b[FD_SZ_FULL_FILE..FD_SZ_FULL_FILE + CCHMAXPATH];
-    let end = full.iter().position(|&c| c == 0).unwrap_or(CCHMAXPATH);
-    Some(FileDlgIn {
-        cb_size: le32(b, FD_CB_SIZE),
-        fl: le32(b, FD_FL),
-        psz_title: le32(b, FD_PSZ_TITLE),
-        psz_ok_button: le32(b, FD_PSZ_OK_BUTTON),
-        pfn_dlg_proc: le32(b, FD_PFN_DLG_PROC),
-        psz_itype: le32(b, FD_PSZ_ITYPE),
-        papsz_itype_list: le32(b, FD_PAPSZ_ITYPE_LIST),
-        psz_idrive: le32(b, FD_PSZ_IDRIVE),
-        papsz_idrive_list: le32(b, FD_PAPSZ_IDRIVE_LIST),
-        hmod: le32(b, FD_HMOD),
-        full_file: full[..end].to_vec(),
-        dlg_id: le16(b, FD_US_DLG_ID),
-        x: le16(b, FD_X) as i16,
-        y: le16(b, FD_Y) as i16,
-    })
-}
 
 // ── Paths and patterns ──────────────────────────────────────────────────────
 

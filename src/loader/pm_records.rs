@@ -8,7 +8,11 @@
 //!   profile (Warpine's own layout, unverified);
 //! - the user-profile path `PrfReset` leaves in the session table;
 //! - `PP_FONTNAMESIZE` values ("10.Helv.Underscore");
-//! - the start options a `WinStartApp` child finds in its environment.
+//! - the start options a `WinStartApp` child finds in its environment;
+//! - structures a program gives PM calls, read from its memory once and
+//!   decoded here (round five, P5): `DRAGIMAGE` ([`dragimage`]), `FONTDLG`
+//!   ([`fontdlg`]), `FILEDLG` ([`filedlg`]), slider and value-set control
+//!   data ([`controls`]) and `WinSetSysColors`' table ([`syscolors`]).
 
 /// The start of a `WinStoreWindowPos` record (Warpine's own layout).
 pub const WINPOS_MAGIC: &[u8; 8] = b"WRPWPOS1";
@@ -101,6 +105,344 @@ pub fn parse_start_options(bytes: &[u8]) -> Option<StartText<'_>> {
     Some(StartText { options, swp, title })
 }
 
+/// A little-endian `ULONG` at `at` (the caller has checked the length).
+fn le32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+/// A little-endian `USHORT` at `at` (the caller has checked the length).
+fn le16(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+/// `DRAGIMAGE` (`<pmstddlg.h>`): one layer of `DrgDrag`'s picture.
+pub mod dragimage {
+    use super::{le16, le32};
+
+    /// `DRAGIMAGE` fields and size.
+    pub const DIM_CPTL: u32 = 2;
+    pub const DIM_HIMAGE: u32 = 4;
+    pub const DIM_CX_STRETCH: u32 = 8;
+    pub const DIM_CY_STRETCH: u32 = 12;
+    pub const DIM_FL: u32 = 16;
+    pub const DIM_CX_OFFSET: u32 = 20;
+    pub const DIM_CY_OFFSET: u32 = 22;
+    pub const DRAGIMAGE_SIZE: u32 = 24;
+
+    /// The fields of a `DRAGIMAGE` Warpine reads.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct DragImageRecord {
+        /// `cptl`: a polygon's point count.
+        pub cptl: u16,
+        /// `hImage`: an icon, a bitmap, or a polygon's points.
+        pub h_image: u32,
+        pub cx_stretch: i32,
+        pub cy_stretch: i32,
+        pub fl: u32,
+        pub cx_offset: i16,
+        pub cy_offset: i16,
+    }
+
+    /// A `DRAGIMAGE`'s fields; `None` when `b` is shorter than one.
+    pub fn parse_drag_image(b: &[u8]) -> Option<DragImageRecord> {
+        if b.len() < DRAGIMAGE_SIZE as usize { return None; }
+        Some(DragImageRecord {
+            cptl: le16(b, DIM_CPTL as usize),
+            h_image: le32(b, DIM_HIMAGE as usize),
+            cx_stretch: le32(b, DIM_CX_STRETCH as usize) as i32,
+            cy_stretch: le32(b, DIM_CY_STRETCH as usize) as i32,
+            fl: le32(b, DIM_FL as usize),
+            cx_offset: le16(b, DIM_CX_OFFSET as usize) as i16,
+            cy_offset: le16(b, DIM_CY_OFFSET as usize) as i16,
+        })
+    }
+
+    /// A polygon's `POINTL`s (eight bytes each; a trailing part ignored).
+    pub fn parse_pointls(b: &[u8]) -> Vec<(i32, i32)> {
+        b.as_chunks::<8>().0.iter()
+            .map(|p| (i32::from_le_bytes([p[0], p[1], p[2], p[3]]), i32::from_le_bytes([p[4], p[5], p[6], p[7]])))
+            .collect()
+    }
+}
+
+/// `FONTDLG` and `FATTRS` (`<pmstddlg.h>`, `<pmwin.h>`): what `WinFontDlg`
+/// reads when the dialog starts.
+pub mod fontdlg {
+    use super::{le16, le32};
+
+    /// `FACESIZE` (<pmwin.h>): a face name with its NUL.
+    pub const FACESIZE: usize = 32;
+
+    // FONTDLG field offsets (<pmstddlg.h>; every field naturally aligned).
+    pub const FN_CB_SIZE: usize = 0;
+    pub const FN_PSZ_TITLE: usize = 12;
+    pub const FN_PSZ_PREVIEW: usize = 16;
+    pub const FN_PSZ_PT_SIZE_LIST: usize = 20;
+    pub const FN_PFN_DLG_PROC: usize = 24;
+    pub const FN_PSZ_FAMILYNAME: usize = 28;
+    pub const FN_FX_POINT_SIZE: usize = 32;
+    pub const FN_FL: usize = 36;
+    pub const FN_FL_FLAGS: u32 = 40;
+    pub const FN_FL_TYPE: u32 = 44;
+    pub const FN_FL_STYLE: usize = 52;
+    pub const FN_FL_STYLE_MASK: u32 = 56;
+    pub const FN_CLR_FORE: usize = 60;
+    pub const FN_CLR_BACK: usize = 64;
+    pub const FN_LRETURN: u32 = 72;
+    pub const FN_LSRC: u32 = 76;
+    pub const FN_LEM_HEIGHT: u32 = 80;
+    pub const FN_LX_HEIGHT: u32 = 84;
+    pub const FN_LEXTERNAL_LEADING: u32 = 88;
+    pub const FN_HMOD: usize = 92;
+    pub const FN_FATTRS: usize = 96;
+    pub const FN_SNOMINAL_POINT_SIZE: u32 = 152;
+    pub const FN_US_WEIGHT: u32 = 154;
+    pub const FN_US_WIDTH: u32 = 156;
+    pub const FN_X: usize = 158;
+    pub const FN_Y: usize = 160;
+    pub const FN_US_DLG_ID: usize = 162;
+    pub const FN_US_FAMILY_BUF_LEN: usize = 164;
+    /// `sizeof(FONTDLG)`.
+    pub const FONTDLG_SIZE: usize = 168;
+
+    // FATTRS field offsets (<pmwin.h>).
+    pub const FA_RECORD_LENGTH: usize = 0;
+    pub const FA_SELECTION: usize = 2;
+    pub const FA_FACENAME: usize = 8;
+    pub const FA_CODEPAGE: usize = 42;
+    pub const FA_MAX_BASELINE_EXT: usize = 44;
+    pub const FA_AVE_CHAR_WIDTH: usize = 48;
+    pub const FA_FONT_USE: usize = 54;
+    /// `sizeof(FATTRS)`.
+    pub const FATTRS_SIZE: usize = 56;
+
+    /// The `FONTDLG` fields the dialog reads.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct FontDlgIn {
+        pub cb_size: u32,
+        pub psz_title: u32,
+        pub psz_preview: u32,
+        pub psz_pt_size_list: u32,
+        pub pfn_dlg_proc: u32,
+        pub psz_familyname: u32,
+        pub fx_point_size: u32,
+        pub fl: u32,
+        pub fl_style: u32,
+        pub fl_style_mask: u32,
+        pub clr_fore: u32,
+        pub clr_back: u32,
+        pub hmod: u32,
+        /// `fAttrs`: `fsSelection` and the face name.
+        pub fa_selection: u16,
+        pub fa_facename: Vec<u8>,
+        pub x: i16,
+        pub y: i16,
+        pub dlg_id: u16,
+        pub family_buf_len: u16,
+    }
+
+
+    /// Parse the `FONTDLG_SIZE` bytes of a `FONTDLG`; `None` when shorter.
+    pub fn parse_fontdlg(b: &[u8]) -> Option<FontDlgIn> {
+        if b.len() < FONTDLG_SIZE {
+            return None;
+        }
+        let face = &b[FN_FATTRS + FA_FACENAME..FN_FATTRS + FA_FACENAME + FACESIZE];
+        let end = face.iter().position(|&c| c == 0).unwrap_or(FACESIZE);
+        Some(FontDlgIn {
+            cb_size: le32(b, FN_CB_SIZE),
+            psz_title: le32(b, FN_PSZ_TITLE),
+            psz_preview: le32(b, FN_PSZ_PREVIEW),
+            psz_pt_size_list: le32(b, FN_PSZ_PT_SIZE_LIST),
+            pfn_dlg_proc: le32(b, FN_PFN_DLG_PROC),
+            psz_familyname: le32(b, FN_PSZ_FAMILYNAME),
+            fx_point_size: le32(b, FN_FX_POINT_SIZE),
+            fl: le32(b, FN_FL),
+            fl_style: le32(b, FN_FL_STYLE),
+            fl_style_mask: le32(b, FN_FL_STYLE_MASK as usize),
+            clr_fore: le32(b, FN_CLR_FORE),
+            clr_back: le32(b, FN_CLR_BACK),
+            hmod: le32(b, FN_HMOD),
+            fa_selection: le16(b, FN_FATTRS + FA_SELECTION),
+            fa_facename: face[..end].to_vec(),
+            x: le16(b, FN_X) as i16,
+            y: le16(b, FN_Y) as i16,
+            dlg_id: le16(b, FN_US_DLG_ID),
+            family_buf_len: le16(b, FN_US_FAMILY_BUF_LEN),
+        })
+    }
+
+}
+
+/// `FILEDLG` (`<pmstddlg.h>`): what `WinFileDlg` reads when the dialog
+/// starts.
+pub mod filedlg {
+    use super::{le16, le32};
+
+    /// `CCHMAXPATH` (`<bsedos.h>`): a full path with its NUL.
+    pub const CCHMAXPATH: usize = 260;
+
+    // FILEDLG field offsets (<pmstddlg.h>; every field naturally aligned).
+    pub const FD_CB_SIZE: usize = 0;
+    pub const FD_FL: usize = 4;
+    pub const FD_LRETURN: u32 = 12;
+    pub const FD_LSRC: u32 = 16;
+    pub const FD_PSZ_TITLE: usize = 20;
+    pub const FD_PSZ_OK_BUTTON: usize = 24;
+    pub const FD_PFN_DLG_PROC: usize = 28;
+    pub const FD_PSZ_ITYPE: usize = 32;
+    pub const FD_PAPSZ_ITYPE_LIST: usize = 36;
+    pub const FD_PSZ_IDRIVE: usize = 40;
+    pub const FD_PAPSZ_IDRIVE_LIST: usize = 44;
+    pub const FD_HMOD: usize = 48;
+    pub const FD_SZ_FULL_FILE: usize = 52;
+    pub const FD_PAPSZ_FQ_FILENAME: u32 = 312;
+    pub const FD_UL_FQF_COUNT: u32 = 316;
+    pub const FD_US_DLG_ID: usize = 320;
+    pub const FD_X: usize = 322;
+    pub const FD_Y: usize = 324;
+    /// `sizeof(FILEDLG)`.
+    pub const FILEDLG_SIZE: usize = 328;
+
+    /// The `FILEDLG` fields the dialog reads (pointers unresolved).
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct FileDlgIn {
+        pub cb_size: u32,
+        pub fl: u32,
+        pub psz_title: u32,
+        pub psz_ok_button: u32,
+        pub pfn_dlg_proc: u32,
+        pub psz_itype: u32,
+        pub papsz_itype_list: u32,
+        pub psz_idrive: u32,
+        pub papsz_idrive_list: u32,
+        pub hmod: u32,
+        /// `szFullFile` up to its NUL (at most `CCHMAXPATH` bytes).
+        pub full_file: Vec<u8>,
+        pub dlg_id: u16,
+        pub x: i16,
+        pub y: i16,
+    }
+
+
+    /// Parse the `FILEDLG_SIZE` bytes of a `FILEDLG`; `None` when shorter.
+    pub fn parse_filedlg(b: &[u8]) -> Option<FileDlgIn> {
+        if b.len() < FILEDLG_SIZE {
+            return None;
+        }
+        let full = &b[FD_SZ_FULL_FILE..FD_SZ_FULL_FILE + CCHMAXPATH];
+        let end = full.iter().position(|&c| c == 0).unwrap_or(CCHMAXPATH);
+        Some(FileDlgIn {
+            cb_size: le32(b, FD_CB_SIZE),
+            fl: le32(b, FD_FL),
+            psz_title: le32(b, FD_PSZ_TITLE),
+            psz_ok_button: le32(b, FD_PSZ_OK_BUTTON),
+            pfn_dlg_proc: le32(b, FD_PFN_DLG_PROC),
+            psz_itype: le32(b, FD_PSZ_ITYPE),
+            papsz_itype_list: le32(b, FD_PAPSZ_ITYPE_LIST),
+            psz_idrive: le32(b, FD_PSZ_IDRIVE),
+            papsz_idrive_list: le32(b, FD_PAPSZ_IDRIVE_LIST),
+            hmod: le32(b, FD_HMOD),
+            full_file: full[..end].to_vec(),
+            dlg_id: le16(b, FD_US_DLG_ID),
+            x: le16(b, FD_X) as i16,
+            y: le16(b, FD_Y) as i16,
+        })
+    }
+
+}
+
+/// Slider (`SLDCDATA`) and value-set (`VSCDATA`) control data, given with
+/// `WinCreateWindow`: a size, then the fields; past the size or the data,
+/// a field is its default.
+pub mod controls {
+    use super::super::constants::{SLDCDATA_SCALE1_INCREMENTS, SLDCDATA_SCALE1_SPACING,
+                                  SLDCDATA_SCALE2_INCREMENTS, SLDCDATA_SCALE2_SPACING,
+                                  VSCDATA_ROW_COUNT, VSCDATA_COLUMN_COUNT};
+
+    /// Most increments a slider's scale keeps (Warpine's bound on hostile
+    /// control data).
+    pub const MAX_SLIDER_INCREMENTS: u16 = 1024;
+    /// Most items a value set holds (Warpine's bound on hostile `VSCDATA`).
+    pub const MAX_VALUESET_ITEMS: usize = 4096;
+
+    /// The data within its `cbSize` (the first `ULONG`), and within `ctl`.
+    fn within_size(ctl: &[u8]) -> &[u8] {
+        let cb = ctl.get(..4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+        &ctl[..cb.min(ctl.len())]
+    }
+
+    /// `SLDCDATA`'s two scales as `(increments, spacing)`: fields past the
+    /// end of `ctl` (or its `cbSize`) are 0, increments at most
+    /// [`MAX_SLIDER_INCREMENTS`].
+    pub fn parse_sldcdata_scales(ctl: &[u8]) -> [(u16, u16); 2] {
+        let ctl = within_size(ctl);
+        let w = |off: usize| ctl.get(off..off + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        [(w(SLDCDATA_SCALE1_INCREMENTS).min(MAX_SLIDER_INCREMENTS), w(SLDCDATA_SCALE1_SPACING)),
+         (w(SLDCDATA_SCALE2_INCREMENTS).min(MAX_SLIDER_INCREMENTS), w(SLDCDATA_SCALE2_SPACING))]
+    }
+
+    /// `(rows, columns)` from `VSCDATA` bytes: 1 × 1 without (unverified),
+    /// both at least 1 and together at most [`MAX_VALUESET_ITEMS`] items.
+    pub fn parse_vscdata(ctl: &[u8]) -> (u16, u16) {
+        let ctl = within_size(ctl);
+        let w = |off: usize| ctl.get(off..off + 2).map_or(1, |b| u16::from_le_bytes([b[0], b[1]]));
+        let rows = w(VSCDATA_ROW_COUNT).clamp(1, MAX_VALUESET_ITEMS as u16);
+        let cols = w(VSCDATA_COLUMN_COUNT).clamp(1, (MAX_VALUESET_ITEMS / rows as usize) as u16);
+        (rows, cols)
+    }
+}
+
+/// `WinSetSysColors`' table (`<pmwin.h>`, the PM Reference).
+pub mod syscolors {
+    use super::super::constants::{LCOL_RESET, LCOL_PURECOLOR, LCOLF_INDRGB, LCOLF_CONSECRGB,
+                                  PMERR_INVALID_FLAG, PMERR_PARAMETER_OUT_OF_RANGE,
+                                  SYSCLR_SHADOWHILITEBGND, SYSCLR_HELPHILITE};
+
+    /// The most `WinSetSysColors` data entries Warpine reads in one call.
+    pub const MAX_SYS_COLOR_DATA: u32 = 4096;
+
+    /// The table slot of system colour `clr` (`SYSCLR_*`), if it is one.
+    pub fn sys_color_slot(clr: i32) -> Option<usize> {
+        (SYSCLR_SHADOWHILITEBGND..=SYSCLR_HELPHILITE).contains(&clr)
+            .then(|| (clr - SYSCLR_SHADOWHILITEBGND) as usize)
+    }
+
+    /// What a `WinSetSysColors` call asks for, checked: `(index, rgb)`
+    /// pairs from the `count` `LONG`s at the start of `data`.
+    /// `Err(PMERR_*)` when the options, format, count or data are invalid
+    /// (more than [`MAX_SYS_COLOR_DATA`] entries, or fewer bytes than they
+    /// take, are out of range).
+    pub fn parse_sys_colors(options: u32, format: u32, start: i32, count: u32, data: &[u8])
+        -> Result<Vec<(i32, u32)>, u32> {
+        if options & !(LCOL_RESET | LCOL_PURECOLOR) != 0 {
+            return Err(PMERR_INVALID_FLAG);
+        }
+        if count > MAX_SYS_COLOR_DATA || data.len() < count as usize * 4 {
+            return Err(PMERR_PARAMETER_OUT_OF_RANGE);
+        }
+        let words: Vec<u32> = data[..count as usize * 4].as_chunks::<4>().0.iter()
+            .map(|&b| u32::from_le_bytes(b)).collect();
+        let pairs: Vec<(i32, u32)> = match format {
+            LCOLF_INDRGB => {
+                if !words.len().is_multiple_of(2) { return Err(PMERR_PARAMETER_OUT_OF_RANGE); }
+                words.as_chunks::<2>().0.iter().map(|&[clr, rgb]| (clr as i32, rgb)).collect()
+            }
+            LCOLF_CONSECRGB => words.iter().enumerate()
+                .map(|(i, &rgb)| (start.saturating_add(i as i32), rgb)).collect(),
+            _ => return Err(PMERR_INVALID_FLAG),
+        };
+        if pairs.iter().any(|&(clr, _)| sys_color_slot(clr).is_none()) {
+            return Err(PMERR_PARAMETER_OUT_OF_RANGE);
+        }
+        // A starting index outside the table is wrong even without data.
+        if format == LCOLF_CONSECRGB && !words.is_empty() && sys_color_slot(start).is_none() {
+            return Err(PMERR_PARAMETER_OUT_OF_RANGE);
+        }
+        Ok(pairs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +477,88 @@ mod tests {
         assert_eq!(font_emphasis(b"10.Helv.Underscore"), (true, false));
         assert_eq!(font_emphasis(b"12.IBM Plex Sans Bold.Strikeout.underscore\0.x"), (true, true));
         assert_eq!(font_emphasis(b"10.Underscore"), (false, false), "the face itself");
+    }
+
+    /// Round five, P5: a `DRAGIMAGE` decoded whole; a short one refused;
+    /// polygon points eight bytes each, a trailing part dropped.
+    #[test]
+    fn drag_images_decode_their_fields() {
+        use dragimage::*;
+        let mut b = vec![0u8; DRAGIMAGE_SIZE as usize];
+        b[2..4].copy_from_slice(&3u16.to_le_bytes());
+        b[4..8].copy_from_slice(&0xABCD_u32.to_le_bytes());
+        b[8..12].copy_from_slice(&(-5i32).to_le_bytes());
+        b[12..16].copy_from_slice(&40i32.to_le_bytes());
+        b[16..20].copy_from_slice(&0x0009_u32.to_le_bytes());
+        b[20..22].copy_from_slice(&(-7i16).to_le_bytes());
+        b[22..24].copy_from_slice(&9i16.to_le_bytes());
+        assert_eq!(parse_drag_image(&b), Some(DragImageRecord {
+            cptl: 3, h_image: 0xABCD, cx_stretch: -5, cy_stretch: 40, fl: 9, cx_offset: -7, cy_offset: 9 }));
+        assert_eq!(parse_drag_image(&b[..DRAGIMAGE_SIZE as usize - 1]), None);
+        let pts = [1i32, -2, i32::MAX, i32::MIN].iter().flat_map(|v| v.to_le_bytes()).chain([1, 2, 3]).collect::<Vec<_>>();
+        assert_eq!(parse_pointls(&pts), vec![(1, -2), (i32::MAX, i32::MIN)]);
+        assert!(parse_pointls(&[]).is_empty());
+    }
+
+    /// The dialogs' records: their fields, a short one refused, a name
+    /// without its NUL cut at the field's end.
+    #[test]
+    fn dialog_records_decode_and_stop_at_their_fields() {
+        let mut f = vec![0u8; fontdlg::FONTDLG_SIZE];
+        f[fontdlg::FN_FL..fontdlg::FN_FL + 4].copy_from_slice(&0x55u32.to_le_bytes());
+        let face = fontdlg::FN_FATTRS + fontdlg::FA_FACENAME;
+        f[face..face + fontdlg::FACESIZE].fill(b'A');
+        let d = fontdlg::parse_fontdlg(&f).expect("a FONTDLG");
+        assert_eq!((d.fl, d.fa_facename.len()), (0x55, fontdlg::FACESIZE));
+        assert!(fontdlg::parse_fontdlg(&f[..fontdlg::FONTDLG_SIZE - 1]).is_none());
+        let mut g = vec![0u8; filedlg::FILEDLG_SIZE];
+        g[filedlg::FD_X..filedlg::FD_X + 2].copy_from_slice(&(-3i16).to_le_bytes());
+        g[filedlg::FD_SZ_FULL_FILE..filedlg::FD_SZ_FULL_FILE + 3].copy_from_slice(b"A:\\");
+        let d = filedlg::parse_filedlg(&g).expect("a FILEDLG");
+        assert_eq!((d.x, d.full_file.as_slice()), (-3, &b"A:\\"[..]));
+        assert!(filedlg::parse_filedlg(&g[..filedlg::FILEDLG_SIZE - 1]).is_none());
+    }
+
+    /// Control data within its `cbSize` and the bytes given; hostile
+    /// counts clamped as the controls clamped them.
+    #[test]
+    fn control_data_is_bounded() {
+        use controls::*;
+        let sld = |cb: u32, a: u16, b: u16, c: u16, d: u16| -> Vec<u8> {
+            [&cb.to_le_bytes()[..], &a.to_le_bytes(), &b.to_le_bytes(), &c.to_le_bytes(), &d.to_le_bytes()].concat()
+        };
+        assert_eq!(parse_sldcdata_scales(&sld(12, 6, 10, 3, 0)), [(6, 10), (3, 0)]);
+        assert_eq!(parse_sldcdata_scales(&sld(12, 60000, 1, 0, 0))[0].0, MAX_SLIDER_INCREMENTS);
+        assert_eq!(parse_sldcdata_scales(&sld(8, 6, 10, 3, 4)), [(6, 10), (0, 0)], "past cbSize");
+        assert_eq!(parse_sldcdata_scales(&[0xFF; 3]), [(0, 0); 2]);
+        let vsc = |cb: u32, r: u16, c: u16| [&cb.to_le_bytes()[..], &r.to_le_bytes(), &c.to_le_bytes()].concat();
+        assert_eq!(parse_vscdata(&vsc(8, 2, 5)), (2, 5));
+        assert_eq!(parse_vscdata(&vsc(8, 0, 0)), (1, 1));
+        assert_eq!(parse_vscdata(&[]), (1, 1));
+        let (r, c) = parse_vscdata(&vsc(8, 0xFFFF, 0xFFFF));
+        assert!(r as usize * c as usize <= MAX_VALUESET_ITEMS);
+    }
+
+    /// `WinSetSysColors`' table from its bytes and count: pairs or a run
+    /// from the start index; bad options, formats, counts, short data and
+    /// indexes outside the table refused.
+    #[test]
+    fn sys_color_tables_are_checked() {
+        use super::super::constants::*;
+        use syscolors::*;
+        let words = |w: &[u32]| w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        let clr = SYSCLR_HELPHILITE;
+        assert_eq!(parse_sys_colors(0, LCOLF_INDRGB, 0, 2, &words(&[clr as u32, 0x123456])), Ok(vec![(clr, 0x123456)]));
+        assert_eq!(parse_sys_colors(0, LCOLF_CONSECRGB, clr - 1, 2, &words(&[1, 2])), Ok(vec![(clr - 1, 1), (clr, 2)]));
+        assert_eq!(parse_sys_colors(0, LCOLF_CONSECRGB, clr, 2, &words(&[1, 2])), Err(PMERR_PARAMETER_OUT_OF_RANGE), "past the table");
+        assert_eq!(parse_sys_colors(0, LCOLF_INDRGB, 0, 1, &words(&[clr as u32])), Err(PMERR_PARAMETER_OUT_OF_RANGE), "odd");
+        assert_eq!(parse_sys_colors(0x80, LCOLF_INDRGB, 0, 0, &[]), Err(PMERR_INVALID_FLAG));
+        assert_eq!(parse_sys_colors(0, 9, 0, 0, &[]), Err(PMERR_INVALID_FLAG));
+        assert_eq!(parse_sys_colors(0, LCOLF_CONSECRGB, clr, 2, &words(&[1])), Err(PMERR_PARAMETER_OUT_OF_RANGE), "short data");
+        assert_eq!(parse_sys_colors(0, LCOLF_CONSECRGB, clr, MAX_SYS_COLOR_DATA + 1, &[]), Err(PMERR_PARAMETER_OUT_OF_RANGE));
+        assert_eq!(parse_sys_colors(LCOL_RESET, LCOLF_CONSECRGB, 12345, 0, &[]), Ok(vec![]), "no data: no index");
+        assert_eq!(sys_color_slot(SYSCLR_SHADOWHILITEBGND), Some(0));
+        assert_eq!(sys_color_slot(SYSCLR_HELPHILITE + 1), None);
     }
 
     #[test]

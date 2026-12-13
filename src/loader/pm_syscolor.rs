@@ -57,8 +57,9 @@ use super::mutex_ext::MutexExt;
 use super::pm_types::WindowManager;
 use super::ApiResult;
 
-/// The most `WinSetSysColors` data entries Warpine reads in one call.
-pub const MAX_SYS_COLOR_DATA: u32 = 4096;
+// The table's slots, `WinSetSysColors`' bound and its decoder are pure, in
+// pm_records (fuzzed, round five, P5).
+pub use super::pm_records::syscolors::*;
 
 /// The default value of every system colour index, in index order.
 const DEFAULT_SYS_COLORS: [(i32, u32); SYSCLR_CSYSCOLORS as usize] = [
@@ -104,13 +105,6 @@ const DEFAULT_SYS_COLORS: [(i32, u32); SYSCLR_CSYSCOLORS as usize] = [
     (SYSCLR_HELPTEXT,              0x0000_0080),
     (SYSCLR_HELPHILITE,            0x0000_8080),
 ];
-
-/// The table slot of system colour index `clr`, `None` outside
-/// `SYSCLR_SHADOWHILITEBGND..=SYSCLR_HELPHILITE`.
-pub fn sys_color_slot(clr: i32) -> Option<usize> {
-    (SYSCLR_SHADOWHILITEBGND..=SYSCLR_HELPHILITE).contains(&clr)
-        .then(|| (clr - SYSCLR_SHADOWHILITEBGND) as usize)
-}
 
 /// The system colours, shared by the window manager and every presentation
 /// space (which resolve `SYSCLR_*` colour values through it). Lock-free, so
@@ -171,31 +165,6 @@ impl SysColorTable {
     }
 }
 
-/// What a `WinSetSysColors` call asks for, checked: `(index, rgb)` pairs.
-/// `Err(PMERR_*)` when the options, format or data are invalid.
-pub fn parse_sys_colors(options: u32, format: u32, start: i32, data: &[u32]) -> Result<Vec<(i32, u32)>, u32> {
-    if options & !(LCOL_RESET | LCOL_PURECOLOR) != 0 {
-        return Err(PMERR_INVALID_FLAG);
-    }
-    let pairs: Vec<(i32, u32)> = match format {
-        LCOLF_INDRGB => {
-            if !data.len().is_multiple_of(2) { return Err(PMERR_PARAMETER_OUT_OF_RANGE); }
-            data.as_chunks::<2>().0.iter().map(|&[clr, rgb]| (clr as i32, rgb)).collect()
-        }
-        LCOLF_CONSECRGB => data.iter().enumerate()
-            .map(|(i, &rgb)| (start.saturating_add(i as i32), rgb)).collect(),
-        _ => return Err(PMERR_INVALID_FLAG),
-    };
-    if pairs.iter().any(|&(clr, _)| sys_color_slot(clr).is_none()) {
-        return Err(PMERR_PARAMETER_OUT_OF_RANGE);
-    }
-    // A starting index outside the table is wrong even without data.
-    if format == LCOLF_CONSECRGB && !data.is_empty() && sys_color_slot(start).is_none() {
-        return Err(PMERR_PARAMETER_OUT_OF_RANGE);
-    }
-    Ok(pairs)
-}
-
 impl WindowManager {
     /// After a system colour change: post `WM_SYSCOLORCHANGE(options, 0)` to
     /// every main window (a frame's goes to its client), then have every
@@ -249,15 +218,16 @@ impl super::Loader {
         let [hwnd, options, format, start, count, data_ptr] = args;
         if !self.check_desktop_arg(tid, hwnd) { return ApiResult::Normal(0); }
         if count > MAX_SYS_COLOR_DATA { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
-        let data: Vec<u32> = if count == 0 {
+        // The table read once, bounded above, and decoded by pm_records.
+        let data: Vec<u8> = if count == 0 {
             Vec::new()
         } else {
             match self.guest_read_bytes(data_ptr, count as usize * 4).filter(|_| data_ptr != 0) {
-                Some(bytes) => bytes.as_chunks::<4>().0.iter().map(|&b| u32::from_le_bytes(b)).collect(),
+                Some(bytes) => bytes,
                 None => return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE),
             }
         };
-        let pairs = match parse_sys_colors(options, format, start as i32, &data) {
+        let pairs = match parse_sys_colors(options, format, start as i32, count, &data) {
             Ok(p) => p,
             Err(code) => return self.pm_fail(tid, code),
         };

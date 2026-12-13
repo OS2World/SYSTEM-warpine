@@ -65,8 +65,11 @@ use crate::gui::surface::{DrawOp, Mix, Pattern};
 
 pub(super) const CLASS_VALUESET: &str = "WC_VALUESET";
 
-/// Most items a value set holds (Warpine's bound on hostile `VSCDATA`).
-pub(super) const MAX_VALUESET_ITEMS: usize = 4096;
+// The bound on hostile `VSCDATA` and its decoder are pure, in pm_records
+// (fuzzed, round five, P5).
+pub use super::pm_records::controls::parse_vscdata;
+#[cfg(test)]
+use super::pm_records::controls::MAX_VALUESET_ITEMS;
 /// Largest item size or spacing `VM_SETMETRICS` takes (Warpine's bound).
 const MAX_METRIC: u32 = 1024;
 /// Smallest item size: "cannot be less than 2" (`VM_SETMETRICS`).
@@ -133,17 +136,6 @@ pub fn default_kind(style: u32) -> u16 {
     } else {
         VIA_BITMAP
     }
-}
-
-/// `(rows, columns)` from `VSCDATA` bytes: 1 × 1 without (unverified), both
-/// at least 1 and together at most [`MAX_VALUESET_ITEMS`] items.
-pub fn parse_vscdata(ctl: &[u8]) -> (u16, u16) {
-    let cb = ctl.get(..4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-    let ctl = &ctl[..cb.min(ctl.len())];
-    let w = |off: usize| ctl.get(off..off + 2).map_or(1, |b| u16::from_le_bytes([b[0], b[1]]));
-    let rows = w(VSCDATA_ROW_COUNT).clamp(1, MAX_VALUESET_ITEMS as u16);
-    let cols = w(VSCDATA_COLUMN_COUNT).clamp(1, (MAX_VALUESET_ITEMS / rows as usize) as u16);
-    (rows, cols)
 }
 
 impl ValueSetState {

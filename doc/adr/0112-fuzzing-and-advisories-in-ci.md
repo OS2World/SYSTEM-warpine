@@ -107,3 +107,10 @@ Until then a deterministic test stands in: `damaged_modules_load_or_fail_without
 ## Addendum (2026-12-08): LX fixups fuzzed
 
 LX fixup application is a module without a `Loader` (`src/loader/lx_fixup.rs`, `apply_fixups(lx, bases, &impl FixupHost)`; the loader's part — imports, far16 / far32 selectors, guest writes — behind the `FixupHost` trait, implemented by `lx_loader.rs`), included by `#[path]` in the fuzz target `lx_fixup`. The target parses an LX file as `lx_parse` does, places its objects at their base addresses or in tiles, and asserts that every write lies in an object and inside the 32-bit address space; `fuzz/seed.sh` copies the built MZ files into its corpus. Writing it showed a fixup source on an object placed high could wrap past 4 GB, now refused. The rest of the loader (page loading, DLL dependencies, NE fixups) still waits for Warpine as a library (`doc/TODOs.md`).
+
+## Addendum (2026-12-13): PM's structures from programs, decoded pure (round five, P5)
+
+- `pm_records.rs` gains pure decoders over bytes, each read from guest memory once by its caller (bounded to the documented size): `DRAGIMAGE` and its point arrays (`DrgDrag`; `DRAGTRANSFER` is only written, never parsed), `FONTDLG` (168 bytes) and `FILEDLG` (328 bytes) as the dialogs read them when they start, slider (`SLDCDATA`) and value-set (`VSCDATA`) control data, and `WinSetSysColors`' table (a count over `MAX_SYS_COLOR_DATA`, or bytes too few for it, refused). Valid input behaves as before; a `DRAGIMAGE` not wholly readable now counts as no image layer.
+- The `pm_records` fuzz target feeds them after a selector byte: 20.2 M inputs in 5 minutes, nothing found. Tests: `pm_records`' `drag_images_decode_their_fields`, `dialog_records_decode_and_stop_at_their_fields`, `control_data_is_bounded`, `sys_color_tables_are_checked`.
+- **Left:** container record chains.
+
