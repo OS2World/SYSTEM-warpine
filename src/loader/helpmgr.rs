@@ -748,7 +748,7 @@ impl super::Loader {
                             .and_then(|p| self.guest_read_buffer(p, size)) else { break };
                         let e = if wide {
                             let Ok(e64) = <[u8; help_table::HELP_ENTRY_BYTES_64]>::try_from(raw.as_slice()) else { break };
-                            match help_table::narrow_entry64(&e64, |p| self.we_lower(p)) { Some(e) => e.to_vec(), None => break }
+                            match help_table::narrow_entry64(&e64, super::we_exec::resource_mark, |p| self.we_lower(p)) { Some(e) => e.to_vec(), None => break }
                         } else {
                             raw
                         };

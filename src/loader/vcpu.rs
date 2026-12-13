@@ -2999,10 +2999,6 @@ pub(super) mod tests {
         pub(crate) static REFUSE_THREAD_SPAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
-    /// The host refusing a thread fails DosCreateThread, 32-bit and
-    /// 16-bit, with ERROR_MAX_THRDS_REACHED instead of a panic (security
-    /// review 2026-12-08): the stack, TIB, page tables, the session's slot
-    /// and the vCPU go back, and no thread is recorded.
     /// ADR-0188 addendum 5: a chain step's message parameters go whole to
     /// a WE program's procedure, the low halves to a 32-bit one; a step
     /// whose block is one of them keeps the block's address.
@@ -3030,6 +3026,10 @@ pub(super) mod tests {
         }
     }
 
+    /// The host refusing a thread fails DosCreateThread, 32-bit and
+    /// 16-bit, with ERROR_MAX_THRDS_REACHED instead of a panic (security
+    /// review 2026-12-08): the stack, TIB, page tables, the session's slot
+    /// and the vCPU go back, and no thread is recorded.
     #[test]
     fn a_thread_the_host_refuses_fails_the_call_and_gives_everything_back() {
         use super::super::threads::FIRST_CREATED_TID;

@@ -559,7 +559,7 @@ fn narrow(read: &dyn Fn(u32, usize) -> Option<Vec<u8>>, lower: &dyn Fn(u64) -> O
 
 /// A resource's mark in a pointer's place, `MAKELONG(id, 0xFFFF)`, as its
 /// 32 bits: zero-extended or sign-extended to 64 (from a signed `LONG`).
-fn resource_mark(p: u64) -> Option<u32> {
+pub(crate) fn resource_mark(p: u64) -> Option<u32> {
     let low = p as u32;
     (low >> 16 == 0xFFFF && matches!(p >> 32, 0 | 0xFFFF_FFFF)).then_some(low)
 }

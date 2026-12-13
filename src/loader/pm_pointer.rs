@@ -506,7 +506,7 @@ impl super::Loader {
             super::vfs::ready_package(&self.shared.drive_mgr, name);
             super::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, name, MAX_PROGRAM_ICON_SOURCE).ok()?
         };
-        let lx = crate::lx::LxFile::parse(std::io::Cursor::new(&bytes)).ok()?;
+        let lx = crate::lx::LxFile::parse_any(std::io::Cursor::new(&bytes)).ok()?;
         let res = lx.resource(crate::lx::header::RT_POINTER, id)?;
         pointer_from_resource(&lx.resource_bytes(&bytes, res)?)
     }
@@ -545,7 +545,7 @@ impl super::Loader {
     fn program_icon(&self, name: &str) -> Option<(PointerImage, Option<PointerImage>)> {
         if !is_program_name(name) { return None; }
         let bytes = super::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, name, MAX_PROGRAM_ICON_SOURCE).ok()?;
-        let lx = crate::lx::LxFile::parse(std::io::Cursor::new(&bytes)).ok()?;
+        let lx = crate::lx::LxFile::parse_any(std::io::Cursor::new(&bytes)).ok()?;
         let res = lx.first_resource(crate::lx::header::RT_POINTER)?;
         pointer_from_resource(&lx.resource_bytes(&bytes, res)?)
     }
@@ -933,6 +933,31 @@ pub(crate) mod tests {
         assert_eq!(load("C:\\TOOL.EXE", 0x1_0001), 0, "an id past 16 bits");
         assert_eq!(load("C:\\X.WAP\\BIN\\NONE.EXE", 1), 0, "not in the package");
         assert_eq!(load("NOSUCHMOD", 1), 0, "a module that is nowhere");
+    }
+
+    /// Round six's final review: a WE module's icon is read too (its
+    /// resource table is LX's), by WrpLoadModuleIcon and as a program's
+    /// own icon by WinLoadFileIcon. `we_pm_controls.exe` (icon 7, a
+    /// bitmap array) is the module; skipped when it is not built.
+    #[test]
+    fn a_we_modules_icons_are_read() {
+        use super::super::constants::DYNAMIC_ALLOC_BASE as AT;
+        let Ok(module) = std::fs::read("samples/we_pm_controls/we_pm_controls.exe") else {
+            eprintln!("skipping: samples/we_pm_controls/we_pm_controls.exe not built");
+            return;
+        };
+        assert!(crate::lx::LxFile::parse_any(std::io::Cursor::new(&module)).expect("a module").we.is_some(), "a WE file");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("WETOOL.EXE"), &module).unwrap();
+        let l = Loader::new_mock();
+        l.shared.drive_mgr.lock_or_recover()
+            .mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        l.guest_write_bytes(AT, b"C:\\WETOOL.EXE\0").unwrap();
+        let h = match l.wrp_load_module_icon(0, AT, 7) { ApiResult::Normal(h) => h, other => panic!("{other:?}") };
+        assert!(matches!(l.shared.pointers.lock_or_recover().shape(h), Some(PointerShape::Image(ref i)) if i.width == 32),
+                "its icon 7");
+        assert!(matches!(l.win_destroy_pointer(0, h), ApiResult::Normal(1)));
+        assert!(l.program_icon("C:\\WETOOL.EXE").is_some(), "the program's own icon");
     }
 
     /// A black-and-white n × m pointer, all black (`m` its height).

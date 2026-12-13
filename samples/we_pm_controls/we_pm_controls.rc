@@ -5,6 +5,8 @@
 #include <os2.h>
 #include "we_pm_controls.h"
 
+ICON ID_ICON sizes.ico
+
 MENU ID_MAIN
 BEGIN
     SUBMENU "~File", IDM_FILE

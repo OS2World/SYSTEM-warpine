@@ -19,13 +19,17 @@ endif
 $(BUILD)/we_pm_controls.o: we_pm_controls.c we_pm_controls.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
 	$(CC) $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -Werror -c $< -o $@
 
-$(BUILD)/we_pm_controls.res: we_pm_controls.rc we_pm_controls.h
+# The icon is pm_hidpi_test's, written by its make_icons.py.
+sizes.ico: ../pm_hidpi_test/make_icons.py
+	python3 -I ../pm_hidpi_test/make_icons.py .
+
+$(BUILD)/we_pm_controls.res: we_pm_controls.rc we_pm_controls.h sizes.ico
 	$(OS2_RC) $(OS2_RCFLAGS) $< -o $@
 
 $(BUILD)/we_pm_controls.exe: $(BUILD)/we_pm_controls.o $(BUILD)/we_pm_controls.res $(OS2_WE_CRT0) $(OS2_WE_LIBC)
 	$(LX_LINK) --we --gc-sections $(OS2_WE_CRT0) $< $(BUILD)/we_pm_controls.res $(OS2_WE_LIBC) -o $@
 
 clean:
-	rm -f *.o *.res *.exe
+	rm -f *.o *.res *.exe *.ico
 
 .PHONY: all clean
