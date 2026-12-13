@@ -38,7 +38,8 @@ Every file here is embedded in the `warpine` binary (`src/gui/assets.rs`,
   `src/icon_packs.sh` (checked by SHA-256) and packed by
   `src/icon_packs.py`.
 - **The Warpine logo** (`../doc/warpine_logo.png`, its GIMP source
-  `../doc/warpine_logo.xcf`, and the Task Bar button's picture cut from it,
+  `../doc/warpine_logo.xcf`, the mark's own drawing `../doc/warpine_brand.png`
+  with `../doc/warpine_brand.xcf`, and the Task Bar button's picture cut from it,
   `../apps/wpshell/brand.bmp` / `brand_mask.bmp`, the mark's sizes in `brand/` and the README's sizes, by `src/brand.sh`): the
   maintainer's own art, under the Creative Commons Attribution-ShareAlike
   4.0 International licence (`LICENSES/CC-BY-SA-4.0.txt`).
@@ -63,7 +64,7 @@ its SHA-256, and listed below with their source.
 | `icons/file.png` | `SPTR_FILE`: Breeze `mimetypes/32/text-plain` (`text-x-generic`) | `src/breeze.sh` |
 | `icons/multfile.png` | `SPTR_MULTFILE`: Breeze `actions/22/document-multiple` (`edit-copy`) | `src/breeze.sh` |
 | `../doc/warpine_logo.png` | The Warpine logo (2000 × 512, transparent); `../doc/warpine_logo.xcf` its source | the maintainer, GIMP |
-| `brand/warpine-mark-<n>.png` | The logo's mark (the seed) at 16–512 pels; 32–128 embedded for the host's window and menu icons | `src/brand.sh` |
+| `brand/warpine-mark-<n>.png` | The mark (the seed), cut from its own drawing `../doc/warpine_brand.png` (source `warpine_brand.xcf`), at 16–512 pels; 32–128 embedded for the host's window and menu icons | `src/brand.sh` |
 | `../doc/warpine_logo_480.png`, `_960`, `social_preview.png` | The README's wordmarks and the repository's social preview | `src/brand.sh` |
 | `../apps/wpshell/brand.bmp`, `brand_mask.bmp` | The Task Bar's Warpine button picture (76 × 20) and its mask, bound into `WPSHELL.EXE` by `wpshell.rc` | `src/brand.sh` |
 | `icons/breeze.pack` | The icon library (ADR-0164): every Breeze Icons name, 16 and 32 pels | `src/breeze_library.py` |

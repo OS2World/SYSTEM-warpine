@@ -26,22 +26,21 @@ convert "$SRC" -trim +repage -filter Lanczos -resize "x$HEIGHT" \
         -type truecolor -define bmp:format=bmp3 -compress none "BMP3:$OUT/brand.bmp"
 identify -format '%f %wx%h\n' "$OUT/brand.bmp" "$OUT/brand_mask.bmp"
 
-# The mark (the seed alone, left of the wordmark), square on transparency,
-# for icons: assets/brand/warpine-mark-<n>.png. The small ones sharpened so
-# the seed's outline stays readable.
+# The mark (the seed alone) from its own drawing, doc/warpine_brand.png
+# (GIMP source doc/warpine_brand.xcf), square on transparency, for icons:
+# assets/brand/warpine-mark-<n>.png. Scaled in linear light (no darkened
+# edges), the small sizes lightly sharpened.
+BRAND=doc/warpine_brand.png
 mkdir -p assets/brand
-# The crop reaches into the "W" (with its white outline, from x 662 and
-# y 150 down); that corner is cleared from the alpha.
-convert "$SRC" +repage -crop 720x512+0+0 +repage seed.tmp.png
-convert seed.tmp.png -alpha extract -fill black -draw "rectangle 662,150 719,511" seedmask.tmp.png
-convert seed.tmp.png seedmask.tmp.png -compose CopyOpacity -composite seed2.tmp.png
-convert seed2.tmp.png -trim +repage -background none -gravity center -extent 640x640 mark.tmp.png
-rm -f seed.tmp.png seedmask.tmp.png seed2.tmp.png
+convert "$BRAND" +repage -trim +repage -background none -gravity center \
+        -extent "%[fx:max(w,h)]x%[fx:max(w,h)]" mark.tmp.png 2>/dev/null ||
+    convert "$BRAND" +repage -trim +repage -background none -gravity center -extent 640x640 mark.tmp.png
 for n in 16 20 24 32 48 64 128 256 512; do
     sharpen=""
-    [ "$n" -le 32 ] && sharpen="-unsharp 0x0.6+0.8+0"
+    [ "$n" -le 48 ] && sharpen="-unsharp 0x0.5+0.5+0.02"
     # shellcheck disable=SC2086
-    convert mark.tmp.png -filter Lanczos -resize "${n}x${n}" $sharpen \
+    convert mark.tmp.png -colorspace RGB -filter LanczosSharp -distort Resize "${n}x${n}" \
+            -colorspace sRGB $sharpen \
             -strip -define png:exclude-chunks=date,time "assets/brand/warpine-mark-$n.png"
 done
 rm -f mark.tmp.png
