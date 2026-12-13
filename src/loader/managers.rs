@@ -22,6 +22,55 @@ struct AllocBlock {
     _size: u32,
 }
 
+/// Guest address randomisation, opt-in (ADR-0125 addendum 2026-12-13):
+/// with `WARPINE_ASLR=1` a process's allocator starts at a random page
+/// above `DYNAMIC_ALLOC_BASE`, so the addresses of its allocations (its
+/// heap, its DLLs, its threads' stacks) differ from run to run. Off by
+/// default: every layout stays deterministic, as ADR-0125 decided.
+pub const ASLR_ENV: &str = "WARPINE_ASLR";
+/// The largest slide (16 MB of the allocator's 120 MB, so 104 MB stay for
+/// a program), in steps of a page: 4096 starts, 12 bits (Warpine's own
+/// choice, unverified).
+pub const ASLR_MAX_SLIDE: u32 = 16 << 20;
+/// A slide's step: a page, the allocator's granularity.
+pub const ASLR_SLIDE_STEP: u32 = 4096;
+
+const _: () = assert!((super::constants::DYNAMIC_ALLOC_BASE as u64 + ASLR_MAX_SLIDE as u64)
+    < (super::constants::DYNAMIC_ALLOC_END as u64) && ASLR_MAX_SLIDE.is_multiple_of(ASLR_SLIDE_STEP));
+// At most slid, 100 MB and more of the allocator stay for a program.
+const _: () = assert!(super::constants::DYNAMIC_ALLOC_END - (super::constants::DYNAMIC_ALLOC_BASE + ASLR_MAX_SLIDE) >= 100 << 20);
+
+/// The allocator's start for random value `random`: `DYNAMIC_ALLOC_BASE`
+/// plus a page-aligned slide below `ASLR_MAX_SLIDE`.
+pub const fn alloc_base_for(random: u64) -> u32 {
+    let steps = (ASLR_MAX_SLIDE / ASLR_SLIDE_STEP) as u64;
+    super::constants::DYNAMIC_ALLOC_BASE + (random % steps) as u32 * ASLR_SLIDE_STEP
+}
+
+/// The allocator's start for a process whose `WARPINE_ASLR` is `setting`:
+/// slid by `random()` only for `"1"`.
+pub fn alloc_base_from(setting: Option<&str>, random: impl FnOnce() -> u64) -> u32 {
+    if setting == Some("1") { alloc_base_for(random()) } else { super::constants::DYNAMIC_ALLOC_BASE }
+}
+
+/// This process's allocator start (`WARPINE_ASLR`, read from the host
+/// environment, which every Warpine process passes on, so each child
+/// draws its own). The random value is the operating system's: Rust's
+/// hash keys come from `getrandom`, which needs no file and no `unsafe`.
+pub fn process_alloc_base() -> u32 {
+    let setting = std::env::var(ASLR_ENV).ok();
+    let base = alloc_base_from(setting.as_deref(), || {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        h.finish()
+    });
+    if base != super::constants::DYNAMIC_ALLOC_BASE {
+        log::info!("guest ASLR: the allocator starts at {base:#x}");
+    }
+    base
+}
+
 pub struct MemoryManager {
     allocated: Vec<AllocBlock>,
     free_list: Vec<AllocBlock>,
@@ -970,6 +1019,44 @@ mod tests {
         let mut mgr = MemoryManager::new(0xFFFFF000, 0xFFFFFFFF);
         // Requesting a size that would overflow u32 when adding 4095
         assert!(mgr.alloc(0xFFFFF000).is_none());
+    }
+
+    /// ADR-0125 addendum 2026-12-13: off unless WARPINE_ASLR is "1"; on,
+    /// the start is a page within the slide's range, over its 4096 values.
+    #[test]
+    fn the_allocators_start_slides_only_when_asked() {
+        use super::super::constants::DYNAMIC_ALLOC_BASE;
+        for off in [None, Some("0"), Some(""), Some("yes")] {
+            assert_eq!(alloc_base_from(off, || 12_345), DYNAMIC_ALLOC_BASE, "{off:?}: the fixed start");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for r in 0..20_000u64 {
+            let b = alloc_base_for(r.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            assert!((DYNAMIC_ALLOC_BASE..DYNAMIC_ALLOC_BASE + ASLR_MAX_SLIDE).contains(&b) && b.is_multiple_of(4096));
+            seen.insert(b);
+        }
+        assert_eq!(seen.len() as u32, ASLR_MAX_SLIDE / ASLR_SLIDE_STEP, "every start can be drawn");
+        assert_ne!(alloc_base_from(Some("1"), || 1), alloc_base_from(Some("1"), || 2), "two draws, two starts");
+    }
+
+    /// With a slide, the allocator works as before above it: its first block
+    /// at the start, a 64 KB-aligned block still made, the largest block
+    /// the rest of the region, and nothing below the start.
+    #[test]
+    fn a_slid_allocator_allocates_above_its_start() {
+        use super::super::constants::{DYNAMIC_ALLOC_BASE, DYNAMIC_ALLOC_END, TILE_SIZE};
+        for r in [1u64, 15, 4095, 777] {
+            let base = alloc_base_for(r);
+            assert!(base > DYNAMIC_ALLOC_BASE);
+            let mut m = MemoryManager::new(base, DYNAMIC_ALLOC_END);
+            assert_eq!(m.alloc(0x1000), Some(base));
+            let tiled = m.alloc_tile_aligned(0x1000).expect("a tile-aligned block");
+            assert!(tiled.is_multiple_of(TILE_SIZE) && tiled > base);
+            let rest = DYNAMIC_ALLOC_END - m.next_free;
+            assert!(m.alloc(rest).is_some(), "the rest of the region in one block");
+            assert!(m.check_invariants().is_ok());
+            assert!(!m.contains(DYNAMIC_ALLOC_BASE), "nothing below the start");
+        }
     }
 
     #[test]

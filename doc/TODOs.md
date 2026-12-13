@@ -22,7 +22,6 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
   - [ ] Font readers, once Warpine reads guest-supplied fonts (none today).
   - [ ] The `ipf_file` target grows with the INF / HLP reader (ADR-0132).
   - [ ] The loader's remaining steps under a fuzzer: what a module does once it runs (its DLLs' initialisation, `DosLoadModule` at run time) and resource objects' allocation; everything before its first instruction (pages, EXEPACK, NE segments, fixups, NE relocations, the program's checks, the modules it imports) is fuzzed as `loader_image` since round six (ADR-0112 addendum 2026-12-13).
-- [ ] **Guest ASLR**, opt-in (`WARPINE_ASLR`): a random start of each process's allocator region, when Warpine hosts network servers (ADR-0125's revisit condition).
 
 ## SOM / Workplace Shell
 

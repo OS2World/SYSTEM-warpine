@@ -429,6 +429,24 @@ fn test_alloc_test() {
     assert!(out.contains("TIB free refused: ok"),    "DosFreeMem of the TIB (ADR-0193 rule 3):\n{out}");
 }
 
+/// Guest ASLR, opt-in (ADR-0125 addendum 2026-12-13): with
+/// `WARPINE_ASLR=1` each process's allocator starts at a random page; the
+/// allocation sample and a whole program run as before, twice.
+#[test]
+fn programs_run_with_guest_aslr() {
+    for sample in ["samples/alloc_test/alloc_test.exe", "samples/hello/hello.exe"] {
+        if !can_run(sample) { continue; }
+        for _ in 0..2 {
+            let (out, code) = run_sample_env(sample, 15, &[("WARPINE_ASLR", "1")]);
+            assert_eq!(code, 0, "{sample} with WARPINE_ASLR=1 exited with {code}\n{out}");
+        }
+    }
+    if can_run("samples/alloc_test/alloc_test.exe") {
+        let (out, _) = run_sample_env("samples/alloc_test/alloc_test.exe", 15, &[("WARPINE_ASLR", "1")]);
+        assert!(out.contains("Alloc succeeded") && out.contains("Free succeeded"), "{out}");
+    }
+}
+
 /// nls_test: DosQueryCp, DosQueryCtryInfo, DosGetDateTime, DosMapCase.
 #[test]
 fn test_nls() {

@@ -28,3 +28,13 @@ Reasons:
 
 - No change in code. The Security Facilities TODO item is closed by this record.
 - **Revisit when** Warpine runs networked OS/2 programs for others to reach (a server), or a guest program's compromise starts to matter on its own, for example when guests hold secrets of their own. A per-process random start of the allocator's region, opt-in (`WARPINE_ASLR`), would be the first step; DLL bases would follow only while DLLs stay per process.
+
+## Addendum (2026-12-13): a random start of the allocator, opt-in (round six, K4)
+
+- **The revisit condition is met:** Warpine runs networked OS/2 programs for others to reach (TCP/IP 4.0 and 4.21 servers, ADR-0181 / 0182). The first step the Consequences named is built; everything else stays as decided above.
+- **The decision:** with `WARPINE_ASLR=1` a process's allocator starts at `DYNAMIC_ALLOC_BASE` plus a random, page-aligned slide below 16 MB (`managers::process_alloc_base`, `alloc_base_for`): its heap, the DLLs it loads and its threads' stacks all move with it. The rest of the layout stays fixed: the program's objects at their link bases (most OS/2 programs have no internal fixups to move them), Warpine's system area, the paging arena and blocks (above `DYNAMIC_ALLOC_END`, untouched), the shared arena (one address in every process, ADR-0020 / 0049) and a WE process's pool (ADR-0187). Off by default: every run repeats exactly, for the goldens, tests and `--gdb`.
+- **Entropy:** 4096 starts, 12 bits: a page's step over 16 MB, so that 104 MB of the allocator's 120 MB stay for a program (its largest block). More would take room from programs that need it, and a 32-bit guest has no more to give; it raises the cost of a guess, it does not end brute force or spraying (reason 2 above still holds).
+- **Each process draws its own:** the variable passes to every child through the host environment; the random value is the operating system's (Rust's hash keys, from `getrandom`), drawn once when the process's loader is made.
+- **Warpine's own (unverified):** the 16-MB range and the page step.
+- **Tests:** `managers.rs`'s `the_allocators_start_slides_only_when_asked` (off unless `"1"`, every start drawn over the range, 100 MB left) and `a_slid_allocator_allocates_above_its_start` (blocks at the start, 64-KB-aligned blocks, the rest in one block, nothing below); `programs_run_with_guest_aslr` runs `alloc_test` and `hello` with it, twice.
+

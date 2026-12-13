@@ -21,7 +21,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 3639 unit tests (3448 warpine + 36 gen_api + 55 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat) + 419 integration tests
+cargo test                                 # 3641 unit tests (3450 warpine + 36 gen_api + 55 lx_link + 16 os2rc + 31 somidl + 6 os2msg + 26 wap + 6 gen_arch + 15 gen_compat) + 420 integration tests
 cargo clippy --all-targets -- -D warnings  # must be clean before every commit (the pre-commit hook runs it)
 systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 -p TasksMax=4096 -- cargo test   # as the hook runs it (ADR-0031); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -82,7 +82,7 @@ cargo run -- --install-desktop-entries     # .WAP packages, installed programs, 
 | `FS_WINDOW` | `0x01840000` | Each thread's TIB; selector `0x18`'s base (ADR-0110); low 64 KB not present (NULL traps) |
 | `RING0_WINDOW` | `0x01841000` | Each thread's TSS (`TSS_SEL`) and ring-0 stack (ADR-0113) |
 | `PAGING_ARENA_BASE` – `_END` | `0x01842000` – `0x02000000` | Supervisor-only: 495 threads' paging blocks (4 pages each: directory, TLM table, thread-local page, ring-0 page with the TSS; ADR-0131); the last 6 MB large pages |
-| `DYNAMIC_ALLOC_BASE` | `0x02000000` | Allocations, up to `DYNAMIC_ALLOC_END` (`0x09800000`, 120 MB) |
+| `DYNAMIC_ALLOC_BASE` | `0x02000000` | Allocations, up to `DYNAMIC_ALLOC_END` (`0x09800000`, 120 MB); with `WARPINE_ASLR=1` they start a random page up to 16 MB higher (ADR-0125 addendum) |
 | `PAGING_HIGH_BASE` | `0x09800000` (56 MB) | Supervisor-only large pages: 3584 more paging blocks, taken from the allocator (4096 threads a process, ADR-0115 2026-12-08 addendum) |
 | `PDPT_AREA_BASE` | `0x0D000000` (16 MB) | Supervisor-only: each thread's PDPT in a page of its own, 4096 (ADR-0131 addendum) |
 | `SHARED_ARENA_BASE` | `0x0E000000` | The session's shared arena (32 MB); pages present only for blocks the process holds |
