@@ -208,6 +208,9 @@ SOM_Scope BOOL SOMLINK wppg_wpQueryProgDetails( WPProgram *somSelf, PPROGDETAILS
     pProgDetails->Length = sizeof( PROGDETAILS );
     pProgDetails->progt.progc = _progc;
     pProgDetails->progt.fbVisible = SHE_VISIBLE;
+    /* Its start state (MINIMIZED / MAXIMIZED), as WinStartApp takes it. */
+    if( _startFlags & PGM_MINIMIZED ) pProgDetails->swpInitial.fl = SWP_MINIMIZE;
+    else if( _startFlags & PGM_MAXIMIZED ) pProgDetails->swpInitial.fl = SWP_MAXIMIZE;
     p = (char *)( pProgDetails + 1 );
 #define PUT( field, s ) do { if( s ) { pProgDetails->field = p; strcpy( p, s ); p += strlen( s ) + 1; } } while( 0 )
     PUT( pszTitle, title );
@@ -229,6 +232,9 @@ SOM_Scope BOOL SOMLINK wppg_wpSetProgDetails( WPProgram *somSelf, PPROGDETAILS p
     if( !pProgDetails ) return( FALSE );
     if( pProgDetails->pszTitle && *pProgDetails->pszTitle && !_wpSetTitle( somSelf, pProgDetails->pszTitle ) ) return( FALSE );
     _progc = pProgDetails->progt.progc;
+    _startFlags &= ~( PGM_MINIMIZED | PGM_MAXIMIZED );
+    if( pProgDetails->swpInitial.fl & SWP_MINIMIZE ) _startFlags |= PGM_MINIMIZED;
+    else if( pProgDetails->swpInitial.fl & SWP_MAXIMIZE ) _startFlags |= PGM_MAXIMIZED;
     if( !set_string( &_exe, pProgDetails->pszExecutable ) || !set_string( &_params, pProgDetails->pszParameters )
         || !set_string( &_startDir, pProgDetails->pszStartupDir ) || !set_env( somThis, pProgDetails->pszEnvironment ) )
         return( FALSE );
@@ -530,6 +536,10 @@ SOM_Scope void SOMLINK wppg_wpUnInitData( WPProgram *somSelf )
 SOM_Scope BOOL SOMLINK wppg_wpAddSettingsPages( WPProgram *somSelf, HWND hwndNotebook )
 {
     BOOL ok = WPProgram_parent_WPAbstract_wpAddSettingsPages( somSelf, hwndNotebook );
+    /* Inserted first, so they show in the order Program, Session,
+     * Association (round six). */
+    ok = wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_ASSOC ) != 0 && ok;
+    ok = wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_SESSION ) != 0 && ok;
     return( _wpAddProgramPage( somSelf, hwndNotebook ) != 0 && ok );
 }
 

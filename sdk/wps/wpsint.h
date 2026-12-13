@@ -234,7 +234,9 @@ void wrp_wps_close_pickers( WPObject *obj );
 #define WRP_PAGE_FILE3   6UL
 #define WRP_PAGE_DISK    7UL
 #define WRP_PAGE_PACKAGE 8UL
-#define WRP_PAGE_KINDS   9
+#define WRP_PAGE_SESSION 9UL
+#define WRP_PAGE_ASSOC   10UL
+#define WRP_PAGE_KINDS   11
 HWND  wrp_wps_open_settings( WPObject *obj );
 ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi );
 ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind );
@@ -361,6 +363,8 @@ const char *wrp_wps_file_icon_name( const char *name );
 /* The icon name of the first predefined type among `types` (.TYPE's
  * values, '\n' between them), or NULL. */
 const char *wrp_wps_type_icon_name( const char *types );
+/* The predefined .TYPE values, the i-th (NULL past the last). */
+const char *wrp_wps_known_type( ULONG i );
 
 /* Warpine Application Packages (ADR-0165, step 5). */
 /* Whether `file` names a package: its extension is .WAP. */

@@ -95,6 +95,25 @@
 #define ID_PKG_PROGRAM    532
 #define ID_PKG_SIGNER     533
 #define ID_FILE_SYSTEM    524
+/* The Session page (round six): the session type and the start state. */
+#define ID_SES_PM         700
+#define ID_SES_WINDOW     701
+#define ID_SES_FULL       702
+#define ID_SES_NORMAL     710
+#define ID_SES_MIN        711
+#define ID_SES_MAX        712
+/* The Association page: the types available and the program's, the
+ * name filter typed and the program's filters. */
+#define ID_ASC_ALL        800
+#define ID_ASC_TYPES      801
+#define ID_ASC_TYPE_ADD   802
+#define ID_ASC_TYPE_DEL   803
+#define ID_ASC_FILTER     804
+#define ID_ASC_FILTERS    805
+#define ID_ASC_FILTER_ADD 806
+#define ID_ASC_FILTER_DEL 807
+/* A list's height on the Association page, in rows. */
+#define ASSOC_LIST_ROWS   4
 /* The longest subject (TODO(unverified): Warpine's bound). */
 #define SUBJECT_MAX       40
 
@@ -118,6 +137,10 @@ static const struct { PSZ name; ULONG help; } kinds[WRP_PAGE_KINDS] = {
     { NULL,      WRP_WPS_HELP_PAGE_FILE },   /* minor, under its tab */
     { "Details", WRP_WPS_HELP_PAGE_DISK },
     { "Package", WRP_WPS_HELP_PAGE_PACKAGE },
+    /* A program's Session and Association pages (round six): the Program
+     * page's panel, which tells of them (Warpine's choice). */
+    { "Session", WRP_WPS_HELP_PAGE_PROGRAM },
+    { "Association", WRP_WPS_HELP_PAGE_PROGRAM },
 };
 
 /* ---- The views' frames: button appearance and minimize behaviour ---- */
@@ -456,6 +479,102 @@ static void set_prog( WPProgram *pgm, ULONG id, PSZ text )
     SOMFree( pd );
 }
 
+/* ---- The Session page ---- */
+
+/* The session type's and start state's buttons from the program. */
+static void session_checks( HWND page, WPProgram *pgm )
+{
+    PPROGDETAILS pd = prog_details( pgm );
+    ULONG        type = pd ? pd->progt.progc : PROG_DEFAULT, fl = pd ? pd->swpInitial.fl : 0;
+    if( pd ) SOMFree( pd );
+    check( page, ID_SES_PM, type == PROG_PM || type == PROG_DEFAULT );
+    check( page, ID_SES_WINDOW, type == PROG_WINDOWABLEVIO );
+    check( page, ID_SES_FULL, type == PROG_FULLSCREEN );
+    check( page, ID_SES_MIN, ( fl & SWP_MINIMIZE ) != 0 );
+    check( page, ID_SES_MAX, ( fl & SWP_MAXIMIZE ) != 0 );
+    check( page, ID_SES_NORMAL, !( fl & ( SWP_MINIMIZE | SWP_MAXIMIZE ) ) );
+}
+
+/* The program's session type (`type`, a PROG_* value) or start state
+ * (`fl`, SWP_MINIMIZE / SWP_MAXIMIZE / 0) changed; SESSION_KEEP keeps the
+ * other. */
+#define SESSION_KEEP ( (ULONG)~0U )
+static void set_session( WPProgram *pgm, ULONG type, ULONG fl )
+{
+    PPROGDETAILS pd = prog_details( pgm );
+    if( !pd ) return;
+    if( type != SESSION_KEEP ) pd->progt.progc = type;
+    if( fl != SESSION_KEEP ) pd->swpInitial.fl = fl;
+    _wpSetProgDetails( pgm, pd );
+    SOMFree( pd );
+}
+
+/* ---- The Association page ---- */
+
+/* List `id`'s items from the comma-separated `items`. */
+static void fill_list( HWND page, ULONG id, PSZ items )
+{
+    char        one[PAGE_TEXT_MAX];
+    const char *at = items ? items : "";
+    WinSendDlgItemMsg( page, id, LM_DELETEALL, 0, 0 );
+    while( *at ) {
+        const char *end = strchr( at, ',' );
+        size_t      n = end ? (size_t)( end - at ) : strlen( at );
+        if( n && n < sizeof( one ) ) {
+            memcpy( one, at, n );
+            one[n] = '\0';
+            WinSendDlgItemMsg( page, id, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( one ) );
+        }
+        at = end ? end + 1 : at + n;
+    }
+}
+
+/* List `id`'s items joined with commas into `out` (`cap` bytes); FALSE
+ * when they do not fit. */
+static BOOL join_list( HWND page, ULONG id, char *out, size_t cap )
+{
+    LONG   i, n = LONGFROMMR( WinSendDlgItemMsg( page, id, LM_QUERYITEMCOUNT, 0, 0 ) );
+    size_t len = 0;
+    out[0] = '\0';
+    for( i = 0; i < n; i++ ) {
+        char   one[PAGE_TEXT_MAX];
+        size_t k;
+        one[0] = '\0';
+        WinSendDlgItemMsg( page, id, LM_QUERYITEMTEXT, MPFROM2SHORT( (SHORT)i, sizeof( one ) ), MPFROMP( one ) );
+        k = strlen( one );
+        if( len + k + 2 > cap ) return( FALSE );
+        if( len ) out[len++] = ',';
+        memcpy( out + len, one, k + 1 );
+        len += k;
+    }
+    return( TRUE );
+}
+
+/* Whether list `id` holds `text`. */
+static BOOL list_has( HWND page, ULONG id, const char *text )
+{
+    SHORT at = (SHORT)SHORT1FROMMR(
+        WinSendDlgItemMsg( page, id, LM_SEARCHSTRING, MPFROM2SHORT( LSS_CASESENSITIVE, LIT_FIRST ), MPFROMP( text ) ) );
+    return( at != (SHORT)LIT_NONE );
+}
+
+/* The program's types and filters as the page's lists hold them. */
+static void store_assoc( HWND page, WPProgram *pgm )
+{
+    char v[PAGE_TEXT_MAX];
+    if( join_list( page, ID_ASC_TYPES, v, sizeof( v ) ) ) _wpSetAssociationType( pgm, v );
+    if( join_list( page, ID_ASC_FILTERS, v, sizeof( v ) ) ) _wpSetAssociationFilter( pgm, v );
+}
+
+/* A list ASSOC_LIST_ROWS rows high at `x`, `cx` wide, its label above. */
+static void list_box( HWND page, LONG *y, LONG x, LONG cx, PSZ label, ULONG id )
+{
+    *y -= LABEL_CY;
+    control( page, WC_STATIC, label, SS_TEXT | DT_LEFT | DT_VCENTER, x, *y, cx, LABEL_CY, 0 );
+    *y -= ASSOC_LIST_ROWS * ROW_CY;
+    control( page, WC_LISTBOX, "", 0, x, *y, cx, ASSOC_LIST_ROWS * ROW_CY, id );
+}
+
 static void fill_sort( HWND page, WPFolder *folder )
 {
     ULONG index;
@@ -719,6 +838,51 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         WinSetDlgItemText( page, ID_PGM_DIR, p->text[2] );
         break;
     }
+    case WRP_PAGE_SESSION: {
+        PPROGDETAILS pd = prog_details( (WPProgram *)obj );
+        top = y;
+        radio( page, &y, cx, "OS/2 Presentation Manager program", ID_SES_PM );
+        radio( page, &y, cx, "OS/2 window", ID_SES_WINDOW );
+        radio( page, &y, cx, "OS/2 full screen", ID_SES_FULL );
+        group( page, top, &y, cx, "Session type" );
+        top = y;
+        radio( page, &y, cx, "Start as opened", ID_SES_NORMAL );
+        radio( page, &y, cx, "Start minimized", ID_SES_MIN );
+        radio( page, &y, cx, "Start maximized", ID_SES_MAX );
+        group( page, top, &y, cx, "Start" );
+        p->value[0] = pd ? pd->progt.progc : PROG_DEFAULT;
+        p->value[1] = pd ? pd->swpInitial.fl & ( SWP_MINIMIZE | SWP_MAXIMIZE ) : 0;
+        if( pd ) SOMFree( pd );
+        session_checks( page, (WPProgram *)obj );
+        break;
+    }
+    case WRP_PAGE_ASSOC: {
+        LONG        half = ( cx - 3 * MARGIN ) / 2, row;
+        ULONG       i;
+        const char *t;
+        PSZ         types = _wpQueryAssociationType( (WPProgram *)obj );
+        PSZ         filters = _wpQueryAssociationFilter( (WPProgram *)obj );
+        row = y;
+        list_box( page, &y, MARGIN, half, "Available types:", ID_ASC_ALL );
+        y = row;
+        list_box( page, &y, 2 * MARGIN + half, half, "Current types:", ID_ASC_TYPES );
+        y -= ROW_CY + MARGIN / 2;
+        control( page, WC_BUTTON, "Add", BS_PUSHBUTTON, MARGIN, y, half, ROW_CY, ID_ASC_TYPE_ADD );
+        control( page, WC_BUTTON, "Remove", BS_PUSHBUTTON, 2 * MARGIN + half, y, half, ROW_CY, ID_ASC_TYPE_DEL );
+        y -= GROUP_GAP;
+        entry( page, &y, cx, "New name filter:", ID_ASC_FILTER, CCHMAXPATH - 1 );
+        list_box( page, &y, MARGIN, cx - 2 * MARGIN, "Current names:", ID_ASC_FILTERS );
+        y -= ROW_CY + MARGIN / 2;
+        control( page, WC_BUTTON, "Add", BS_PUSHBUTTON, MARGIN, y, half, ROW_CY, ID_ASC_FILTER_ADD );
+        control( page, WC_BUTTON, "Remove", BS_PUSHBUTTON, 2 * MARGIN + half, y, half, ROW_CY, ID_ASC_FILTER_DEL );
+        for( i = 0; ( t = wrp_wps_known_type( i ) ) != NULL; i++ )
+            WinSendDlgItemMsg( page, ID_ASC_ALL, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( t ) );
+        strncpy( p->text[0], types ? types : "", PAGE_TEXT_MAX - 1 );
+        strncpy( p->text[1], filters ? filters : "", PAGE_TEXT_MAX - 1 );
+        fill_list( page, ID_ASC_TYPES, p->text[0] );
+        fill_list( page, ID_ASC_FILTERS, p->text[1] );
+        break;
+    }
     case WRP_PAGE_SORT: {
         PSZ   titles[WRP_WPS_SORT_FIELDS_MAX];
         ULONG n = wrp_wps_sort_fields( titles, NULL, WRP_WPS_SORT_FIELDS_MAX ), i;
@@ -789,6 +953,19 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
         wrp_wps_set_folder_sort( (WPFolder *)obj, undo ? p->value[0] : 0, undo ? (BOOL)p->value[1] : FALSE );
         fill_sort( page, (WPFolder *)obj );
         break;
+    case WRP_PAGE_SESSION:
+        /* Default: the session the program asks for, started as it
+         * opens. */
+        set_session( (WPProgram *)obj, undo ? p->value[0] : PROG_DEFAULT, undo ? p->value[1] : 0 );
+        session_checks( page, (WPProgram *)obj );
+        break;
+    case WRP_PAGE_ASSOC:
+        /* Default: associated with nothing. */
+        _wpSetAssociationType( (WPProgram *)obj, undo ? p->text[0] : (PSZ)"" );
+        _wpSetAssociationFilter( (WPProgram *)obj, undo ? p->text[1] : (PSZ)"" );
+        fill_list( page, ID_ASC_TYPES, undo ? p->text[0] : (PSZ)"" );
+        fill_list( page, ID_ASC_FILTERS, undo ? p->text[1] : (PSZ)"" );
+        break;
     }
 }
 
@@ -842,6 +1019,52 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
         WinQueryDlgItemText( page, id, sizeof( text ), text );
         set_prog( (WPProgram *)obj, id, text );
         break;
+    case WRP_PAGE_SESSION:
+        if( code != BN_CLICKED ) return;
+        switch( id ) {
+        case ID_SES_PM:     set_session( (WPProgram *)obj, PROG_PM, SESSION_KEEP ); break;
+        case ID_SES_WINDOW: set_session( (WPProgram *)obj, PROG_WINDOWABLEVIO, SESSION_KEEP ); break;
+        case ID_SES_FULL:   set_session( (WPProgram *)obj, PROG_FULLSCREEN, SESSION_KEEP ); break;
+        case ID_SES_NORMAL: set_session( (WPProgram *)obj, SESSION_KEEP, 0 ); break;
+        case ID_SES_MIN:    set_session( (WPProgram *)obj, SESSION_KEEP, SWP_MINIMIZE ); break;
+        case ID_SES_MAX:    set_session( (WPProgram *)obj, SESSION_KEEP, SWP_MAXIMIZE ); break;
+        default:            return;
+        }
+        session_checks( page, (WPProgram *)obj );
+        break;
+    case WRP_PAGE_ASSOC: {
+        SHORT sel;
+        ULONG list;
+        if( code != BN_CLICKED ) return;
+        switch( id ) {
+        case ID_ASC_TYPE_ADD:
+            sel = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, ID_ASC_ALL, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+            if( sel == (SHORT)LIT_NONE ) return;
+            text[0] = '\0';
+            WinSendDlgItemMsg( page, ID_ASC_ALL, LM_QUERYITEMTEXT, MPFROM2SHORT( sel, sizeof( text ) ), MPFROMP( text ) );
+            if( !text[0] || list_has( page, ID_ASC_TYPES, text ) ) return;
+            WinSendDlgItemMsg( page, ID_ASC_TYPES, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( text ) );
+            break;
+        case ID_ASC_TYPE_DEL:
+        case ID_ASC_FILTER_DEL:
+            list = id == ID_ASC_TYPE_DEL ? ID_ASC_TYPES : ID_ASC_FILTERS;
+            sel = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, list, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) );
+            if( sel == (SHORT)LIT_NONE ) return;
+            WinSendDlgItemMsg( page, list, LM_DELETEITEM, MPFROMSHORT( sel ), 0 );
+            break;
+        case ID_ASC_FILTER_ADD:
+            WinQueryDlgItemText( page, ID_ASC_FILTER, sizeof( text ), text );
+            /* A filter holds no comma: the list's separator. */
+            if( !text[0] || strchr( text, ',' ) || list_has( page, ID_ASC_FILTERS, text ) ) return;
+            WinSendDlgItemMsg( page, ID_ASC_FILTERS, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( text ) );
+            WinSetDlgItemText( page, ID_ASC_FILTER, "" );
+            break;
+        default:
+            return;
+        }
+        store_assoc( page, (WPProgram *)obj );
+        break;
+    }
     case WRP_PAGE_SORT: {
         ULONG index;
         BOOL  always;
@@ -872,6 +1095,9 @@ static MRESULT EXPENTRY page_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
     case WM_COMMAND:
         if( p && ( SHORT1FROMMP( mp1 ) == WPSETTINGS_UNDO || SHORT1FROMMP( mp1 ) == WPSETTINGS_DEFAULT ) ) {
             reset_page( hwnd, p, SHORT1FROMMP( mp1 ) == WPSETTINGS_UNDO );
+        } else if( p && p->kind == WRP_PAGE_ASSOC ) {
+            /* The Association page's push buttons (Add, Remove). */
+            page_control( hwnd, p, SHORT1FROMMP( mp1 ), BN_CLICKED );
         }
         return( 0 );
     case WM_PAINT: {

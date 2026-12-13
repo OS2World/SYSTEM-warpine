@@ -5,9 +5,8 @@
 // parameters, start-up directory, environment and session type; opening it
 // (OPEN_RUNNING, its default view) starts the program (WinStartApp).
 // The methods are the Workplace Shell Programming Reference's; the release
-// order and instance data are Warpine's own. The settings pages and
-// associations' use come later; the Program settings page is there
-// (ADR-0144).
+// order and instance data are Warpine's own. Its settings pages are
+// Program, Session and Association (ADR-0144 and its 2026-12-13 addendum).
 #ifndef wppgm_idl
 #define wppgm_idl
 

@@ -2678,6 +2678,32 @@ static void own_page_checks( HAB hab )
     _wpFree( note );
 }
 
+/* wpQueryAssociatedProgram's *pulHowMatched: 2 by type, 1 by a name
+ * filter (the Workplace Shell Reference). */
+static void assoc_match_checks( void )
+{
+    WPProgram *by_type = (WPProgram *)_wpclsNew( _WPProgram, "Assoc by type",
+                                                 "EXENAME=C:\\T.EXE;ASSOCTYPE=COBOL Code", NULL, FALSE );
+    WPProgram *by_name = (WPProgram *)_wpclsNew( _WPProgram, "Assoc by name",
+                                                 "EXENAME=C:\\N.EXE;ASSOCFILTER=*.WPSASSOC", NULL, FALSE );
+    WPObject  *typed, *named, *prog;
+    ULONG      how = 0;
+    make_file( "ASSOC1.C", "x" );
+    make_file( "ASSOC2.WPSASSOC", "x" );
+    typed = _wpclsQueryObjectFromPath( _WPFileSystem, "ASSOC1.C" );
+    named = _wpclsQueryObjectFromPath( _WPFileSystem, "ASSOC2.WPSASSOC" );
+    if( typed ) _wpSetType( (WPFileSystem *)typed, "COBOL Code", NULL );
+    prog = typed ? _wpQueryAssociatedProgram( (WPDataFile *)typed, OPEN_DEFAULT, &how, NULL, 0, (PSZ)-1 ) : NULL;
+    check( "wpQueryAssociatedProgram: matched by type (*pulHowMatched 2)", prog == (WPObject *)by_type && how == 2 );
+    how = 0;
+    prog = named ? _wpQueryAssociatedProgram( (WPDataFile *)named, OPEN_DEFAULT, &how, NULL, 0, (PSZ)-1 ) : NULL;
+    check( "wpQueryAssociatedProgram: matched by a name filter (*pulHowMatched 1)", prog == (WPObject *)by_name && how == 1 );
+    if( typed ) { _wpUnlockObject( typed ); _wpDelete( typed, 0 ); }
+    if( named ) { _wpUnlockObject( named ); _wpDelete( named, 0 ); }
+    if( by_type ) _wpFree( (WPObject *)by_type );
+    if( by_name ) _wpFree( (WPObject *)by_name );
+}
+
 /* The Program page above WPObject's. */
 static void program_page_checks( HAB hab )
 {
@@ -2690,8 +2716,9 @@ static void program_page_checks( HAB hab )
     if( !prog ) { check( "settings: a program", FALSE ); return; }
     frame = _wpViewObject( prog, NULLHANDLE, OPEN_SETTINGS, 0 );
     nb = frame ? notebook_of( frame ) : NULLHANDLE;
-    check( "WPProgram: Program, Window and General pages",
-           nb && pages( nb ) == 3 && tab_is( nb, 0, "Program" ) && tab_is( nb, 1, "Window" ) && tab_is( nb, 2, "General" ) );
+    check( "WPProgram: Program, Session, Association, Window and General pages",
+           nb && pages( nb ) == 5 && tab_is( nb, 0, "Program" ) && tab_is( nb, 1, "Session" )
+           && tab_is( nb, 2, "Association" ) && tab_is( nb, 3, "Window" ) && tab_is( nb, 4, "General" ) );
     page = nb ? page_window( nb, 0 ) : NULLHANDLE;
     exe[0] = '\0';
     if( page ) WinQueryDlgItemText( page, 300, sizeof( exe ), exe );
@@ -2709,8 +2736,45 @@ static void program_page_checks( HAB hab )
     check( "Program page: Undo",
            _wpQueryProgDetails( prog, pd, &cb ) && pd->pszParameters && strcmp( pd->pszParameters, "-a" ) == 0
            && pd->pszStartupDir && strcmp( pd->pszStartupDir, "C:\\" ) == 0 );
+    /* The Session page (round six): the session type and start state. */
+    page = nb ? page_window( nb, 1 ) : NULLHANDLE;
+    if( page ) {
+        WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 701, BN_CLICKED ), 0 );
+        WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( 712, BN_CLICKED ), 0 );
+        pump( hab );
+    }
+    cb = sizeof( buf );
+    check( "Session page: an OS/2 window, started maximized",
+           _wpQueryProgDetails( prog, pd, &cb ) && pd->progt.progc == PROG_WINDOWABLEVIO
+           && ( pd->swpInitial.fl & SWP_MAXIMIZE ) != 0 );
+    if( nb ) { WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 1 ) ), 0 ); press( hab, nb, WPSETTINGS_DEFAULT ); }
+    cb = sizeof( buf );
+    check( "Session page: Default, the program's own session, started as opened",
+           _wpQueryProgDetails( prog, pd, &cb ) && pd->progt.progc == PROG_DEFAULT
+           && !( pd->swpInitial.fl & ( SWP_MINIMIZE | SWP_MAXIMIZE ) ) );
+    /* The Association page: a type and a name filter added and removed. */
+    page = nb ? page_window( nb, 2 ) : NULLHANDLE;
+    if( page ) {
+        WinSendDlgItemMsg( page, 800, LM_SELECTITEM, MPFROMSHORT( 0 ), MPFROMSHORT( TRUE ) );
+        command( hab, page, 802 );
+        WinSetDlgItemText( page, 804, "*.TXT" );
+        command( hab, page, 806 );
+        WinSetDlgItemText( page, 804, "*.DOC" );
+        command( hab, page, 806 );
+    }
+    check( "Association page: a type added (ASSOCTYPE)",
+           _wpQueryAssociationType( prog ) && strcmp( _wpQueryAssociationType( prog ), "Plain Text" ) == 0 );
+    check( "Association page: two name filters added (ASSOCFILTER)",
+           _wpQueryAssociationFilter( prog ) && strcmp( _wpQueryAssociationFilter( prog ), "*.TXT,*.DOC" ) == 0 );
+    if( page ) {
+        WinSendDlgItemMsg( page, 805, LM_SELECTITEM, MPFROMSHORT( 0 ), MPFROMSHORT( TRUE ) );
+        command( hab, page, 807 );
+    }
+    check( "Association page: a filter removed",
+           _wpQueryAssociationFilter( prog ) && strcmp( _wpQueryAssociationFilter( prog ), "*.DOC" ) == 0 );
     _wpClose( prog );
     _wpFree( prog );
+    assoc_match_checks();
 }
 
 /* The first record of a view's container. */

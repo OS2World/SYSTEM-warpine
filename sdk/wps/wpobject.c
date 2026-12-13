@@ -1701,6 +1701,11 @@ static const struct { const char *type, *icon; } type_icons[] = {
     { "Resource File", "text-x-generic" },      { "Object Code", "application-x-object" },
 };
 
+const char *wrp_wps_known_type( ULONG i )
+{
+    return( i < sizeof( type_icons ) / sizeof( type_icons[0] ) ? type_icons[i].type : NULL );
+}
+
 const char *wrp_wps_type_icon_name( const char *types )
 {
     const char *at = types;

@@ -90,3 +90,14 @@ The Reference documents the methods, the setup keys and `PAGEINFO`. It does not 
   - Changes are taken as typed or clicked, like the other pages. Undo puts back what the page started with; Default clears the subject and the comments and leaves the flags.
 - **Template**: the General page has a Template check box over `OBJSTYLE_TEMPLATE`; Default clears it.
 - **Warpine's own (unverified)**: the pages' layouts and what goes on which page; the subject's 40-character limit; the dates shown as `YYYY-MM-DD HH:MM:SS`, not in the country's format; `.COMMENTS` written as a one-entry `EAT_MVMT`. Not yet: key phrases and history (`.KEYPHRASES`, `.HISTORY`), the General page's icon editing, and "Page n of m".
+
+## Addendum (2026-12-13): a program's Session and Association pages
+
+- **Session page** (`WRP_PAGE_SESSION`, added by `WPProgram`'s `wpAddSettingsPages` below its Program page): two groups of radio buttons.
+  - **Session type**: OS/2 Presentation Manager program (`PROG_PM`, also shown for `PROG_DEFAULT`), OS/2 window (`PROG_WINDOWABLEVIO`) and OS/2 full screen (`PROG_FULLSCREEN`), the session types Warpine runs; DOS and WIN-OS/2 sessions are not offered.
+  - **Start**: as opened, minimized or maximized.
+  - Both go through `wpQueryProgDetails` / `wpSetProgDetails`: the type is `progt.progc`, the start state `swpInitial.fl` (`SWP_MINIMIZE` / `SWP_MAXIMIZE`), which `WPProgram` keeps as its `MINIMIZED` / `MAXIMIZED` setup flags, so it is saved with the object's state as those keys already were. Default sets `PROG_DEFAULT` and the start as opened.
+- **Association page** (`WRP_PAGE_ASSOC`, below the Session page): "Available types" lists the predefined `.TYPE` values (the table the icons are chosen by, `wrp_wps_known_type`); Add puts the selected one into "Current types", Remove takes the selected one out. A name filter typed in "New name filter" goes into "Current names" by its Add (not one holding a comma, the lists' separator, nor one already there); Remove takes one out. Each change is written at once as the program's `ASSOCTYPE` / `ASSOCFILTER` lists, comma-separated (`wpSetAssociationType` / `wpSetAssociationFilter`), which `wpQueryAssociatedProgram` reads. Default clears both, Undo puts back what the page started with.
+- The pages' push buttons send `WM_COMMAND`, which the page passes to its control handling like the radio buttons' `WM_CONTROL`.
+- **Warpine's own (unverified)**: the pages' layouts, labels and order; the Program page's help panel for both; `PROG_DEFAULT` shown as PM; a type's own types not offered (only the predefined ones); duplicate entries refused.
+- **Not yet**: a data file's explicit associations (the Menu page's, `*pulHowMatched` 0), the DOS and WIN-OS/2 session settings, and `WPProgramFile`.
