@@ -24,19 +24,18 @@ Wait for the final CI run, then do the suggested moves one by one and commit and
    - remove finished items from `doc/TODOs.md`;
    - update the test counts;
    - when the move changes what users see (icons, pointers, controls, a new visible feature), recapture the affected README screenshots with `/snap-screenshots`, look at each, and embed them.
-4. **Verify.**
-   - `cargo clippy --all-targets -- -D warnings`;
+4. **Verify** (clippy and the full suite are left to the pre-commit hook, which runs them in a capped scope on every commit: never run them beforehand as well).
    - `make -C samples`;
    - `OUT_TAG=ci-gcc samples/build_sdk.sh gcc` and `OUT_TAG=ci-clang samples/build_sdk.sh clang`;
    - `gen_api check` / `check-headers` (`gen_arch render` for a new module, `gen_compat render` when APIs change);
-   - the full suite under `systemd-run --user --scope -q -p MemoryMax=24G -p MemorySwapMax=0 -p TasksMax=4096 -- cargo test`;
-   - then `pgrep -c -x warpine` must be 0.
+   - a test you added or changed, alone (`cargo test --test integration NAME`), while you work on it.
 5. **Commit and push.**
    - One Conventional Commit per move, explaining why. A bug found on the way gets its own commit, or is named in the move's message.
    - Stage only that move's files: when two moves touch the same file, commit the first before editing for the second.
    - Never use `--no-verify`, and never override `XDG_RUNTIME_DIR`.
    - Follow the user's rules on attribution lines.
-   - Then `git push`.
+   - A failing hook means the move is not done: fix it and commit again.
+   - After the commit, `pgrep -c -x warpine || true` must be 0; then `git push`.
 6. **Go on with the next move.** If a move turns out blocked (no public source, proprietary IP) or far larger than suggested, do its documented part, record the rest in `doc/TODOs.md`, and go on.
 
 ## 3. At the end

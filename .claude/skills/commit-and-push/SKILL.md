@@ -5,7 +5,7 @@ description: Stage, commit, and push changes to the remote repository with a wel
 
 When committing and pushing changes, always follow these steps:
 
-1. **Run tests and lint** with `cargo test` and `cargo clippy --all-targets -- -D warnings`. Ensure all tests pass and there are zero clippy warnings. If either fails, stop and report the failures to the user — do not proceed with staging or committing until both are clean.
+1. **Do not run the checks beforehand.** The pre-commit hook runs `cargo test`, `cargo clippy --all-targets -- -D warnings` and `cargo deny` in a capped systemd scope on every commit; running them first only repeats the work. If the hook fails, the commit is not made: report the failures to the user and fix them before committing again (never `--no-verify`). After the commit, `pgrep -c -x warpine || true` must be 0.
 
 2. **Stage** all relevant changes with `git add`. Be deliberate — stage only files related to the current topic. Never blindly stage everything with `git add -A` if unrelated changes are present.
 
