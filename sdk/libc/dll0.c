@@ -13,7 +13,11 @@
  * runtimes call; a zero result fails the load. On termination it calls
  * __dll_terminate if defined, the destructors of the DLL's C++ statics
  * (__cxa_atexit with the DLL's __dso_handle, ADR-0103), then the fini
- * arrays in reverse. A DLL can define _DLL_InitTerm itself instead. */
+ * arrays in reverse. A DLL can define _DLL_InitTerm itself instead.
+ *
+ * Built as x86-64 code (`make we`), it is a WE DLL's start-up (ADR-0198):
+ * the same routine, called System V (the module handle in RDI, the flag
+ * in RSI). */
 #include <os2.h>
 
 #include "libc_internal.h"

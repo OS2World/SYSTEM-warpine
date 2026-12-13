@@ -76,6 +76,25 @@ impl LxFile {
         Self::parse_signed(reader, we::WE_SIGNATURE)
     }
 
+    /// Parse an LX or a WE file, whichever it is (`we` tells them
+    /// apart): a DLL, which the loader then holds to its process's width
+    /// (ADR-0198).
+    pub fn parse_any<R: Read + Seek>(mut reader: R) -> io::Result<Self> {
+        let start = reader.stream_position()?;
+        let mut head = [0u8; 64];
+        let got = reader.by_ref().take(64).read(&mut head)?;
+        let at = if got == 64 && head.starts_with(b"MZ") {
+            u64::from(u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]))
+        } else {
+            0
+        };
+        let mut signature = [0u8; 2];
+        reader.seek(SeekFrom::Start(start.saturating_add(at)))?;
+        let is_we = reader.read_exact(&mut signature).is_ok() && signature == we::WE_SIGNATURE;
+        reader.seek(SeekFrom::Start(start))?;
+        Self::parse_signed(reader, if is_we { we::WE_SIGNATURE } else { header::LxHeader::SIGNATURE })
+    }
+
     fn parse_signed<R: Read + Seek>(mut reader: R, signature: [u8; 2]) -> io::Result<Self> {
         // 1. The LX header: where the MZ stub's e_lfanew (0x3C) points, or
         // at the start of a file without a stub (bitwiseworks' LIBCN0.DLL
@@ -617,6 +636,14 @@ mod tests {
         assert!(LxFile::parse_we(Cursor::new(file(b"LX", 0x200))).is_err(), "an LX file is not a WE one");
         assert!(LxFile::parse_we(Cursor::new(file(b"WE", 0))).is_err(), "no extension");
         assert!(LxFile::parse_we(Cursor::new(file(b"WE", 0x204))).is_err(), "a damaged extension");
+        // A DLL of either width (ADR-0198): `parse_any` tells them apart.
+        assert_eq!(LxFile::parse_any(Cursor::new(file(b"WE", 0x200))).expect("a WE file").we, Some(ext));
+        assert!(LxFile::parse_any(Cursor::new(file(b"LX", 0))).expect("an LX file").we.is_none());
+        let mut stubless = file(b"WE", 0x200).split_off(0x80);
+        stubless.truncate(0x300);
+        assert!(LxFile::parse_any(Cursor::new(stubless)).expect("without a stub").we.is_some());
+        assert!(LxFile::parse_any(Cursor::new(file(b"WE", 0x204))).is_err(), "a damaged extension");
+        assert!(LxFile::parse_any(Cursor::new(vec![0u8; 16])).is_err(), "neither");
     }
 
     /// A WE program's unwind object (ADR-0179 decision 6) must be read-only

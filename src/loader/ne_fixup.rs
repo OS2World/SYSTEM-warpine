@@ -198,6 +198,6 @@ mod tests {
         use super::super::constants as c;
         assert_eq!(super::TILE_SIZE, c::TILE_SIZE);
         assert_eq!(super::ldt_selector(0x0012_3456), c::ldt_selector(0x0012_3456));
-        assert_eq!(super::ERROR_BAD_EXE_FORMAT, super::super::ne_dll16::ERROR_BAD_EXE_FORMAT);
+        assert_eq!(super::ERROR_BAD_EXE_FORMAT, super::super::constants::ERROR_BAD_EXE_FORMAT);
     }
 }

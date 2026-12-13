@@ -45,10 +45,9 @@ pub const POINTER_OUT_CALLS: &[&str] = &[
     "DosAllocThreadLocalMemory", "DosScanEnv", "DosReadQueue", "DosPeekQueue",
     "UniCreateUconvObject", "UniUconvToUcs", "UniUconvFromUcs",
     "WrpQueryUnwindTables", "WrpQueryRuntimeBlock",
+    // A WE DLL's entry point (ADR-0198).
+    "DosQueryProcAddr",
 ];
-
-/// Calls that load or reach 32-bit DLLs, which a WE process cannot run.
-pub const LX_MODULE_CALLS: &[&str] = &["DosLoadModule", "DosQueryProcAddr", "DosQueryProcType"];
 
 /// Modules whose calls go to sub-dispatchers that read the stack directly
 /// (`api_dispatch.rs`): not for WE programs yet.
@@ -370,8 +369,9 @@ fn pass(ty: &Ty) -> Option<u8> {
         Ty::Ptr(to) => match to.as_ref() {
             Ty::Void | Ty::Scalar | Ty::Wide | Ty::Struct { same_layout: true } => Some(1),
             Ty::Func => None,
-            // A pointer to a data pointer: the place is 8 bytes.
-            Ty::Ptr(inner) if !matches!(inner.as_ref(), Ty::Func | Ty::Unknown(_)) => Some(3),
+            // A pointer to a data or code pointer: the place is 8 bytes
+            // (code, a WE DLL's entry point, is below 4 GB; ADR-0198).
+            Ty::Ptr(inner) if !matches!(inner.as_ref(), Ty::Unknown(_)) => Some(3),
             Ty::Ptr(_) | Ty::Long | Ty::Struct { same_layout: false } => Some(2),
             Ty::Unknown(_) => None,
         },

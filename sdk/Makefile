@@ -28,8 +28,8 @@ endif
 
 # WE programs (ADR-0180): the same runtime as x86-64 code, built by
 # `make we` into $(OS2_BUILD)/we (setjmp.c and msgstub.c have x86-64
-# versions), but for i386's 64-bit division helpers; its crt0 from the same
-# source.
+# versions), but for i386's 64-bit division helpers; its crt0 and dll0 (WE
+# DLLs' start-up, ADR-0198) from the same sources.
 WE_BUILD       = $(OS2_BUILD)/we
 WE_LIBC_SRCS   = $(filter-out divdi3.c,$(LIBC_SRCS))
 WE_LIBC_OBJS   = $(WE_LIBC_SRCS:%.c=$(WE_BUILD)/%.o)
@@ -51,7 +51,7 @@ $(OS2_LIBC): $(LIBC_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
-we: $(OS2_WE_CRT0) $(OS2_WE_LIBC) $(OS2_WE_LIBCXX)
+we: $(OS2_WE_CRT0) $(OS2_WE_DLL0) $(OS2_WE_LIBC) $(OS2_WE_LIBCXX)
 
 $(WE_BUILD)/%.o: libc/%.c $(HEADERS)
 	@mkdir -p $(WE_BUILD)

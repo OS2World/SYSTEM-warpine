@@ -40,8 +40,6 @@ use std::collections::HashMap;
 /// The spot of the thunk tile an initialization routine returns to
 /// (beside `SIGNAL_RETURN` and `EXIT_LIST_RETURN`).
 pub(crate) const DLL_INIT_RETURN: u16 = 4093;
-/// `ERROR_BAD_EXE_FORMAT`: not a 16-bit DLL.
-pub(crate) const ERROR_BAD_EXE_FORMAT: u32 = 193;
 /// `ERROR_INVALID_ORDINAL`: an import of an entry the DLL lacks.
 const ERROR_INVALID_ORDINAL: u32 = 182;
 const ERROR_PROC_NOT_FOUND: u32 = 127;

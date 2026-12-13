@@ -115,6 +115,10 @@ endif
 OS2_WE_CFLAGS = $(OS2_WE_BASEFLAGS) -nostdinc -isystem $(WARPINE_SDK)/include -isystem $(OS2_BUILD)/include \
                 -isystem $(shell $(CC) -m64 -print-file-name=include)
 OS2_WE_CRT0 = $(OS2_BUILD)/we/crt0.o
+# A WE DLL (ADR-0198): `$(LX_LINK) --we --dll --export A,B $(OS2_WE_DLL0)
+# <objects> $(OS2_WE_LIBC) -o x.dll`; its _DLL_InitTerm, as $(OS2_DLL0)'s,
+# called System V (the module handle in RDI, the flag in RSI).
+OS2_WE_DLL0 = $(OS2_BUILD)/we/dll0.o
 OS2_WE_LIBC = $(OS2_BUILD)/we/libos2c.a
 # C++ for WE programs (ADR-0109 addendum 2026-12-11): the SDK's own C++
 # runtime built as x86-64 code, exceptions unwinding through .eh_frame (in
@@ -136,7 +140,7 @@ OS2_WE_LIBWPS_CHECKED = $(OS2_BUILD)/we/libwps-checked.a
 OS2_WE_LIBSOMIR = $(OS2_BUILD)/we/libsomir.a
 
 ifndef WARPINE_SDK_BUILDING
-$(OS2_WE_CRT0) $(OS2_WE_LIBC) $(OS2_WE_LIBCXX):
+$(OS2_WE_CRT0) $(OS2_WE_DLL0) $(OS2_WE_LIBC) $(OS2_WE_LIBCXX):
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) we
 $(OS2_LIBC) $(OS2_CRT0) $(OS2_DLL0) $(OS2_LIBCXX):
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD)

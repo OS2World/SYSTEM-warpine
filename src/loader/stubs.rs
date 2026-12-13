@@ -465,7 +465,7 @@ impl super::Loader {
         // `load_dll` handles the "already loaded → increment refcount" case internally.
         let result = match self.find_module_file(&name) {
             Some((module, path)) => self.load_dll(&module, &path),
-            None => Err(format!("'{}' not found on host", name)),
+            None => Err(format!("'{}' not found on host", name).into()),
         };
 
         match result {
@@ -493,7 +493,7 @@ impl super::Loader {
                 }
             }
             Err(e) => {
-                log::warn!("DosLoadModule('{}') failed: {}", name, e);
+                log::warn!("DosLoadModule('{}') failed: {}", name, e.message);
                 if psz_fail_name != 0 && cb_fail_name > 0 {
                     let bytes = name.as_bytes();
                     let copy_len = bytes.len().min(cb_fail_name as usize - 1);
@@ -502,7 +502,8 @@ impl super::Loader {
                     self.write_out_bytes(psz_fail_name, &out);
                 }
                 if phmod != 0 { self.write_out::<u32>(phmod, 0); }
-                ApiResult::Normal(ERROR_MOD_NOT_FOUND)
+                // ERROR_BAD_EXE_FORMAT for a DLL of the other width (ADR-0198).
+                ApiResult::Normal(e.rc)
             }
         }
     }

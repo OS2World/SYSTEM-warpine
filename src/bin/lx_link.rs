@@ -363,11 +363,25 @@ mod dll_reader {
             .ok_or_else(|| format!("{source}: not an LX file"))
     }
 
-    /// The module name and the (name, ordinal) exports.
-    pub fn read_exports(data: &[u8], source: &str) -> Result<(String, Vec<(String, u32)>), String> {
+    /// A DLL given as an input: its module name, its (name, ordinal)
+    /// exports, and whether it is a WE DLL (signature `WE`, ADR-0198) or
+    /// an LX one.
+    pub struct DllInput {
+        pub module: String,
+        pub exports: Vec<(String, u32)>,
+        pub we: bool,
+    }
+
+    /// The module name, the (name, ordinal) exports and the width of the
+    /// DLL in `data`: an LX DLL, or a WE one (the same tables, ADR-0179).
+    pub fn read_exports(data: &[u8], source: &str) -> Result<DllInput, String> {
         // After an MZ stub, or at the start of a file without one.
         let lx = if data.starts_with(b"MZ") { u32_at(data, LX_OFFSET_AT, source)? as usize } else { 0 };
-        if data.get(lx..lx + 2) != Some(b"LX") { return Err(format!("{source}: not an LX file")); }
+        let we = match data.get(lx..lx + 2) {
+            Some(b"LX") => false,
+            Some(b"WE") => true,
+            _ => return Err(format!("{source}: not an LX or WE file")),
+        };
         let resident = names(data, lx + u32_at(data, lx + RESIDENT_NAMES, source)? as usize, data.len(), source)?;
         let nr_at = u32_at(data, lx + NONRESIDENT_NAMES, source)? as usize;
         let nr_len = u32_at(data, lx + NONRESIDENT_LEN, source)? as usize;
@@ -376,7 +390,7 @@ mod dll_reader {
             .ok_or_else(|| format!("{source}: no module name"))?;
         let exports = resident.into_iter().chain(nonresident)
             .filter(|(_, o)| *o != 0).map(|(n, o)| (n, u32::from(o))).collect();
-        Ok((module.to_ascii_uppercase(), exports))
+        Ok(DllInput { module: module.to_ascii_uppercase(), exports, we })
     }
 }
 
@@ -2274,7 +2288,16 @@ fn link(parsed: &args::Args, mut def_map: std::collections::HashMap<String, (Str
     let mut spec = lx_writer::Spec::default();
     // Names a DLL input exports become imports from it; an OS/2 API of
     // the same name stays the API.
-    for (module, exports) in std::mem::take(&mut inputs.dlls) {
+    for dll_reader::DllInput { module, exports, we } in std::mem::take(&mut inputs.dlls) {
+        // A WE module imports from WE DLLs only, an LX one from LX DLLs
+        // (ADR-0198): the loader refuses the other width.
+        if we != parsed.we {
+            return Err(if we {
+                format!("{module}: a WE DLL; an LX module cannot import from it (link with --we)")
+            } else {
+                format!("{module}: an LX DLL; a WE module imports from WE DLLs only")
+            });
+        }
         for (name, ordinal) in exports {
             def_map.entry(name).or_insert((module.clone(), ordinal));
         }
@@ -2364,8 +2387,8 @@ pub(crate) struct Inputs {
     members: Vec<elf_reader::ElfObject>,
     /// Resources from .res files, in order.
     resources: Vec<res_reader::ResEntry>,
-    /// DLLs given as inputs: module name and exports.
-    dlls: Vec<(String, Vec<(String, u32)>)>,
+    /// DLLs given as inputs: module name, exports and width.
+    dlls: Vec<dll_reader::DllInput>,
     /// Message files to bind (ADR-0105): file name and bytes.
     messages: Vec<(String, Vec<u8>)>,
 }
@@ -2964,7 +2987,8 @@ VIOCALLS.19   VioWrtTTY\n";
         assert_eq!((u32_at(hdr + 0x18), u32_at(hdr + 0x1C)), (1, 0), "_DLL_InitTerm is the entry");
         assert_eq!((u32_at(hdr + 0x20), u32_at(hdr + 0x24)), (0, 0), "no stack");
 
-        let (module, mut exports) = dll_reader::read_exports(&lx, "mydll.dll").expect("read back");
+        let dll_reader::DllInput { module, mut exports, we } = dll_reader::read_exports(&lx, "mydll.dll").expect("read back");
+        assert!(!we, "an LX DLL");
         exports.sort_by_key(|e| e.1);
         assert_eq!(module, "MYDLL");
         assert_eq!(exports, [("Table".to_string(), 1), ("Answer".to_string(), 3)], "the lowest free ordinal");
@@ -2973,7 +2997,8 @@ VIOCALLS.19   VioWrtTTY\n";
         let mut stubless = lx[hdr..].to_vec();
         let nr = u32::from_le_bytes(stubless[0x88..0x8C].try_into().unwrap());
         if nr != 0 { stubless[0x88..0x8C].copy_from_slice(&(nr - hdr as u32).to_le_bytes()); }
-        let (module2, mut exports2) = dll_reader::read_exports(&stubless, "mydll.dll").expect("read without a stub");
+        let dll_reader::DllInput { module: module2, exports: mut exports2, .. } =
+            dll_reader::read_exports(&stubless, "mydll.dll").expect("read without a stub");
         exports2.sort_by_key(|e| e.1);
         assert_eq!((module2, exports2), (module.clone(), exports.clone()));
 
@@ -2986,6 +3011,61 @@ VIOCALLS.19   VioWrtTTY\n";
         assert_eq!(&lx[et + 9..et + 11], &[1, 0], "ordinal 2 unused");
         assert_eq!(bundle(et + 11), (1, 3, 1, 8), "Answer: object 1, offset 8");
         assert_eq!(lx[et + 20], 0, "the end of the table");
+    }
+
+    /// A WE DLL (ADR-0198): `--we --dll` makes one, signature `WE` behind
+    /// the WE stub, the library flag, no stack object (its extension's
+    /// stack 0), `_DLL_InitTerm` as the entry, its exports read back as a
+    /// WE DLL's; a WE program links it as imports, an LX program does
+    /// not (nor a WE program an LX DLL).
+    #[test]
+    fn a_we_dll_links_and_is_imported_by_we_programs_only() {
+        let dll_object = |machine| {
+            let mut o = ElfObject {
+                name: "d.o".into(),
+                sections: vec![section(".text", SecClass::Code, vec![0x90; 16], vec![]),
+                               section(".data", SecClass::Data, vec![0; 8], vec![])],
+                symbols: vec![sym("_DLL_InitTerm", 0, 0), sym("Answer", 0, 8)],
+                ..Default::default()
+            };
+            o.machine = machine;
+            o
+        };
+        let link_dll = |we: bool, machine| {
+            let mut raw = vec!["lx-link".to_string(), "--dll".into(), "--export".into(), "Answer".into(), "-o".into(), "wedll.dll".into()];
+            if we { raw.push("--we".into()); }
+            let inputs = Inputs { objects: vec![dll_object(machine)], ..Default::default() };
+            super::link(&args::parse_args(&raw), HashMap::new(), inputs).map(|l| l.lx)
+        };
+        let we_dll = link_dll(true, elf_reader::Machine::X86_64).expect("a WE DLL");
+        let lx_dll = link_dll(false, elf_reader::Machine::I386).expect("an LX DLL");
+        let hdr = WE_HEADER_OFFSET as usize;
+        assert_eq!(&we_dll[hdr..hdr + 2], b"WE");
+        let u32_at = |o: usize| u32::from_le_bytes(we_dll[o..o + 4].try_into().unwrap());
+        assert_eq!(u32_at(hdr + 0x10) & 0x8000, 0x8000, "a library");
+        assert_eq!(u32_at(hdr + 0x44), 2, "code and data, no stack");
+        assert_eq!((u32_at(hdr + 0x18), u32_at(hdr + 0x1C)), (1, 0), "_DLL_InitTerm is the entry");
+        let ext = crate::we::WeExtension::read(&mut std::io::Cursor::new(&we_dll), (hdr + LX_HEADER_SIZE as usize) as u64, 2)
+            .expect("its extension");
+        assert_eq!((ext.stack_reserve, ext.stack_commit, ext.unwind_object), (0, 0, 0), "no stack; unwind tables in its data");
+        assert!(link_dll(true, elf_reader::Machine::I386).expect_err("refused").contains("i386"));
+
+        let input = dll_reader::read_exports(&we_dll, "wedll.dll").expect("read back");
+        assert!(input.we && input.module == "WEDLL" && input.exports == [("Answer".to_string(), 1)]);
+        assert!(!dll_reader::read_exports(&lx_dll, "wedll.dll").expect("read back").we);
+
+        let program = |we: bool, dll: &[u8]| {
+            let mut raw = vec!["lx-link".to_string(), "-o".into(), "x.exe".into()];
+            if we { raw.push("--we".into()); }
+            let mut start = start_object(vec![]);
+            start.machine = if we { elf_reader::Machine::X86_64 } else { elf_reader::Machine::I386 };
+            let mut inputs = Inputs { objects: vec![start], ..Default::default() };
+            inputs.dlls.push(dll_reader::read_exports(dll, "wedll.dll").expect("a DLL"));
+            super::link(&args::parse_args(&raw), HashMap::new(), inputs).map(|l| l.lx)
+        };
+        assert!(program(true, &we_dll).is_ok(), "a WE program imports from a WE DLL");
+        assert!(program(false, &we_dll).expect_err("refused").contains("a WE DLL"));
+        assert!(program(true, &lx_dll).expect_err("refused").contains("an LX DLL"));
     }
 
     /// Debug sections (ADR-0102) are joined by name in input order; a

@@ -399,6 +399,10 @@ pub(crate) enum ChainThen {
     /// `WinDeleteLibrary` ran module `hmod`'s `_DLL_InitTerm(hmod, 1)`:
     /// free its pages and return TRUE.
     FreeLibrary { hmod: u32 },
+    /// A WE program's `DosFreeModule` ran module `hmod`'s
+    /// `_DLL_InitTerm(hmod, 1)` (ADR-0198): free its pages and return
+    /// `NO_ERROR`.
+    FreeModule { hmod: u32 },
     /// A handler of RexxStart session `session` returned (`rexxapi.rs`):
     /// give its result to the interpreter and make its next call, or
     /// return from RexxStart.
@@ -638,6 +642,10 @@ impl Loader {
             ChainThen::SomWalkDone { ctrl, obj, result } => ChainEnd::Return(self.som_walk_done(ctrl, obj, result)),
             ChainThen::LoadLibrary { hmod, scratch } => ChainEnd::Return(self.load_library_done(hmod, scratch, chain)),
             ChainThen::FreeLibrary { hmod } => ChainEnd::Return(self.free_library_done(hmod)),
+            ChainThen::FreeModule { hmod } => {
+                self.free_library_done(hmod);
+                ChainEnd::Return(super::constants::NO_ERROR)
+            }
             ChainThen::Rexx { session } => self.rexx_handler_returned(session, chain.last),
             ChainThen::StartProcess => self.start_inits_done(chain),
             ChainThen::SomClassLoaded { id, block, how, first, major, minor } =>

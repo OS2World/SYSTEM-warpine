@@ -2840,6 +2840,11 @@ fn continue_call_chain(
             regs.rip = saved_rip;
             regs.rsp = saved_rsp;
             regs.rax = v as u64;
+            // A WE program's start (ADR-0198): its DLLs initialized, the
+            // entry point gets the registers it started with.
+            if let (super::pm_hook::ChainThen::StartProcess, Some(a)) = (&chain.then, chain.we_args) {
+                (regs.rdi, regs.rsi, regs.rdx, regs.rcx) = (a[0], a[1], a[2], a[3]);
+            }
         }
         ChainEnd::Rerun(ordinal) => {
             // Back at the API thunk with the return address on top of the

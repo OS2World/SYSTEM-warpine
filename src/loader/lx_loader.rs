@@ -16,6 +16,23 @@ use log::{debug, info, warn};
 /// host file (a package, ADR-0165).
 pub(crate) const MAX_DRIVE_MODULE: usize = 64 * 1024 * 1024;
 
+/// Why a DLL did not load: the OS/2 error `DosLoadModule` returns for it
+/// (`ERROR_MOD_NOT_FOUND`, or `ERROR_BAD_EXE_FORMAT` for a DLL of the
+/// other width, ADR-0198) and what the log says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DllLoadError {
+    pub rc: u32,
+    pub message: String,
+}
+
+impl From<String> for DllLoadError {
+    fn from(message: String) -> Self { DllLoadError { rc: ERROR_MOD_NOT_FOUND, message } }
+}
+
+impl std::fmt::Display for DllLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.message) }
+}
+
 /// A reader of a module's file.
 pub(crate) trait ModuleReader: Read + Seek {}
 impl<T: Read + Seek> ModuleReader for T {}
@@ -399,7 +416,7 @@ impl super::Loader {
     /// pages are mapped, fixups applied, and the result registered in `dll_mgr`.
     ///
     /// Returns the HMODULE handle on success.
-    pub(crate) fn load_dll(&self, dll_name: &str, dll_path: &ModuleFile) -> Result<u32, String> {
+    pub(crate) fn load_dll(&self, dll_name: &str, dll_path: &ModuleFile) -> Result<u32, DllLoadError> {
         self.load_dll_impl(dll_name, dll_path, &mut HashSet::new())
     }
 
@@ -422,7 +439,7 @@ impl super::Loader {
         dll_name: &str,
         dll_path: &ModuleFile,
         loading: &mut HashSet<String>,
-    ) -> Result<u32, String> {
+    ) -> Result<u32, DllLoadError> {
         let dll_name_upper = dll_name.to_ascii_uppercase();
 
         // Fast path: already loaded — bump refcount and return existing handle.
@@ -440,8 +457,17 @@ impl super::Loader {
         // 1. Parse the DLL LX file
         let mut file = dll_path.open(&self.shared)
             .map_err(|e| format!("Cannot open DLL '{}': {}", dll_path, e))?;
-        let lx_file = LxFile::parse(&mut file)
+        // An LX or a WE DLL: held to the process's width below.
+        let lx_file = LxFile::parse_any(&mut file)
             .map_err(|e| format!("Failed to parse DLL '{}': {}", dll_path, e))?;
+
+        // A module of the process's width only (ADR-0198): a WE process
+        // loads WE DLLs, a 32-bit or 16-bit one LX DLLs.
+        if lx_file.we.is_some() != self.is_we() {
+            let (dll, process) = if lx_file.we.is_some() { ("a WE DLL", "a 32-bit") } else { ("an LX DLL", "a WE") };
+            return Err(DllLoadError { rc: ERROR_BAD_EXE_FORMAT,
+                message: format!("DLL '{dll_name_upper}' is {dll}: {process} process cannot load it") });
+        }
 
         // Verify it is a library
         if lx_file.header.module_flags & 0x8000 == 0 {
@@ -476,7 +502,7 @@ impl super::Loader {
             };
             let Some(addr) = addr else {
                 self.free_module_objects(object_bases);
-                return Err(format!("Out of guest memory for DLL '{}'", dll_name_upper));
+                return Err(format!("Out of guest memory for DLL '{}'", dll_name_upper).into());
             };
             // Freed with the module only (ADR-0193 rule 3; marked as made),
             // but the program's to change.
@@ -490,7 +516,7 @@ impl super::Loader {
         //    (code review 2026-12-04: each failed attempt lost them).
         if let Err(e) = self.load_dll_pages(&lx_file, &object_bases, &mut file, dll_path) {
             self.free_module_objects(object_bases);
-            return Err(e);
+            return Err(e.into());
         }
 
         // 3.5. Recursively load imported user-DLL dependencies before applying
@@ -503,7 +529,7 @@ impl super::Loader {
         if let Err(e) = self.apply_fixups(&lx_file, &object_bases) {
             loading.remove(&dll_name_upper);
             self.free_module_objects(object_bases);
-            return Err(format!("DLL fixup error for '{}': {}", dll_name_upper, e));
+            return Err(format!("DLL fixup error for '{}': {}", dll_name_upper, e).into());
         }
         // Objects without the write flag are read-only from now on (ADR-0114).
         let objects: Vec<(u32, u32, u32)> = lx_file.object_table.iter().enumerate()
@@ -1366,6 +1392,54 @@ mod tests {
             let dll_mgr = loader.shared.dll_mgr.lock_or_recover();
             assert!(dll_mgr.find_by_handle(h).is_none(), "DLL should be unloaded after second free");
         }
+    }
+
+    /// A DLL of the process's width only (ADR-0198): a WE DLL loads into a
+    /// WE process and is refused by a 32-bit one, an LX DLL the other way
+    /// round, each with ERROR_BAD_EXE_FORMAT (DosLoadModule's code).
+    #[test]
+    fn a_dll_of_the_other_width_is_refused() {
+        use crate::lx::we::{WeExtension, WE_EXTENSION_FIELD};
+        use super::ModuleFile;
+        use super::super::constants::{ERROR_BAD_EXE_FORMAT, ERROR_MOD_NOT_FOUND};
+        // A library without objects: the LX layout, or WE's with its
+        // extension (no stack, as `lx-link --we --dll` writes it).
+        let dll = |sig: &[u8; 2]| {
+            let ext = WeExtension { cpu_level: 1, image_base: 0x10000, stack_reserve: 0, stack_commit: 0, unwind_object: 0 };
+            let mut data = vec![0u8; 1024];
+            data[0] = b'M'; data[1] = b'Z';
+            data[0x3C] = 0x80;
+            data[0x80..0x82].copy_from_slice(sig);
+            data[0x80 + 0x10..0x80 + 0x14].copy_from_slice(&0x8000u32.to_le_bytes()); // a library
+            data[0x80 + 0x40..0x80 + 0x44].copy_from_slice(&0xC4u32.to_le_bytes());
+            if sig == b"WE" {
+                let field = 0x80 + WE_EXTENSION_FIELD as usize;
+                data[field..field + 4].copy_from_slice(&0x200u32.to_le_bytes());
+                data[0x80 + 0x200..0x80 + 0x228].copy_from_slice(&ext.to_bytes());
+            }
+            data
+        };
+        let dir = tempfile::TempDir::new().unwrap();
+        let we_path = dir.path().join("WEDLL.DLL");
+        let lx_path = dir.path().join("LXDLL.DLL");
+        std::fs::write(&we_path, dll(b"WE")).unwrap();
+        std::fs::write(&lx_path, dll(b"LX")).unwrap();
+        let (we_file, lx_file): (ModuleFile, ModuleFile) = (we_path.to_str().unwrap().into(), lx_path.to_str().unwrap().into());
+
+        let lx_process = Loader::new_mock();
+        let e = lx_process.load_dll("WEDLL", &we_file).expect_err("a WE DLL in a 32-bit process");
+        assert_eq!(e.rc, ERROR_BAD_EXE_FORMAT, "{e}");
+        assert!(lx_process.load_dll("LXDLL", &lx_file).is_ok(), "an LX DLL in a 32-bit process");
+
+        let we_process = Loader::new_mock();
+        we_process.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        let e = we_process.load_dll("LXDLL", &lx_file).expect_err("an LX DLL in a WE process");
+        assert_eq!(e.rc, ERROR_BAD_EXE_FORMAT, "{e}");
+        let h = we_process.load_dll("WEDLL", &we_file).expect("a WE DLL in a WE process");
+        assert!(we_process.shared.dll_mgr.lock_or_recover().find_by_handle(h).is_some());
+        // Other failures stay ERROR_MOD_NOT_FOUND.
+        let gone: ModuleFile = dir.path().join("GONE.DLL").to_str().unwrap().into();
+        assert_eq!(we_process.load_dll("GONE", &gone).expect_err("no file").rc, ERROR_MOD_NOT_FOUND);
     }
 
     /// noinit.dll has eip_object == 0 so initterm_addr must be None.

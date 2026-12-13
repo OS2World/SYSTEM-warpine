@@ -1232,6 +1232,10 @@ pub const FSIL_ALLOC: u32 = 1;
 pub const FSIL_VOLSER: u32 = 2;
 pub const ERROR_MOD_NOT_FOUND: u32 = 126;
 pub const ERROR_PROC_NOT_FOUND: u32 = 127;
+/// A module that is no executable of the kind asked for: a damaged one,
+/// or a DLL of the other width (a WE DLL in a 32-bit process, an LX DLL in
+/// a WE one, ADR-0198).
+pub const ERROR_BAD_EXE_FORMAT: u32 = 193;
 pub const ERROR_ENVVAR_NOT_FOUND: u32 = 203;
 pub const ERROR_INIT_ROUTINE_FAILED: u32 = 295;
 /// `DosWriteQueue`: the queue holds as much as it may (bseerr.h).

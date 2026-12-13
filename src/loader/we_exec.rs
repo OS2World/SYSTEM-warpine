@@ -1052,6 +1052,19 @@ impl super::Loader {
         regs.rsi = 0;
         regs.rdx = u64::from(env);
         regs.rcx = u64::from(cmdline);
+        // The WE DLLs the program imports initialize first (ADR-0198): it
+        // starts in WARPINE.6, which calls their _DLL_InitTerm and returns
+        // to the entry point with these registers, as a 32-bit program's
+        // start does with its entry stack.
+        if self.shared.dll_mgr.lock_or_recover().has_pending_init() {
+            let start = rsp - RETURN_ADDRESS_BYTES;
+            if self.guest_write::<u64>(start as u32, entry).is_none() {
+                tracing::error!("the program's stack cannot be written: the program cannot start");
+                std::process::exit(1);
+            }
+            regs.rsp = start;
+            regs.rip = MAGIC_API_BASE + u64::from(WARPINE_BASE + WRP_START_PROCESS);
+        }
         vcpu.set_regs(&regs).expect("WE: the vCPU's registers");
         vcpu
     }
@@ -1140,6 +1153,13 @@ impl super::Loader {
                 None => WeCallEnd::Continue,
             },
             _ => {}
+        }
+        // WARPINE.6 at a WE program's start (ADR-0198): its WE DLLs'
+        // _DLL_InitTerm calls, then the entry point with the entry
+        // registers (the chain keeps them, `ChainThen::StartProcess`).
+        if ordinal == WARPINE_BASE + WRP_START_PROCESS {
+            let chain = self.dll_init_chain(vcpu_id, super::pm_hook::ChainThen::StartProcess);
+            return self.we_return(vcpu, vcpu_id, ordinal, chain);
         }
         let sub_call = we_subsystem(ordinal);
         let pm_call = we_pm(ordinal);
@@ -1496,6 +1516,23 @@ impl super::Loader {
         WeCallEnd::Continue
     }
 
+    /// A WE DLL's `_DLL_InitTerm` at `addr` (ADR-0198): `DosLoadModule`'s
+    /// initialization (no `object_bases`; the handle then goes to
+    /// `phmod`) or `DosFreeModule`'s termination (its objects freed after
+    /// it), called System V (RDI the module handle, RSI 0 or 1) as the one
+    /// step of a chain, which `vcpu.rs` builds as a WE frame: a 32-bit
+    /// program's `ApiResult::CallGuest` pushes a 32-bit one instead.
+    pub(crate) fn we_init_term_chain(&self, vcpu_id: u32, addr: u32, hmod: u32, phmod: u32, object_bases: Vec<u32>) -> ApiResult {
+        use super::pm_hook::{CallChain, CallStep, ChainThen};
+        let (flag, then) = if object_bases.is_empty() {
+            (0, ChainThen::LoadModule { hmod, phmod })
+        } else {
+            self.shared.dll_mgr.lock_or_recover().pending_free.insert(hmod, object_bases);
+            (1, ChainThen::FreeModule { hmod })
+        };
+        self.start_chain(CallChain::new(vcpu_id, vec![CallStep::hook(addr, vec![hmod, flag], false)], false, then))
+    }
+
     /// The end of a WE call with `result`: its return, or the thread's or
     /// process's end.
     fn we_return(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32, result: ApiResult) -> WeCallEnd {
@@ -1513,6 +1550,9 @@ impl super::Loader {
                 }
                 WeCallEnd::Result(ApiResult::CallChain(chain))
             }
+            // A WE DLL's _DLL_InitTerm (ADR-0198), as a chain.
+            ApiResult::CallGuest { addr, hmod, phmod, object_bases } =>
+                WeCallEnd::Result(self.we_init_term_chain(vcpu_id, addr, hmod, phmod, object_bases)),
             r @ (ApiResult::Callback { .. } | ApiResult::WmCreateCallback { .. } | ApiResult::MinMaxFrame { .. }
                  | ApiResult::DlgRunLoop { .. } | ApiResult::DestroyWindows { .. }) => WeCallEnd::Result(r),
             _ => {
@@ -1527,6 +1567,32 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A WE DLL's `_DLL_InitTerm` (ADR-0198) is one System V step of a
+    /// chain: at `DosLoadModule` with flag 0, the handle written when it
+    /// returns TRUE; at `DosFreeModule` with flag 1, its objects freed
+    /// after it and `NO_ERROR` returned.
+    #[test]
+    fn a_we_dlls_init_term_runs_as_a_chain() {
+        use super::super::pm_hook::{CallStep, ChainEnd, ChainThen};
+        let l = super::super::Loader::new_mock();
+        let phmod = l.shared.mem_mgr.lock_or_recover().alloc(4).expect("memory");
+        let ApiResult::CallChain(mut init) = l.we_init_term_chain(0, 0x0200_1000, 0x1234, phmod, vec![]) else { panic!("a chain") };
+        assert!(matches!(&init.steps[0], CallStep::Guest { proc_addr: 0x0200_1000, args, .. } if args[..2] == [0x1234, 0]), "System V: hmod, 0");
+        assert!(matches!(init.then, ChainThen::LoadModule { hmod: 0x1234, .. }));
+        init.results.push(1);
+        assert!(matches!(l.finish_chain(&init), ChainEnd::Return(0)));
+        assert_eq!(l.guest_read::<u32>(phmod), Some(0x1234), "the handle written");
+
+        let object = l.shared.mem_mgr.lock_or_recover().alloc(0x1000).expect("memory");
+        let ApiResult::CallChain(mut term) = l.we_init_term_chain(0, 0x0200_1000, 0x1234, 0, vec![object]) else { panic!("a chain") };
+        assert!(matches!(&term.steps[0], CallStep::Guest { args, .. } if args[..2] == [0x1234, 1]), "hmod, 1");
+        term.results.push(1);
+        assert!(matches!(l.finish_chain(&term), ChainEnd::Return(0)), "NO_ERROR");
+        assert!(l.shared.dll_mgr.lock_or_recover().pending_free.is_empty());
+        let again = l.shared.mem_mgr.lock_or_recover().alloc(0x1000);
+        assert_eq!(again, Some(object), "its object was freed");
+    }
 
     /// Registers in order, then the stack; pointers whole, values
     /// truncated (their upper halves are undefined in the psABI).

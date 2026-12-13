@@ -1105,8 +1105,7 @@ fn we_calls_source(entries: &[OrdEntry], include_dir: &Path) -> Result<String, S
             .chain(we_calls::classify_som(text, &types)) {
             let Some(entry) = by_name.get(spec.name.as_str()) else { continue };
             if we_calls::STACK_MODULES.contains(&entry.module.as_str()) || we_calls::SOCKET_MODULES.contains(&entry.module.as_str())
-                || we_calls::VCPU_HANDLERS.contains(&spec.name.as_str())
-                || we_calls::LX_MODULE_CALLS.contains(&spec.name.as_str()) {
+                || we_calls::VCPU_HANDLERS.contains(&spec.name.as_str()) {
                 continue;
             }
             let line = format!("    WeCall {{ module: \"{}\", name: \"{}\", ordinal: {}, args: {}, pointers: {:#06b}, null_only: {:#06b}, pointer_outs: {:#06b}, narrow_values: {:#06b}, mparams: {:#06b}, result: WeResult::{:?} }},",
@@ -1790,7 +1789,11 @@ mod tests {
         assert!(source.contains("name: \"DosWrite\", ordinal: 282, args: 4, pointers: 0b1010, null_only: 0b0000, pointer_outs: 0b0000"), "DosWrite's pointers");
         assert!(source.contains("name: \"DosAllocMem\", ordinal: 299, args: 3, pointers: 0b0001, null_only: 0b0000, pointer_outs: 0b0001"), "DosAllocMem's place");
         assert!(source.contains("name: \"WinSendMsg\""), "PM's calls (ADR-0188)");
-        assert!(!source.contains("\"DosLoadModule\""), "no 32-bit DLLs in a WE process");
+        // WE DLLs (ADR-0198): loaded, and their entry points found, which
+        // the call writes as a whole 8-byte pointer.
+        assert!(source.contains("name: \"DosLoadModule\", ordinal: 318, args: 4, pointers: 0b1101"), "DosLoadModule");
+        assert!(source.contains("name: \"DosQueryProcAddr\", ordinal: 321, args: 4, pointers: 0b1100, null_only: 0b0000, pointer_outs: 0b1000"),
+                "DosQueryProcAddr's entry point");
         assert!(source.contains("args: 9, pointers: 0b0000, null_only: 0b1110, pointer_outs: 0b0000") && source.contains("\"DrgDragFiles\""),
                 "DrgDragFiles' tables of names are read: NULL only");
         assert!(!source.contains("\"DosGetInfoBlocks\""), "a handler reading the vCPU is left out");
