@@ -21,6 +21,23 @@ pub const RT_HELPSUBTABLE: u16 = 19;
 pub const HELP_RESOURCE_MARK: u32 = 0xFFFF;
 /// Bytes of one `HELPTABLE` entry.
 pub const HELP_ENTRY_BYTES: usize = 8;
+/// Bytes of one in a WE program's memory (round six W2: the subtable
+/// pointer 8 bytes, 2-byte packed).
+pub const HELP_ENTRY_BYTES_64: usize = 12;
+
+/// A WE program's `HELPTABLE` entry `e` as the 32-bit form
+/// [`parse_table`] reads: its subtable pointer lowered by `lower` (a
+/// resource's `MAKELONG(id, 0xFFFF)` lowers as it is); `None` for one
+/// `lower` refuses.
+pub fn narrow_entry64(e: &[u8; HELP_ENTRY_BYTES_64], lower: impl Fn(u64) -> Option<u32>) -> Option<[u8; HELP_ENTRY_BYTES]> {
+    let p = u64::from_le_bytes([e[2], e[3], e[4], e[5], e[6], e[7], e[8], e[9]]);
+    let low = if p == 0 { 0 } else { lower(p)? };
+    let mut out = [0u8; HELP_ENTRY_BYTES];
+    out[..2].copy_from_slice(&e[..2]);
+    out[2..6].copy_from_slice(&low.to_le_bytes());
+    out[6..].copy_from_slice(&e[10..12]);
+    Some(out)
+}
 /// The most entries read from a table, and the most bytes of a subtable
 /// ("a maximum of 16,000 help subtables … 64K bytes of data", PM
 /// Reference).
@@ -135,4 +152,19 @@ mod tests {
         assert_eq!(subtable_len(2, &field_at), 12);
         assert_eq!(subtable_len(2, &|_| Some(1)), MAX_SUBTABLE_BYTES, "never ending: bounded");
     }
+
+    /// Round six W2: a WE program's 12-byte entry narrows to the 8-byte
+    /// one, its subtable pointer lowered; a refused pointer refuses it.
+    #[test]
+    fn a_we_programs_entry_narrows() {
+        let mut e = [0u8; HELP_ENTRY_BYTES_64];
+        e[..2].copy_from_slice(&100u16.to_le_bytes());
+        e[2..10].copy_from_slice(&0x0002_0000u64.to_le_bytes());
+        e[10..12].copy_from_slice(&7u16.to_le_bytes());
+        let n = narrow_entry64(&e, |p| u32::try_from(p).ok()).expect("narrowed");
+        assert_eq!(parse_table(&n), [HelpItem { window: 100, subtable: 0x0002_0000, extended: 7 }]);
+        e[2..10].copy_from_slice(&0x1_0000_0000u64.to_le_bytes());
+        assert!(narrow_entry64(&e, |p| u32::try_from(p).ok()).is_none());
+    }
+
 }

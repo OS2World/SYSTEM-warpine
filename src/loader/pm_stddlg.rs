@@ -155,13 +155,29 @@ impl StdDialogs {
     pub fn font_mut(&mut self, hwnd: u32) -> Option<&mut super::pm_fontdlg::FontDlgState> {
         match self.dialogs.get_mut(&hwnd) { Some(StdDialog::Font(s)) => Some(s), _ => None }
     }
-    /// Drop the dialogs among destroyed windows `doomed`.
-    pub fn forget_windows(&mut self, doomed: &[u32]) {
+    /// Drop the dialogs among destroyed windows `doomed`; the 32-bit copies
+    /// of WE programs' structures they held, for the caller to free.
+    pub fn forget_windows(&mut self, doomed: &[u32]) -> Vec<u32> {
+        let mut copies = Vec::new();
         for h in doomed {
-            self.dialogs.remove(h);
+            match self.dialogs.remove(h) {
+                Some(StdDialog::File(s)) if s.program.is_some() => copies.push(s.pfiledlg),
+                Some(StdDialog::Font(s)) if s.program.is_some() => copies.push(s.pfontdlg),
+                _ => {}
+            }
             self.pending.remove(h);
             self.in_flight.remove(h);
         }
+        copies
+    }
+
+    /// Whether a dialog holds `copy`, a WE program's structure's 32-bit
+    /// copy (round six W2).
+    pub fn holds_copy(&self, copy: u32) -> bool {
+        self.dialogs.values().any(|d| match d {
+            StdDialog::File(s) => s.program.is_some() && s.pfiledlg == copy,
+            StdDialog::Font(s) => s.program.is_some() && s.pfontdlg == copy,
+        })
     }
     /// Queue `send` for dialog `hwnd`'s procedure.
     pub fn queue(&mut self, hwnd: u32, send: StdSend) {

@@ -3587,7 +3587,9 @@ fn we_vio_kbd_mou_from_gcc_and_clang() {
 /// we_pm_test (ADR-0188): a WE PM program whose window procedure is 64-bit
 /// code called back with System V arguments: WM_CREATE, WinSendMsg's
 /// MPARAMs and MRESULT, a posted message, WM_PAINT with GPI, the message
-/// loop with the 64-bit QMSG, WM_DESTROY. GCC and clang.
+/// loop with the 64-bit QMSG, WM_DESTROY; then (round six W2) WinFileDlg,
+/// WinFontDlg and WinCreateHelpInstance with their 64-bit structures, the
+/// dialogs ended by their 64-bit dialog procedures. GCC and clang.
 #[test]
 fn we_pm_program_from_gcc_and_clang() {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
@@ -3602,7 +3604,7 @@ fn we_pm_program_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_pm_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_pm_test: done 08/08"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_pm_test: done 14/14"), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

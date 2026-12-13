@@ -266,12 +266,70 @@ static CLASSINFO: Layout = Layout { size64: 16, size32: 12, members: &[
     Member::Bytes { at64: 0, at32: 0, len: 4 }, Member::Out64 { at64: 4, at32: 4 }, Member::Bytes { at64: 12, at32: 8, len: 4 },
 ] };
 
+/// `FILEDLG` (`os2/pmstddlg.h`, 2-byte packed; round six W2): its size
+/// and flags, `lReturn` / `lSRC`, seven pointers (the title, OK button,
+/// dialog procedure, initial type and its list, initial drive and its
+/// list), `hMod` and `szFullFile`, the file list's pointer, then its count,
+/// the dialog's id, position and `sEAType`.
+static FILEDLG: Layout = Layout { size64: 360, size32: 328, members: &[
+    Member::Bytes { at64: 0, at32: 0, len: 20 },
+    Member::Pointer { at64: 20, at32: 20 }, Member::Pointer { at64: 28, at32: 24 }, Member::Pointer { at64: 36, at32: 28 },
+    Member::Pointer { at64: 44, at32: 32 }, Member::Pointer { at64: 52, at32: 36 }, Member::Pointer { at64: 60, at32: 40 },
+    Member::Pointer { at64: 68, at32: 44 },
+    Member::Bytes { at64: 76, at32: 48, len: 264 },
+    Member::Pointer { at64: 340, at32: 312 },
+    Member::Bytes { at64: 348, at32: 316, len: 12 },
+] };
+/// Where a 64-bit `FILEDLG`'s `papszFQFilename` lies.
+const FILEDLG_FQ_FILENAME_64: u32 = 340;
+
+/// `FONTDLG` (`os2/pmstddlg.h`, 2-byte packed; round six W2): its size
+/// and presentation spaces, five pointers (the title, preview text, point
+/// size list, dialog procedure, family name), then the rest alike.
+static FONTDLG: Layout = Layout { size64: 188, size32: 168, members: &[
+    Member::Bytes { at64: 0, at32: 0, len: 12 },
+    Member::Pointer { at64: 12, at32: 12 }, Member::Pointer { at64: 20, at32: 16 }, Member::Pointer { at64: 28, at32: 20 },
+    Member::Pointer { at64: 36, at32: 24 }, Member::Pointer { at64: 44, at32: 28 },
+    Member::Bytes { at64: 52, at32: 32, len: 136 },
+] };
+
+/// `HELPINIT` (`os2/pmhelp.h`, 2-byte packed; round six W2): its length,
+/// the return code, the tutorial's name, the help table (a pointer, or a
+/// resource's `MAKELONG(id, 0xFFFF)`, which lowers as it is), the modules'
+/// and ids' words, the window's title, `fShowPanelId`, the libraries.
+static HELPINIT: Layout = Layout { size64: 60, size32: 44, members: &[
+    Member::Length { at64: 0, at32: 0 }, Member::Bytes { at64: 4, at32: 4, len: 4 },
+    Member::Pointer { at64: 8, at32: 8 }, Member::Pointer { at64: 16, at32: 12 },
+    Member::Bytes { at64: 24, at32: 16, len: 16 }, Member::Pointer { at64: 40, at32: 32 },
+    Member::Bytes { at64: 48, at32: 36, len: 4 }, Member::Pointer { at64: 52, at32: 40 },
+] };
+
+/// A structure argument the handler reads at its 64-bit layout itself
+/// (round six W2: a standard dialog keeps its structure past the call,
+/// `Loader::we_narrow_copy`; a help table's entries, `helpmgr.rs`): its
+/// pointer is lowered, nothing converted.
+static WIDE: Layout = Layout { size64: 0, size32: 0, members: &[] };
+
+/// The structures the standard dialogs keep in a 32-bit copy while they
+/// run, widened back at each commit (round six W2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WideStruct { FileDlg, FontDlg }
+
+impl WideStruct {
+    fn layout(self) -> &'static Layout {
+        match self { WideStruct::FileDlg => &FILEDLG, WideStruct::FontDlg => &FONTDLG }
+    }
+
+    /// Its 64-bit size.
+    pub(crate) fn size64(self) -> u32 { self.layout().size64 }
+}
+
 /// The structures this table converts, by name, for the layout test.
 #[cfg(test)]
 static LAYOUTS: &[(&str, &Layout)] = &[("EAOP2", &EAOP2), ("FILELOCKL", &FILELOCKL), ("PRFPROFILE", &PRFPROFILE),
                                        ("LISTIO", &LISTIO), ("LISTIOL", &LISTIOL), ("PROGDETAILS", &PROGDETAILS),
                                        ("PROGTITLE", &PROGTITLE), ("VIOMODEINFO", &VIOMODEINFO), ("VIOPHYSBUF", &VIOPHYSBUF), ("QMSG", &QMSG),
-                                       ("CLASSINFO", &CLASSINFO)];
+                                       ("CLASSINFO", &CLASSINFO), ("FILEDLG", &FILEDLG), ("FONTDLG", &FONTDLG), ("HELPINIT", &HELPINIT)];
 
 /// A structure argument of a call: argument `arg` points at one (or, with
 /// `count`, as many as that argument says) laid out as `layout`; `back`:
@@ -321,6 +379,16 @@ static STRUCT_CALLS: &[(&str, &str, &[StructArg])] = &[
     ("PMWIN", "WinPeekMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: true, levels: None }]),
     ("PMWIN", "WinDispatchMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: false, levels: None }]),
     ("PMWIN", "WinQueryClassInfo", &[StructArg { arg: 2, layout: &CLASSINFO, count: None, back: true, levels: None }]),
+    // The other calls taking a QMSG, and the help manager's and standard
+    // dialogs' structures (round six W2).
+    ("PMWIN", "WinTranslateAccel", &[StructArg { arg: 3, layout: &QMSG, count: None, back: true, levels: None }]),
+    ("PMWIN", "WinGetDlgMsg", &[StructArg { arg: 1, layout: &QMSG, count: None, back: true, levels: None }]),
+    ("PMWIN", "WinCallMsgFilter", &[StructArg { arg: 1, layout: &QMSG, count: None, back: false, levels: None }]),
+    ("HELPMGR", "WinCreateHelpInstance", &[StructArg { arg: 1, layout: &HELPINIT, count: None, back: true, levels: None }]),
+    ("HELPMGR", "WinCreateHelpTable", &[StructArg { arg: 1, layout: &WIDE, count: None, back: false, levels: None }]),
+    ("PMCTLS", "WinFileDlg", &[StructArg { arg: 2, layout: &WIDE, count: None, back: false, levels: None }]),
+    ("PMCTLS", "WinFreeFileDlgList", &[StructArg { arg: 0, layout: &WIDE, count: None, back: false, levels: None }]),
+    ("PMCTLS", "WinFontDlg", &[StructArg { arg: 2, layout: &WIDE, count: None, back: false, levels: None }]),
     // The information calls whose buffer is an EAOP2 at one level (else
     // data laid out alike): FIL_QUERYEASFROMLIST to query, FIL_QUERYEASIZE
     // (level 2) to set.
@@ -1314,6 +1382,44 @@ impl super::Loader {
         result
     }
 
+    /// A WE program's 64-bit structure `w` at `at` as a 32-bit copy in a
+    /// Warpine allocation a standard dialog keeps while it runs (round six
+    /// W2); `None` for one that cannot be read, a pointer above the
+    /// window, or no memory. Freed with [`Self::we_free_copy`].
+    pub(crate) fn we_narrow_copy(&self, w: WideStruct, at: u32) -> Option<u32> {
+        let read = |a: u32, len: usize| self.guest_read_bytes(a, len);
+        let bytes = narrow(&read, &|p| self.we_lower(p), w.layout(), at, 1)?;
+        let copy = self.shared.mem_mgr.lock_or_recover().alloc(bytes.len() as u32)?;
+        if self.guest_write_bytes(copy, &bytes).is_none() {
+            self.we_free_copy(copy);
+            return None;
+        }
+        Some(copy)
+    }
+
+    /// What a standard dialog wrote into its 32-bit copy `copy` widened
+    /// back into the program's structure at `at` (its members but the
+    /// pointers; `papszFQFilename`, a list of Warpine's, is written by the
+    /// dialog itself, `we_write_file_list`).
+    pub(crate) fn we_widen_from(&self, w: WideStruct, at: u32, copy: u32) {
+        let l = w.layout();
+        let (Some(narrow32), Some(mut wide)) = (self.guest_read_bytes(copy, l.size32 as usize),
+                                                self.guest_read_bytes(at, l.size64 as usize)) else { return };
+        widen_back(l, &mut wide, &narrow32);
+        self.write_out_bytes(at, &wide);
+    }
+
+    /// A file dialog's list of chosen files `list` (8-byte pointers) as a
+    /// 64-bit `FILEDLG`'s `papszFQFilename` at `at`, zero-extended.
+    pub(crate) fn we_write_file_list(&self, at: u32, list: u32) {
+        self.write_out::<u64>(at.wrapping_add(FILEDLG_FQ_FILENAME_64), u64::from(list));
+    }
+
+    /// Free a copy [`Self::we_narrow_copy`] made.
+    pub(crate) fn we_free_copy(&self, copy: u32) {
+        self.shared.mem_mgr.lock_or_recover().free_block(copy);
+    }
+
     /// A call with structures laid out for 64-bit code (`STRUCT_CALLS`):
     /// each converted into a 32-bit copy in a Warpine allocation the
     /// handler reads, and what the call wrote copied back, the copies
@@ -1328,7 +1434,8 @@ impl super::Loader {
         };
         for s in structs {
             let at = args[s.arg];
-            if at == 0 { continue; }
+            // Read by the handler at its 64-bit layout (`WIDE`).
+            if at == 0 || std::ptr::eq(s.layout, &WIDE) { continue; }
             if s.levels.is_some_and(|(l, levels)| !levels.contains(&args[l])) { continue; }
             let n = s.count.map_or(1, |c| args[c]);
             // None (a list of none) leaves it to the handler; too many is
@@ -1883,6 +1990,49 @@ mod tests {
         assert!(narrow(&read, &low, &LISTIO, 0, 1).is_none(), "a pointer above 4 GB");
     }
 
+    /// Round six W2: FILEDLG, FONTDLG and HELPINIT narrow to their 32-bit
+    /// layouts (pointers lowered, the rest moved) and back (the pointers
+    /// left as the program had them); HELPINIT's length narrowed to 44.
+    #[test]
+    fn the_dialog_and_help_structures_narrow_and_widen() {
+        let mut fd = vec![0u8; 360];
+        fd[0..4].copy_from_slice(&328u32.to_le_bytes());
+        fd[20..28].copy_from_slice(&0x0003_0000u64.to_le_bytes()); // pszTitle
+        fd[68..76].copy_from_slice(&0x0003_0100u64.to_le_bytes()); // papszIDriveList
+        fd[80..83].copy_from_slice(b"C:\\");
+        fd[352..354].copy_from_slice(&7u16.to_le_bytes()); // usDlgId
+        let read = |_: u32, len: usize| Some(fd[..len].to_vec());
+        let n = narrow(&read, &low, &FILEDLG, 0, 1).expect("narrowed");
+        assert_eq!(n.len(), 328);
+        assert_eq!(&n[20..24], &0x0003_0000u32.to_le_bytes());
+        assert_eq!(&n[44..48], &0x0003_0100u32.to_le_bytes());
+        assert_eq!(&n[52..55], b"C:\\");
+        assert_eq!(&n[320..322], &7u16.to_le_bytes());
+        let mut written = n.clone();
+        written[12..16].copy_from_slice(&1u32.to_le_bytes()); // lReturn
+        written[316..320].copy_from_slice(&2u32.to_le_bytes()); // ulFQFCount
+        let mut back = fd.clone();
+        widen_back(&FILEDLG, &mut back, &written);
+        assert_eq!(&back[12..16], &1u32.to_le_bytes());
+        assert_eq!(&back[348..352], &2u32.to_le_bytes());
+        assert_eq!(&back[20..28], &0x0003_0000u64.to_le_bytes(), "pointers left");
+        let mut font = [0u8; 188];
+        font[44..52].copy_from_slice(&0x0004_0000u64.to_le_bytes()); // pszFamilyname
+        font[52..56].copy_from_slice(&(12u32 << 16).to_le_bytes()); // fxPointSize
+        let read = |_: u32, len: usize| Some(font[..len].to_vec());
+        let n = narrow(&read, &low, &FONTDLG, 0, 1).expect("narrowed");
+        assert_eq!((&n[28..32], &n[32..36]), (&0x0004_0000u32.to_le_bytes()[..], &(12u32 << 16).to_le_bytes()[..]));
+        let mut hi = [0u8; 60];
+        hi[0..4].copy_from_slice(&60u32.to_le_bytes());
+        hi[16..24].copy_from_slice(&0xFFFF_0005u64.to_le_bytes()); // a help-table resource
+        hi[52..60].copy_from_slice(&0x0005_0000u64.to_le_bytes()); // pszHelpLibraryName
+        let read = |_: u32, len: usize| Some(hi[..len].to_vec());
+        let n = narrow(&read, &low, &HELPINIT, 0, 1).expect("narrowed");
+        assert_eq!(&n[0..4], &44u32.to_le_bytes(), "the length narrowed");
+        assert_eq!(&n[12..16], &0xFFFF_0005u32.to_le_bytes(), "a resource mark as it is");
+        assert_eq!(&n[40..44], &0x0005_0000u32.to_le_bytes());
+    }
+
     /// `PROGDETAILS`: its length narrowed to the 32-bit end of what the
     /// 64-bit length covers (the whole 96 bytes: 72, so `WinStartApp`
     /// reads `swpInitial`; up to `pszEnvironment`: 36), its pointers
@@ -1926,6 +2076,17 @@ mod tests {
             ("VIOPHYSBUF", &["pBuf", "cb", "asel"]),
             ("QMSG", &["hwnd", "msg", "mp1", "mp2", "time", "ptl", "reserved"]),
             ("CLASSINFO", &["flClassStyle", "pfnWindowProc", "cbWindowData"]),
+            ("FILEDLG", &["cbSize", "fl", "ulUser", "lReturn", "lSRC", "pszTitle", "pszOKButton", "pfnDlgProc", "pszIType",
+                          "papszITypeList", "pszIDrive", "papszIDriveList", "hMod", "szFullFile", "papszFQFilename",
+                          "ulFQFCount", "usDlgId", "x", "y", "sEAType"]),
+            ("FONTDLG", &["cbSize", "hpsScreen", "hpsPrinter", "pszTitle", "pszPreview", "pszPtSizeList", "pfnDlgProc",
+                          "pszFamilyname", "fxPointSize", "fl", "flFlags", "flType", "flTypeMask", "flStyle", "flStyleMask",
+                          "clrFore", "clrBack", "ulUser", "lReturn", "lSRC", "lEmHeight", "lXHeight", "lExternalLeading",
+                          "hMod", "fAttrs", "sNominalPointSize", "usWeight", "usWidth", "x", "y", "usDlgId", "usFamilyBufLen",
+                          "usReserved"]),
+            ("HELPINIT", &["cb", "ulReturnCode", "pszTutorialName", "phtHelpTable", "hmodHelpTableModule",
+                           "hmodAccelActionBarModule", "idAccelTable", "idActionBar", "pszHelpWindowTitle", "fShowPanelId",
+                           "pszHelpLibraryName"]),
         ];
         let mut c = String::from("#include <os2.h>\n#include <stddef.h>\n#include <stdio.h>\nint main(void) {\n");
         for (s, fields) in members {

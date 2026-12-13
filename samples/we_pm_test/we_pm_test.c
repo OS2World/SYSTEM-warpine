@@ -4,11 +4,17 @@
  * System V arguments. WM_CREATE from WinCreateStdWindow, WinSendMsg with
  * its MPARAMs and MRESULT, a posted message, WM_PAINT drawing with GPI,
  * the message loop with the 64-bit QMSG, WM_DESTROY from
- * WinDestroyWindow. Each check prints an ok / FAIL line through DosWrite,
- * then "done N/M". */
+ * WinDestroyWindow. Then the structures that hold pointers at 64 bits
+ * (round six W2): WinFileDlg with a 64-bit FILEDLG and dialog procedure
+ * (which names a file and presses OK itself), WinFontDlg with a 64-bit
+ * FONTDLG, WinCreateHelpInstance with a 64-bit HELPINIT. Each check prints
+ * an ok / FAIL line through DosWrite, then "done N/M". */
 #define INCL_WIN
 #define INCL_GPI
 #define INCL_DOS
+#define INCL_WINSTDFILE
+#define INCL_WINSTDFONT
+#define INCL_WINHELP
 #include <os2.h>
 #include <string.h>
 
@@ -61,6 +67,70 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     return WinDefWindowProc(hwnd, msg, mp1, mp2);
 }
 
+/* The file dialog's procedure: names the file and presses OK itself. */
+static MRESULT EXPENTRY file_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    if (msg == WM_INITDLG) {
+        WinSetDlgItemText(hwnd, DID_FILENAME_ED, "WEFILE.TXT");
+        WinPostMsg(hwnd, WM_COMMAND, MPFROMSHORT(DID_OK), 0);
+    }
+    return WinDefFileDlgProc(hwnd, msg, mp1, mp2);
+}
+
+/* The font dialog's procedure: presses OK itself. */
+static MRESULT EXPENTRY font_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    if (msg == WM_INITDLG) WinPostMsg(hwnd, WM_COMMAND, MPFROMSHORT(DID_OK), 0);
+    return WinDefFontDlgProc(hwnd, msg, mp1, mp2);
+}
+
+/* WinFileDlg, WinFontDlg and WinCreateHelpInstance with their 64-bit
+ * structures (round six W2). */
+static void structure_checks(HAB hab)
+{
+    FILEDLG fd;
+    FONTDLG fn;
+    HELPINIT hi;
+    HFILE hf;
+    ULONG action, n;
+    HWND help;
+    static char family[64];
+
+    check("FILEDLG, FONTDLG and HELPINIT are 360, 188 and 60 bytes",
+          sizeof(FILEDLG) == 360 && sizeof(FONTDLG) == 188 && sizeof(HELPINIT) == 60);
+    if (DosOpen("C:\\WEFILE.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL) == 0) {
+        DosWrite(hf, "x", 1, &n);
+        DosClose(hf);
+    }
+    memset(&fd, 0, sizeof fd);
+    fd.cbSize = sizeof fd;
+    fd.fl = FDS_OPEN_DIALOG | FDS_CENTER;
+    fd.pszTitle = "Pick a file";
+    fd.pfnDlgProc = file_proc;
+    strcpy(fd.szFullFile, "C:\\*");
+    check("WinFileDlg with a 64-bit FILEDLG", WinFileDlg(HWND_DESKTOP, HWND_DESKTOP, &fd) != NULLHANDLE);
+    check("... OK at its 64-bit lReturn, the file in szFullFile",
+          fd.lReturn == DID_OK && fd.ulFQFCount == 1 && strcmp(fd.szFullFile, "C:\\WEFILE.TXT") == 0);
+    memset(&fn, 0, sizeof fn);
+    fn.cbSize = sizeof fn;
+    fn.fl = FNTS_CENTER;
+    fn.pszFamilyname = family;
+    fn.usFamilyBufLen = sizeof family;
+    fn.fxPointSize = MAKEFIXED(10, 0);
+    fn.pfnDlgProc = font_proc;
+    check("WinFontDlg with a 64-bit FONTDLG", WinFontDlg(HWND_DESKTOP, HWND_DESKTOP, &fn) != NULLHANDLE);
+    check("... OK, the family written through its 8-byte pointer",
+          fn.lReturn == DID_OK && family[0] != 0 && fn.fxPointSize != 0);
+    memset(&hi, 0, sizeof hi);
+    hi.cb = sizeof hi;
+    hi.pszHelpWindowTitle = "WE help";
+    hi.pszHelpLibraryName = "WEHELP.HLP";
+    help = WinCreateHelpInstance(hab, &hi);
+    check("WinCreateHelpInstance with a 64-bit HELPINIT", help != NULLHANDLE && hi.ulReturnCode == 0);
+    if (help) WinDestroyHelpInstance(help);
+}
+
 int main(void)
 {
     HAB hab = WinInitialize(0);
@@ -81,6 +151,7 @@ int main(void)
     check("the posted message through WinGetMsg / WinDispatchMsg", posted_seen == 1);
     check("WM_PAINT drew with GPI", painted >= 1);
     check("WinDestroyWindow calls WM_DESTROY", WinDestroyWindow(frame) && destroyed >= 1);
+    structure_checks(hab);
     WinDestroyMsgQueue(hmq);
     WinTerminate(hab);
     {

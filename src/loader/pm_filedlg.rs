@@ -430,8 +430,12 @@ pub fn layout(fl: u32, ok_text: &str) -> ((i32, i32), Vec<StdControl>) {
 /// A file dialog's state.
 #[derive(Debug, Clone, Default)]
 pub struct FileDlgState {
-    /// The program's `FILEDLG`.
+    /// The program's `FILEDLG`, or Warpine's 32-bit copy of a WE program's
+    /// (`program`).
     pub pfiledlg: u32,
+    /// A WE program's own 64-bit `FILEDLG` (round six W2): the dialog works
+    /// on the copy, widened back into it at each commit.
+    pub program: Option<u32>,
     pub fl: u32,
     /// Codepage of the strings written back.
     pub cp: u32,
@@ -461,13 +465,21 @@ pub struct FileDlgState {
 
 impl Loader {
     /// Strings of a NULL-terminated `PAPSZ` array, at most `max`.
-    fn read_psz_array(&self, papsz: u32, max: usize, cp: u32) -> Vec<String> {
+    /// A WE program's (`wide`) holds 8-byte pointers, lowered (ADR-0187).
+    fn read_psz_array(&self, papsz: u32, max: usize, cp: u32, wide: bool) -> Vec<String> {
         let mut out = Vec::new();
         if papsz == 0 {
             return out;
         }
+        let step = if wide { 8 } else { 4 };
         for i in 0..max as u32 {
-            let Some(p) = papsz.checked_add(4 * i).and_then(|a| self.guest_read::<u32>(a)) else { break };
+            let at = papsz.checked_add(step * i);
+            let entry = if wide {
+                at.and_then(|a| self.guest_read::<u64>(a)).map(|p| if p == 0 { Some(0) } else { self.we_lower(p) })
+            } else {
+                at.and_then(|a| self.guest_read::<u32>(a)).map(Some)
+            };
+            let Some(Some(p)) = entry else { break };
             if p == 0 { break; }
             out.push(self.read_guest_string_cp(p, cp));
         }
@@ -483,6 +495,28 @@ impl Loader {
     /// (`FDS_MODELESS`): the dialog's handle. NULLHANDLE with `lSRC` set
     /// on an error.
     pub(crate) fn win_file_dlg(&self, tid: u32, hwnd_p: u32, hwnd_o: u32, pfild: u32) -> ApiResult {
+        if !(self.is_we() && pfild != 0) { return self.win_file_dlg_at(tid, hwnd_p, hwnd_o, pfild, None); }
+        // A WE program's FILEDLG (round six W2): the dialog works on a
+        // 32-bit copy kept while it runs, widened back at each commit; one
+        // it did not keep (an error) is widened back and freed at once.
+        use super::we_exec::WideStruct;
+        if !self.guest_output_ok(pfild, WideStruct::FileDlg.size64() as usize) {
+            return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
+        }
+        let Some(copy) = self.we_narrow_copy(WideStruct::FileDlg, pfild) else {
+            return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
+        };
+        let r = self.win_file_dlg_at(tid, hwnd_p, hwnd_o, copy, Some(pfild));
+        if !self.shared.window_mgr.lock_or_recover().std_dialogs.holds_copy(copy) {
+            self.we_widen_from(WideStruct::FileDlg, pfild, copy);
+            self.we_free_copy(copy);
+        }
+        r
+    }
+
+    /// [`Self::win_file_dlg`] on the 32-bit `FILEDLG` at `pfild`, a WE
+    /// program's own at `program`.
+    fn win_file_dlg_at(&self, tid: u32, hwnd_p: u32, hwnd_o: u32, pfild: u32, program: Option<u32>) -> ApiResult {
         let Some(fd) = self.guest_read_bytes(pfild, FILEDLG_SIZE).filter(|_| pfild != 0)
             .as_deref().and_then(parse_filedlg) else {
             return ApiResult::Normal(0);
@@ -527,7 +561,7 @@ impl Loader {
             drive = start_drive;
             dir = drive_dir(start_drive);
         }
-        let mut drives: Vec<u8> = self.read_psz_array(fd.papsz_idrive_list, MAX_DRIVES, cp).iter()
+        let mut drives: Vec<u8> = self.read_psz_array(fd.papsz_idrive_list, MAX_DRIVES, cp, program.is_some()).iter()
             .filter_map(|s| drive_letter(s)).filter(|&d| mounted & (1 << d) != 0).collect();
         if drives.is_empty() {
             drives = (0..26u8).filter(|&d| mounted & (1 << d) != 0).collect();
@@ -536,7 +570,7 @@ impl Loader {
             drives.push(drive);
             drives.sort_unstable();
         }
-        let mut types = self.read_psz_array(fd.papsz_itype_list, MAX_TYPES, cp);
+        let mut types = self.read_psz_array(fd.papsz_itype_list, MAX_TYPES, cp, program.is_some());
         let itype = (fd.psz_itype != 0).then(|| self.read_guest_string_cp(fd.psz_itype, cp));
         if let Some(t) = &itype && !types.contains(t) {
             types.insert(0, t.clone());
@@ -571,7 +605,7 @@ impl Loader {
             }
         }
         let state = FileDlgState {
-            pfiledlg: pfild, fl: fd.fl, cp, drive, dir, pattern, types, type_sel, drives,
+            pfiledlg: pfild, program, fl: fd.fl, cp, drive, dir, pattern, types, type_sel, drives,
             accepted: Vec::new(), committed: false, modeless, validating: None, confirm_box: 0,
         };
         // The controls' lists, from the state before it is registered (not
@@ -598,7 +632,8 @@ impl Loader {
         };
         self.std_set_item_text(hwnd, DID_FILENAME_ED, &entry_text);
         let focus = self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd, DID_FILENAME_ED).unwrap_or(0);
-        self.std_dialog_start(hwnd, hmq, focus, pfild, modeless, fd.pfn_dlg_proc)
+        // The program's own structure in QWL_USER and WM_INITDLG.
+        self.std_dialog_start(hwnd, hmq, focus, program.unwrap_or(pfild), modeless, fd.pfn_dlg_proc)
     }
 
     /// Fill the directory and file lists and the path for the dialog's
@@ -1006,26 +1041,41 @@ impl Loader {
         self.write_out::<u32>(p.wrapping_add(FD_LRETURN), result);
         self.write_out::<u32>(p.wrapping_add(FD_LSRC), FDS_SUCCESSFUL);
         if result == DID_CANCEL || files.is_empty() {
+            self.file_dlg_widen(s, None);
             return;
         }
         self.std_write_string(p + FD_SZ_FULL_FILE as u32, CCHMAXPATH, &files[0], s.cp);
         self.write_out::<u32>(p.wrapping_add(FD_UL_FQF_COUNT), files.len() as u32);
+        let mut list = None;
         if s.fl & FDS_MULTIPLESEL != 0 {
-            let list = self.alloc_file_list(files, s.cp);
-            self.write_out::<u32>(p.wrapping_add(FD_PAPSZ_FQ_FILENAME), list);
+            let l = self.alloc_file_list(files, s.cp, s.program.is_some());
+            self.write_out::<u32>(p.wrapping_add(FD_PAPSZ_FQ_FILENAME), l);
+            list = Some(l);
         }
+        self.file_dlg_widen(s, list);
     }
 
-    /// Allocate a file list for `papszFQFilename`: `files.len()` pointers,
-    /// then a `CCHMAXPATH`-byte name for each; 0 when memory runs out.
-    fn alloc_file_list(&self, files: &[String], cp: u32) -> u32 {
+    /// A WE program's `FILEDLG` given what the copy now holds, and the
+    /// file list (8-byte pointers) written whole (round six W2).
+    fn file_dlg_widen(&self, s: &FileDlgState, list: Option<u32>) {
+        let Some(prog) = s.program else { return };
+        self.we_widen_from(super::we_exec::WideStruct::FileDlg, prog, s.pfiledlg);
+        if let Some(l) = list { self.we_write_file_list(prog, l); }
+    }
+
+    /// Allocate a file list for `papszFQFilename`: `files.len()` pointers
+    /// (8 bytes each for a WE program, `wide`), then a `CCHMAXPATH`-byte
+    /// name for each; 0 when memory runs out.
+    fn alloc_file_list(&self, files: &[String], cp: u32, wide: bool) -> u32 {
         let n = files.len().min(MAX_FQF_FILES);
-        let size = n * (4 + CCHMAXPATH);
+        let step = if wide { 8 } else { 4 };
+        let size = n * (step + CCHMAXPATH);
         let Some(block) = self.shared.mem_mgr.lock_or_recover().alloc(size as u32) else { return 0 };
-        let names = block.wrapping_add((n as u32).wrapping_mul(4));
+        let names = block.wrapping_add((n as u32).wrapping_mul(step as u32));
         for (i, f) in files.iter().take(n).enumerate() {
             let at = names.wrapping_add((i * CCHMAXPATH) as u32);
-            self.write_out::<u32>(block.wrapping_add((i as u32).wrapping_mul(4)), at);
+            let slot = block.wrapping_add((i as u32).wrapping_mul(step as u32));
+            if wide { self.write_out::<u64>(slot, u64::from(at)); } else { self.write_out::<u32>(slot, at); }
             self.std_write_string(at, CCHMAXPATH, f, cp);
         }
         self.shared.window_mgr.lock_or_recover().std_dialogs.add_file_list(block);
@@ -1328,6 +1378,48 @@ mod tests {
         assert_eq!(d.window_ulong.get(&QWL_USER), Some(&FD), "QWL_USER holds the FILEDLG");
         assert_eq!(wm.focus_hwnd, wm.find_child_by_id(dlg, DID_FILENAME_ED).unwrap());
         assert_ne!(wm.get_window(frame).unwrap().style & WS_DISABLED, 0, "modal: owner disabled");
+    }
+
+    /// Round six W2: a WE program's 64-bit FILEDLG (its pointers 8 bytes)
+    /// opens the dialog through a 32-bit copy; OK writes the result at the
+    /// 64-bit offsets (szFullFile at 80, ulFQFCount at 348, a file list of
+    /// 8-byte pointers at 340); QWL_USER holds the program's own structure;
+    /// the copy goes with the dialog.
+    #[test]
+    fn a_we_programs_file_dialog_writes_its_64_bit_filedlg() {
+        let (l, frame, _tmp) = session();
+        l.shared.we_program.store(true, std::sync::atomic::Ordering::Relaxed);
+        const SIZE64: usize = 360;
+        let mut b = vec![0u8; SIZE64];
+        b[0..4].copy_from_slice(&(FILEDLG_SIZE as u32).to_le_bytes());
+        b[4..8].copy_from_slice(&(FDS_OPEN_DIALOG | FDS_MULTIPLESEL).to_le_bytes());
+        l.guest_write_bytes(STR, b"Pick one\0").unwrap();
+        b[20..28].copy_from_slice(&u64::from(STR).to_le_bytes()); // pszTitle
+        b[80..86].copy_from_slice(b"D:\\*.*");
+        l.guest_write_bytes(FD, &b).unwrap();
+        let dlg = open(&l, frame);
+        {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let d = wm.get_window(dlg).unwrap();
+            assert_eq!(d.text, "Pick one", "the title read through its 8-byte pointer");
+            assert_eq!(d.window_ulong.get(&QWL_USER), Some(&FD), "QWL_USER: the program's own FILEDLG");
+            assert!(wm.std_dialogs.file(dlg).is_some_and(|s| s.program == Some(FD) && s.pfiledlg != FD));
+        }
+        type_into(&l, dlg, "alpha.txt");
+        l.file_dlg_message(dlg, WM_COMMAND, DID_OK, 0);
+        assert_eq!(dismissed(&l, dlg), Some(DID_OK));
+        assert_eq!(l.guest_read::<u32>(FD + FD_LRETURN), Some(DID_OK));
+        assert_eq!(l.read_guest_string(FD + 80), "D:\\alpha.txt");
+        assert_eq!(l.guest_read::<u32>(FD + 348), Some(1), "ulFQFCount at its 64-bit place");
+        let list = l.guest_read::<u64>(FD + 340).unwrap();
+        assert_ne!(list, 0, "the file list");
+        let first = l.guest_read::<u64>(list as u32).unwrap();
+        assert_eq!(l.read_guest_string(first as u32), "D:\\alpha.txt", "an 8-byte pointer to the name");
+        assert_eq!(l.guest_read::<u64>(FD + 20), Some(u64::from(STR)), "the program's pointers stay");
+        // The copy goes with the dialog's window.
+        let copy = l.shared.window_mgr.lock_or_recover().std_dialogs.file(dlg).unwrap().pfiledlg;
+        let doomed = l.shared.window_mgr.lock_or_recover().std_dialogs.forget_windows(&[dlg]);
+        assert_eq!(doomed, [copy]);
     }
 
     #[test]

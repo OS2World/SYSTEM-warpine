@@ -2622,7 +2622,10 @@ impl WindowManager {
         self.lazy_drag_windows_gone(&doomed);
         self.help.forget_windows(&doomed);
         self.help_views.forget_windows(&doomed);
-        self.std_dialogs.forget_windows(&doomed);
+        // WE programs' dialog structures' copies (round six W2), freed with
+        // the containers' arenas.
+        let copies = self.std_dialogs.forget_windows(&doomed);
+        self.pending_guest_frees.extend(copies);
         self.forget_switch_windows(&doomed);
         // Presentation spaces and window device contexts of the windows.
         let window_dcs: Vec<u32> = self.dcs.iter()

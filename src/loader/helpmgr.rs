@@ -615,9 +615,18 @@ impl super::Loader {
                 }
                 HelpTable::Memory { at, hmod } => {
                     let mut data = Vec::new();
+                    // A WE program's entries are 12 bytes, narrowed (round six W2).
+                    let wide = self.is_we();
+                    let size = if wide { help_table::HELP_ENTRY_BYTES_64 } else { help_table::HELP_ENTRY_BYTES };
                     for n in 0..help_table::MAX_HELP_ENTRIES as u32 {
-                        let Some(e) = at.checked_add(n * help_table::HELP_ENTRY_BYTES as u32)
-                            .and_then(|p| self.guest_read_buffer(p, help_table::HELP_ENTRY_BYTES)) else { break };
+                        let Some(raw) = n.checked_mul(size as u32).and_then(|o| at.checked_add(o))
+                            .and_then(|p| self.guest_read_buffer(p, size)) else { break };
+                        let e = if wide {
+                            let Ok(e64) = <[u8; help_table::HELP_ENTRY_BYTES_64]>::try_from(raw.as_slice()) else { break };
+                            match help_table::narrow_entry64(&e64, |p| self.we_lower(p)) { Some(e) => e.to_vec(), None => break }
+                        } else {
+                            raw
+                        };
                         let end = e[0] == 0 && e[1] == 0;
                         data.extend_from_slice(&e);
                         if end { break; }

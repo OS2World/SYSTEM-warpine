@@ -391,8 +391,12 @@ pub fn layout(fl: u32) -> ((i32, i32), Vec<StdControl>) {
 /// A font dialog's state.
 #[derive(Debug, Clone)]
 pub struct FontDlgState {
-    /// The program's `FONTDLG`.
+    /// The program's `FONTDLG`, or Warpine's 32-bit copy of a WE program's
+    /// (`program`).
     pub pfontdlg: u32,
+    /// A WE program's own 64-bit `FONTDLG` (round six W2): the dialog works
+    /// on the copy, widened back into it at each commit.
+    pub program: Option<u32>,
     pub fl: u32,
     pub cp: u32,
     pub families: Vec<FontFamily>,
@@ -479,6 +483,26 @@ impl Loader {
     /// (`FNTS_MODELESS`): the dialog's handle; NULLHANDLE with `lSRC` set on
     /// an error.
     pub(crate) fn win_font_dlg(&self, tid: u32, hwnd_p: u32, hwnd_o: u32, pfntd: u32) -> ApiResult {
+        if !(self.is_we() && pfntd != 0) { return self.win_font_dlg_at(tid, hwnd_p, hwnd_o, pfntd, None); }
+        // A WE program's FONTDLG (round six W2), as WinFileDlg's FILEDLG.
+        use super::we_exec::WideStruct;
+        if !self.guest_output_ok(pfntd, WideStruct::FontDlg.size64() as usize) {
+            return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
+        }
+        let Some(copy) = self.we_narrow_copy(WideStruct::FontDlg, pfntd) else {
+            return self.pm_fail(tid, PMERR_INVALID_PARAMETERS);
+        };
+        let r = self.win_font_dlg_at(tid, hwnd_p, hwnd_o, copy, Some(pfntd));
+        if !self.shared.window_mgr.lock_or_recover().std_dialogs.holds_copy(copy) {
+            self.we_widen_from(WideStruct::FontDlg, pfntd, copy);
+            self.we_free_copy(copy);
+        }
+        r
+    }
+
+    /// [`Self::win_font_dlg`] on the 32-bit `FONTDLG` at `pfntd`, a WE
+    /// program's own at `program`.
+    fn win_font_dlg_at(&self, tid: u32, hwnd_p: u32, hwnd_o: u32, pfntd: u32, program: Option<u32>) -> ApiResult {
         let Some(fd) = self.guest_read_bytes(pfntd, FONTDLG_SIZE).filter(|_| pfntd != 0)
             .as_deref().and_then(parse_fontdlg) else {
             return ApiResult::Normal(0);
@@ -529,7 +553,7 @@ impl Loader {
             create_std_dialog(&mut wm, hmq, hwnd_o, fd.pfn_dlg_proc, &title, pos, size, &controls)
         };
         let state = FontDlgState {
-            pfontdlg: pfntd, fl: fd.fl, cp, families: offered.clone(), styles: (0..STYLES.len()).collect(),
+            pfontdlg: pfntd, program, fl: fd.fl, cp, families: offered.clone(), styles: (0..STYLES.len()).collect(),
             sizes: sizes.clone(), choice,
             initial: choice, colors: sample_colors(fd.clr_fore, fd.clr_back), committed: false, modeless,
             mask: fd.fl_style_mask as u16 & EMPHASIS, initial_mask: fd.fl_style_mask as u16 & EMPHASIS,
@@ -568,7 +592,8 @@ impl Loader {
             let wm = self.shared.window_mgr.lock_or_recover();
             wm.find_child_by_id(hwnd, DID_NAME).map_or(0, |h| wm.focus_window_for(wm.text_window(h)))
         };
-        self.std_dialog_start(hwnd, hmq, focus, pfntd, modeless, fd.pfn_dlg_proc)
+        // The program's own structure in QWL_USER and WM_INITDLG.
+        self.std_dialog_start(hwnd, hmq, focus, program.unwrap_or(pfntd), modeless, fd.pfn_dlg_proc)
     }
 
     /// Show `choice` in the controls and the sample.
@@ -808,6 +833,14 @@ impl Loader {
     /// Write `lReturn` = `result`, `lSRC` and, unless cancelled, the choice
     /// (into the `FONTDLG` `win_font_dlg` checked when the dialog opened).
     fn font_dlg_write(&self, s: &FontDlgState, result: u32) {
+        self.font_dlg_write_copy(s, result);
+        // A WE program's FONTDLG given what the copy now holds (round six W2).
+        if let Some(prog) = s.program {
+            self.we_widen_from(super::we_exec::WideStruct::FontDlg, prog, s.pfontdlg);
+        }
+    }
+
+    fn font_dlg_write_copy(&self, s: &FontDlgState, result: u32) {
         let p = s.pfontdlg;
         self.write_out::<u32>(p.wrapping_add(FN_LRETURN), result);
         self.write_out::<u32>(p.wrapping_add(FN_LSRC), FNTS_SUCCESSFUL);
