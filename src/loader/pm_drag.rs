@@ -1592,7 +1592,7 @@ impl Loader {
             };
             return Some(CallStep::Guest {
                 proc_addr: owner_proc, args: vec![owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), 0],
-                block: vec![pdinfo, at], block_arg: 3, stop_on_true: false, window: owner,
+                block: vec![pdinfo, at], block_arg: 3, stop_on_true: false, window: owner, wide: None,
             });
         }
         if class != super::pm_container::CLASS_CONTAINER { return None; }
@@ -1616,7 +1616,7 @@ impl Loader {
         let block = if code == super::pm_container::CN_DROPNOTIFY { vec![pdinfo, rec, target] } else { vec![pdinfo, rec] };
         Some(CallStep::Guest {
             proc_addr: owner_proc, args: vec![owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), 0],
-            block, block_arg: 3, stop_on_true: false, window: owner,
+            block, block_arg: 3, stop_on_true: false, window: owner, wide: None,
         })
     }
 

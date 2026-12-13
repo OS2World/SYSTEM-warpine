@@ -3615,7 +3615,9 @@ fn we_pm_program_from_gcc_and_clang() {
 /// by WinSetWindowPtr, a menu command, WinDlgBox run from a window
 /// procedure with a 64-bit dialog procedure (WM_INITDLG's parameters,
 /// LN_SELECT, an owner-drawn list box's WM_MEASUREITEM / WM_DRAWITEM, a
-/// timer, BM_CLICK, WinDismissDlg's result). GCC and clang.
+/// timer, BM_CLICK, WinDismissDlg's result). Message parameters past 32
+/// bits whole through a broadcast within the program and a send to another
+/// thread's window (ADR-0188 addendum 5). GCC and clang.
 #[test]
 fn we_pm_controls_from_gcc_and_clang() {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
@@ -3631,7 +3633,7 @@ fn we_pm_controls_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_pm_controls.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_pm_controls: done 17/17"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_pm_controls: done 19/19"), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

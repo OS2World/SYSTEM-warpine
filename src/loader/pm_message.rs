@@ -100,8 +100,10 @@ impl Loader {
     /// A WE program's message parameters are whole (ADR-0188 addendum 2):
     /// its window procedure gets them as they are; Warpine's built-in
     /// handling the low halves, or a pointer above 4 GB lowered
-    /// (`builtin_mparam`); a send to another thread's window, or through
-    /// the send hooks, takes none past 32 bits.
+    /// (`builtin_mparam`); to another thread's window they go whole too,
+    /// carried by the send across threads (ADR-0188 addendum 5). Through
+    /// the send hooks none past 32 bits goes: hooks are 32-bit code, which
+    /// a WE program cannot set.
     pub(crate) fn win_send_msg(&self, tid: u32, hwnd: u32, msg: u32, mp1: u64, mp2: u64) -> ApiResult {
         let wide = super::we_exec::is_wide(mp1) || super::we_exec::is_wide(mp2);
         // Taken first: the note must not outlive this call.
@@ -131,13 +133,8 @@ impl Loader {
             return self.dispatch_builtin_control(hwnd, msg, mp1, mp2);
         }
         if inter_thread {
-            // Call chains carry 32-bit parameters.
-            if wide {
-                tracing::warn!("WinSendMsg: message {msg:#x} to another thread's window with a parameter past 32 bits");
-                return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
-            }
-            let (mp1, mp2) = (mp1 as u32, mp2 as u32);
-            let mut chain = CallChain::new(tid, vec![CallStep::send(pfn_wp, hwnd, msg, mp1, mp2)],
+            // The step carries the parameters whole.
+            let mut chain = CallChain::new(tid, vec![CallStep::send_whole(pfn_wp, hwnd, msg, mp1, mp2)],
                                            false, ChainThen::ReturnLast);
             chain.inter_thread_send = true;
             return self.start_chain(chain);
@@ -168,21 +165,38 @@ impl Loader {
     /// after the send hooks of its window's queue. TRUE; FALSE for an
     /// unknown flag (`PMERR_INVALID_FLAG`, unverified) or a handle that is
     /// no window.
-    pub(crate) fn win_broadcast_msg(&self, tid: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32, fl: u32) -> ApiResult {
+    /// A WE program's parameters past 32 bits (ADR-0188 addendum 5) go
+    /// whole to its own windows' procedures, posted or sent, a pointer
+    /// above 4 GB lowered for a built-in window (any other wide value its
+    /// low half there); a broadcast that would
+    /// reach other programs (the desktop's children, `BMSG_POSTQUEUE`), or
+    /// a send hook, takes none (`PMERR_PARAMETER_OUT_OF_RANGE`).
+    pub(crate) fn win_broadcast_msg(&self, tid: u32, hwnd: u32, msg: u32, mp1: u64, mp2: u64, fl: u32) -> ApiResult {
         if fl & !BMSG_ALL != 0 {
             return self.pm_fail(tid, PMERR_INVALID_FLAG);
         }
+        let wide = super::we_exec::is_wide(mp1) || super::we_exec::is_wide(mp2);
+        // An address of one process means nothing in another.
+        if wide && (fl & BMSG_POSTQUEUE != 0 || is_desktop(hwnd)) {
+            return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
+        }
+        let (mp1_32, mp2_32) = (mp1 as u32, mp2 as u32);
+        // What Warpine's own handling reads: a pointer above 4 GB lowered;
+        // any other wide value its low half (a frame's descendants always
+        // include its built-in controls, which a broadcast of the program's
+        // own message passes by; Warpine's own, unverified).
+        let (low1, low2) = (self.builtin_mparam(mp1).unwrap_or(mp1_32), self.builtin_mparam(mp2).unwrap_or(mp2_32));
         // The desktop's children and the queues of the session include
         // other programs' (pm_remote.rs).
         if fl & BMSG_POSTQUEUE != 0 || is_desktop(hwnd) {
-            self.broadcast_to_others(msg, mp1, mp2, fl);
+            self.broadcast_to_others(msg, mp1_32, mp2_32, fl);
         }
         if fl & BMSG_POSTQUEUE != 0 {
             // Within each queue's bound (code review 2026-12-04).
             let wm = self.shared.window_mgr.lock_or_recover();
             let queues: Vec<u32> = wm.msg_queues.keys().copied().collect();
             for hmq in queues {
-                wm.post_to_queue(hmq, 0, msg, mp1, mp2);
+                wm.post_to_queue(hmq, 0, msg, mp1_32, mp2_32);
             }
             return ApiResult::Normal(1);
         }
@@ -191,8 +205,13 @@ impl Loader {
         let targets = wm.broadcast_targets(parent, fl & BMSG_DESCENDANTS != 0, fl & BMSG_FRAMEONLY != 0);
         drop(wm);
         if fl & BMSG_SEND == BMSG_POST {
+            let wm = self.shared.window_mgr.lock_or_recover();
             for h in targets {
-                self.post_to_window(h, msg, mp1, mp2);
+                // A built-in window reads 32 bits (a pointer lowered); a
+                // window procedure gets the values whole (OS2Message::wide).
+                let builtin = wm.get_window(h).is_some_and(|w| w.pfn_wp == 0);
+                let (a, b) = if builtin { (u64::from(low1), u64::from(low2)) } else { (mp1, mp2) };
+                if let Some(hmq) = wm.find_hmq_for_hwnd(h) { wm.post_wide_to_queue(hmq, h, msg, a, b); }
             }
             return ApiResult::Normal(1);
         }
@@ -205,9 +224,12 @@ impl Loader {
             };
             if target != 0 {
                 let inter_thread = target != caller;
-                steps.extend(self.send_hook_steps(tid, target, [h, msg, mp1, mp2], inter_thread));
+                let hooks = self.send_hook_steps(tid, target, [h, msg, mp1_32, mp2_32], inter_thread);
+                // Hooks are 32-bit code: none takes a parameter past 32 bits.
+                if wide && !hooks.is_empty() { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
+                steps.extend(hooks);
             }
-            steps.push(CallStep::send(pfn_wp, h, msg, mp1, mp2));
+            steps.push(if pfn_wp == 0 { CallStep::send(0, h, msg, low1, low2) } else { CallStep::send_whole(pfn_wp, h, msg, mp1, mp2) });
         }
         if steps.is_empty() {
             return ApiResult::Normal(1);
@@ -364,9 +386,10 @@ mod tests {
         assert_eq!(loader.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_HMQ);
     }
 
-    /// A WE program's message parameters past 32 bits (ADR-0188 addendum
-    /// 2): kept whole in the queue, given whole to its own window
-    /// procedure, refused for another thread's window (a call chain).
+    /// A WE program's message parameters past 32 bits (ADR-0188 addenda 2
+    /// and 5): kept whole in the queue, given whole to its own window
+    /// procedure, and carried whole by the send to another thread's window
+    /// (the chain's step; round six: it was refused).
     #[test]
     fn message_parameters_past_32_bits_reach_the_programs_own_window_whole() {
         let (loader, hmq, _, client) = setup();
@@ -382,7 +405,43 @@ mod tests {
         const OTHER: u32 = 5;
         let other_q = loader.shared.window_mgr.lock_or_recover().create_mq(437);
         loader.shared.window_mgr.lock_or_recover().tid_to_hmq.insert(OTHER, other_q);
-        assert!(matches!(loader.win_send_msg(OTHER, client, WM_USER, WIDE, 0), ApiResult::Normal(0)));
+        let c = chain(loader.win_send_msg(OTHER, client, WM_USER, WIDE, 0));
+        assert!(c.inter_thread_send, "a send across threads");
+        let CallStep::Guest { args, wide, .. } = &c.steps[0] else { panic!("a guest call") };
+        assert_eq!((args[2], *wide), (0x9ABC_DEF0, Some([WIDE, 0])), "the low half, and whole");
+        // 32-bit values carry nothing more.
+        let c = chain(loader.win_send_msg(OTHER, client, WM_USER, 1, 2));
+        let CallStep::Guest { wide, .. } = &c.steps[0] else { panic!("a guest call") };
+        assert_eq!(*wide, None);
+    }
+
+    /// ADR-0188 addendum 5: a broadcast within the program carries a WE
+    /// program's parameters whole, posted (OS2Message::wide) or sent (the
+    /// step's `wide`); one that reaches other programs refuses them.
+    #[test]
+    fn a_broadcast_within_the_program_carries_whole_parameters() {
+        let (loader, hmq, frame, client) = setup();
+        const WIDE: u64 = 0x1_0000_0042;
+        assert!(matches!(loader.win_broadcast_msg(TID, frame, WM_USER, WIDE, 3, BMSG_POST | BMSG_DESCENDANTS),
+                         ApiResult::Normal(1)));
+        let posted: Vec<_> = {
+            let mq = loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap();
+            let mut q = mq.lock_or_recover();
+            q.messages.drain(..).filter(|m| m.hwnd == client).map(|m| m.wide).collect()
+        };
+        assert_eq!(posted, vec![Some([WIDE, 3])], "posted whole to the client");
+        let c = chain(loader.win_broadcast_msg(TID, frame, WM_USER, WIDE, 3, BMSG_SEND | BMSG_DESCENDANTS));
+        let wides: Vec<_> = c.steps.iter().filter_map(|s| match s {
+            CallStep::Guest { args, wide, .. } if args[0] == client => Some(*wide),
+            _ => None,
+        }).collect();
+        assert_eq!(wides, vec![Some([WIDE, 3])], "sent whole to the client's procedure");
+        for fl in [BMSG_POSTQUEUE, BMSG_POST] {
+            let hwnd = if fl == BMSG_POSTQUEUE { 0 } else { HWND_DESKTOP };
+            assert!(matches!(loader.win_broadcast_msg(TID, hwnd, WM_USER, WIDE, 0, fl), ApiResult::Normal(0)),
+                    "to other programs: refused");
+            assert_eq!(loader.shared.pm_errors.take(TID) & 0xFFFF, PMERR_PARAMETER_OUT_OF_RANGE);
+        }
     }
 
     #[test]

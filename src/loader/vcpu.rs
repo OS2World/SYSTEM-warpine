@@ -2093,6 +2093,18 @@ fn guest_data_below_we(top: u64, len: u64) -> u64 {
     (top - WE_RED_ZONE - len) & !0xF
 }
 
+/// A chain step's arguments as the call takes them: a WE program's message
+/// parameters past 32 bits (`wide`) whole in arguments 2 and 3 (ADR-0188
+/// addendum 5), unless one of them is the step's block; a 32-bit program's
+/// the low halves `args` holds.
+pub(crate) fn step_args(args: &[u32], wide: Option<[u64; 2]>, block_arg: usize, we: bool) -> Vec<u64> {
+    let mut out: Vec<u64> = args.iter().map(|&a| u64::from(a)).collect();
+    if let Some([mp1, mp2]) = wide && we && out.len() >= 4 && !(2..4).contains(&block_arg) {
+        (out[2], out[3]) = (mp1, mp2);
+    }
+    out
+}
+
 /// Set up in `regs` a guest call of `target(args)` returning to `trap`,
 /// its frame just below `top`: for a 32-bit procedure (`_System`) the
 /// return address and the arguments there; for a WE one (ADR-0188) a
@@ -2775,7 +2787,7 @@ fn continue_call_chain(
                     other => debug!("call chain: built-in result {:?} of msg 0x{:X} for {} dropped", other, msg, hwnd),
                 }
             }
-            CallStep::Guest { proc_addr, mut args, block, block_arg, stop_on_true, window } => {
+            CallStep::Guest { proc_addr, mut args, block, block_arg, stop_on_true, window, wide } => {
                 if window != 0 && !loader.shared.window_mgr.lock_or_recover().is_window(window) {
                     continue; // destroyed by an earlier call
                 }
@@ -2814,6 +2826,7 @@ fn continue_call_chain(
                     saved_rsp,
                     kind: FrameKind::CallChain { chain, stops: stop_on_true },
                 });
+                let args = step_args(&args, wide, block_arg, loader.is_we());
                 let mut regs = vcpu.get_regs().unwrap();
                 set_up_guest_call(vcpu, loader, &mut regs, u64::from(block_at), proc_addr, &args, CALLBACK_RET_TRAP);
                 vcpu.set_regs(&regs).unwrap();
@@ -2985,6 +2998,19 @@ pub(super) mod tests {
     /// 16-bit, with ERROR_MAX_THRDS_REACHED instead of a panic (security
     /// review 2026-12-08): the stack, TIB, page tables, the session's slot
     /// and the vCPU go back, and no thread is recorded.
+    /// ADR-0188 addendum 5: a chain step's message parameters go whole to
+    /// a WE program's procedure, the low halves to a 32-bit one; a step
+    /// whose block is one of them keeps the block's address.
+    #[test]
+    fn a_steps_whole_message_parameters_reach_a_we_procedure() {
+        const WIDE: u64 = 0x1_0000_0042;
+        let args = [7, 0x100, WIDE as u32, 3];
+        assert_eq!(super::step_args(&args, Some([WIDE, 3]), 0, true), vec![7, 0x100, WIDE, 3]);
+        assert_eq!(super::step_args(&args, Some([WIDE, 3]), 0, false), vec![7, 0x100, 0x42, 3], "32-bit: low halves");
+        assert_eq!(super::step_args(&args, None, 0, true), vec![7, 0x100, 0x42, 3]);
+        assert_eq!(super::step_args(&args, Some([WIDE, 3]), 3, true), vec![7, 0x100, 0x42, 3], "the block's place kept");
+    }
+
     /// Code review 2026-12-12: the deepest frame Warpine builds below a
     /// WE program's stack pointer (an owner call's largest block, then the
     /// call) stays within the room the thunk checks, at every alignment.

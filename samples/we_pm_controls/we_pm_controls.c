@@ -36,6 +36,10 @@ static char *high;
 #define WIDE_VALUE 0x123456789ABCDEF0ULL
 static int sent_wide_ok, high_text_ok;
 static MPARAM posted_mp1, posted_mp2;
+/* ADR-0188 addendum 5: whole MPARAMs to another thread's window and
+ * through a broadcast within the program. */
+static volatile HWND other_hwnd;
+static int other_ok, broadcast_ok;
 
 static void say(const char *s)
 {
@@ -137,6 +141,10 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         posted_mp1 = mp1;
         posted_mp2 = mp2;
         return 0;
+    case WM_USER + 4:
+        /* Broadcast within the program: whole. */
+        broadcast_ok = (ULONG_PTR)mp1 == WIDE_VALUE && PVOIDFROMMP(mp2) == high;
+        return 0;
     case WM_PAINT: {
         RECTL r;
         HPS hps = WinBeginPaint(hwnd, NULLHANDLE, &r);
@@ -146,6 +154,34 @@ static MRESULT EXPENTRY client_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     }
     }
     return WinDefWindowProc(hwnd, msg, mp1, mp2);
+}
+
+/* The second thread's window: a pointer above 4 GB from the first thread
+ * arrives whole and reads through. */
+static MRESULT EXPENTRY other_proc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
+{
+    if (msg == WM_USER + 5) {
+        other_ok = (ULONG_PTR)mp1 == WIDE_VALUE && PVOIDFROMMP(mp2) == high
+                   && strcmp((const char *)PVOIDFROMMP(mp2), "high") == 0;
+        return MRFROMLONG(7);
+    }
+    return WinDefWindowProc(hwnd, msg, mp1, mp2);
+}
+
+static void APIENTRY other_thread(ULONG unused)
+{
+    HAB hab = WinInitialize(0);
+    HMQ hmq = WinCreateMsgQueue(hab, 0);
+    QMSG qmsg;
+    HWND hwnd;
+    (void)unused;
+    WinRegisterClass(hab, "WeOther", other_proc, 0, 0);
+    hwnd = WinCreateWindow(HWND_OBJECT, "WeOther", "", 0, 0, 0, 0, 0, NULLHANDLE, HWND_TOP, 1, NULL, NULL);
+    other_hwnd = hwnd;
+    while (WinGetMsg(hab, &qmsg, NULLHANDLE, 0, 0)) WinDispatchMsg(hab, &qmsg);
+    WinDestroyWindow(hwnd);
+    WinDestroyMsgQueue(hmq);
+    WinTerminate(hab);
 }
 
 int main(void)
@@ -179,8 +215,26 @@ int main(void)
           WinSetWindowPtr(client, QWL_USER, high) && WinQueryWindowPtr(client, QWL_USER) == high);
     check("WinSendMsg: MPARAMs and the MRESULT past 32 bits, whole",
           WinSendMsg(client, WM_USER + 1, (MPARAM)WIDE_VALUE, MPFROMP(high)) == (MRESULT)(high + 1) && sent_wide_ok);
-    check("WinBroadcastMsg refuses an MPARAM past 32 bits",
+    check("WinBroadcastMsg refuses an MPARAM past 32 bits to other programs",
           !WinBroadcastMsg(HWND_DESKTOP, WM_USER + 3, (MPARAM)WIDE_VALUE, 0, BMSG_POST));
+    check("WinBroadcastMsg within the program: MPARAMs past 32 bits, whole",
+          WinBroadcastMsg(frame, WM_USER + 4, (MPARAM)WIDE_VALUE, MPFROMP(high), BMSG_SEND | BMSG_DESCENDANTS)
+          && broadcast_ok);
+    {
+        TID tid;
+        int waited = 0;
+        strcpy(high, "high");
+        if (DosCreateThread(&tid, other_thread, 0, 0, 65536) == 0) {
+            while (!other_hwnd && waited++ < 500) DosSleep(10);
+            check("WinSendMsg to another thread's window: MPARAMs past 32 bits, whole",
+                  other_hwnd && WinSendMsg(other_hwnd, WM_USER + 5, (MPARAM)WIDE_VALUE, MPFROMP(high)) == MRFROMLONG(7)
+                  && other_ok);
+            if (other_hwnd) WinPostMsg(other_hwnd, WM_QUIT, 0, 0);
+            DosWaitThread(&tid, DCWW_WAIT);
+        } else {
+            check("WinSendMsg to another thread's window: a thread", 0);
+        }
+    }
     WinPostMsg(client, WM_USER + 2, (MPARAM)WIDE_VALUE, MPFROMP(high));
     /* As a menu choice posts it (pm_menubar.rs). */
     WinPostMsg(client, WM_COMMAND, MPFROMSHORT(IDM_HELLO), MPFROM2SHORT(CMDSRC_MENU, FALSE));

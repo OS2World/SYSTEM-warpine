@@ -534,14 +534,10 @@ impl super::Loader {
             }
             901 => {
                 // WinBroadcastMsg(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2, ULONG rgf) -> BOOL
-                // Broadcasts reach other programs and run as call chains:
-                // no message parameter past 32 bits (ADR-0188 addendum 2).
-                if super::we_exec::is_wide(super::we_exec::mparam(2, read_stack(12)))
-                    || super::we_exec::is_wide(super::we_exec::mparam(3, read_stack(16))) {
-                    return self.pm_fail(vcpu_id, PMERR_PARAMETER_OUT_OF_RANGE);
-                }
-                self.win_broadcast_msg(vcpu_id, read_stack(4), read_stack(8), read_stack(12),
-                                       read_stack(16), read_stack(20))
+                // A WE program's parameters whole within the program; none
+                // past 32 bits to other programs (ADR-0188 addendum 5).
+                self.win_broadcast_msg(vcpu_id, read_stack(4), read_stack(8), super::we_exec::mparam(2, read_stack(12)),
+                                       super::we_exec::mparam(3, read_stack(16)), read_stack(20))
             }
             761 => {
                 // WinInSendMsg(HAB hab) -> BOOL
@@ -4412,7 +4408,8 @@ mod tests {
 
     /// A WE program's message parameter past 32 bits that is no pointer
     /// fails the calls that cannot carry it with an error recorded (round
-    /// four: they returned 0 with none).
+    /// four: they returned 0 with none). A broadcast carries it only within
+    /// the program (addendum 5): to the desktop's children it fails.
     #[test]
     fn a_wide_parameter_no_call_can_carry_records_an_error() {
         use crate::loader::PMERR_PARAMETER_OUT_OF_RANGE;
@@ -4420,10 +4417,11 @@ mod tests {
         let loader = Loader::new_mock();
         let (_, client, _, _) = window_with_entry(&loader);
         const WIDE: u64 = 0x5_0000_0005; // past 32 bits, outside the high window
-        for (ordinal, name) in [(911, "WinDefWindowProc"), (910, "WinDefDlgProc"), (901, "WinBroadcastMsg")] {
+        for (ordinal, name, hwnd) in [(911, "WinDefWindowProc", client), (910, "WinDefDlgProc", client),
+                                      (901, "WinBroadcastMsg", crate::loader::HWND_DESKTOP)] {
             loader.shared.pm_errors.take(0);
             super::super::we_exec::pass_whole_mparam(2, WIDE);
-            let r = call_pmwin_raw(&loader, ordinal, &[client, WM_USER, WIDE as u32, 0, 0]);
+            let r = call_pmwin_raw(&loader, ordinal, &[hwnd, WM_USER, WIDE as u32, 0, 0]);
             assert!(matches!(r, ApiResult::Normal(0)), "{name}: {r:?}");
             assert_eq!(loader.shared.pm_errors.take(0) & 0xFFFF, PMERR_PARAMETER_OUT_OF_RANGE, "{name}");
         }
