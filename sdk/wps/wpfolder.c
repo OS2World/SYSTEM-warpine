@@ -1644,8 +1644,24 @@ HWND wrp_wps_desktop_view( void )
     return( desktop_view );
 }
 
+/* Session restore (ADR-0199): the records of the last session removed and
+ * the user profile marked, so each program's Warpine records it as one of
+ * its FCF_TASKLIST frames takes WM_SAVEAPPLICATION; the next desktop
+ * clears the mark. */
+void wrp_wps_mark_session( void )
+{
+    char key[16];
+    int  n;
+    for( n = 0; n < WRP_WPS_SESSION_ENTRIES; n++ ) {
+        snprintf( key, sizeof( key ), "P%d", n );
+        PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_SESSION_APP, key, NULL, 0 );
+    }
+    PrfWriteProfileString( HINI_USERPROFILE, WRP_WPS_SESSION_APP, WRP_WPS_SESSION_MARK, "1" );
+}
+
 /* The desktop's Shut down (ADR-0190, Warpine's own session shut-down; the
- * host machine's power is not the shell's): once confirmed, every other
+ * host machine's power is not the shell's): once confirmed, the session
+ * marked for recording (ADR-0199), every other
  * program with a switch-list entry is asked to save its state and close
  * (WM_SAVEAPPLICATION, WM_CLOSE to its frame: a program may still ask
  * first, as at a close), then the shell ends, with
@@ -1660,6 +1676,7 @@ static BOOL shut_down( HWND frame )
     if( WinMessageBox( HWND_DESKTOP, frame, "Close every program and end the session's desktop?", "Shut down", 0,
                        MB_YESNO | MB_ICONQUESTION | MB_MOVEABLE ) != MBID_YES )
         return( TRUE );
+    wrp_wps_mark_session();
     WinQueryWindowProcess( frame, &me, &tid );
     n = WinQuerySwitchList( hab, NULL, 0 );
     size = sizeof( SWBLOCK ) + n * sizeof( SWENTRY );

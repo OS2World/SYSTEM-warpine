@@ -325,6 +325,8 @@ pub const WM_CALCFRAMERECT: u32 = 0x0053;
 pub const WM_PAINT: u32 = 0x0023;
 pub const WM_TIMER: u32 = 0x0024;
 pub const WM_CLOSE: u32 = 0x0029;
+/// Sent before a session ends: save the program's state (pm.h).
+pub const WM_SAVEAPPLICATION: u32 = 0x003E;
 pub const WM_QUIT: u32 = 0x002A;
 pub const WM_MOUSEMOVE: u32 = 0x0070;
 pub const WM_NULL: u32 = 0x0000;

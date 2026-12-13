@@ -301,6 +301,15 @@ BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb );
 #define WRP_WPS_SELECTED_BASE 0x5000UL
 /* The session desktop's Shut down item (ADR-0190; Warpine's own id). */
 #define WRP_WPS_MENUID_SHUTDOWN 0x4E00UL
+/* Session restore (ADR-0199): the user profile's application of the
+ * records the session's programs leave at Shut down, and the mark asking
+ * them to (src/loader/session_record.rs). */
+#define WRP_WPS_SESSION_APP     "WrpWPS:Session"
+#define WRP_WPS_SESSION_MARK    "Recording"
+#define WRP_WPS_SESSION_ENTRIES 32
+/* Shut down's first step (wpfolder.c, also the Task Bar's): the last
+ * records gone, the profile marked. */
+void wrp_wps_mark_session( void );
 /* The Trash Bin (ADR-0192, wptrash.c): an object's Restore, the Trash
  * Bin's Empty Trash Bin (Warpine's own ids). */
 #define WRP_WPS_MENUID_RESTORE    0x4E01UL

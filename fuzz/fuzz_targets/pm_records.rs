@@ -6,7 +6,9 @@
 //! environment a parent gives; `DRAGIMAGE`, `FONTDLG`, `FILEDLG`, slider and
 //! value-set control data and `WinSetSysColors`' table from its memory
 //! (round five, P5). A window position that parses writes back to the same
-//! bytes; what the others accept stays within their bounds.
+//! bytes; what the others accept stays within their bounds. Session-restore
+//! records (src/loader/session_record.rs, ADR-0199) come from the user
+//! profile, which any program outside a package can write.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -35,6 +37,10 @@ mod constants {
 #[allow(dead_code)]
 mod pm_records;
 
+#[path = "../../src/loader/session_record.rs"]
+#[allow(dead_code)]
+mod session_record;
+
 use pm_records::*;
 
 /// The stored records, each given the whole input.
@@ -53,6 +59,15 @@ fn stored(data: &[u8]) {
     let _ = font_emphasis(data);
     if let Some(t) = parse_start_options(data) {
         assert!(t.title.is_none_or(|t| !t.is_empty()));
+    }
+    // A session-restore record (ADR-0199): what decodes is a program on a
+    // drive, outside the Shell's folder, and encodes back to a record that
+    // decodes the same.
+    if let Some(e) = session_record::decode(data) {
+        assert!(session_record::allowed_program(&e.program), "{:?}", e.program);
+        assert!(e.params.len() <= session_record::MAX_PARAMS && e.state <= 2 && e.cx >= 0 && e.cy >= 0);
+        let again = session_record::encode(&e).expect("a decoded record encodes");
+        assert_eq!(session_record::decode(&again), Some(e));
     }
 }
 

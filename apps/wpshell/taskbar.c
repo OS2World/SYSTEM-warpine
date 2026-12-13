@@ -264,13 +264,16 @@ static void switch_or_minimize( ULONG i )
     else WinSwitchToProgram( entries[i].hswitch );
 }
 
-/* Shut down, as the desktop's menu does (ADR-0190): once confirmed, every
- * other program is asked to save and close, then the shell ends. */
+/* Shut down, as the desktop's menu does (ADR-0190): once confirmed, the
+ * session marked for recording (ADR-0199, WPSCLS.DLL), every other program
+ * is asked to save and close, then the shell ends. */
+extern void wrp_wps_mark_session( void );
 static void shut_down( HWND hwnd )
 {
     ULONG i;
     if( WinMessageBox( HWND_DESKTOP, hwnd, "Close every program and end the session's desktop?", "Shut down", 0,
                        MB_YESNO | MB_ICONQUESTION | MB_MOVEABLE ) != MBID_YES ) return;
+    wrp_wps_mark_session();
     read_entries();
     for( i = 0; i < n_entries; i++ ) {
         WinPostMsg( entries[i].swctl.hwnd, WM_SAVEAPPLICATION, 0, 0 );

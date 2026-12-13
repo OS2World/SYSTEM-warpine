@@ -481,6 +481,9 @@ impl super::Loader {
                 // A WE program's QMSG: its message parameters whole
                 // (ADR-0188 addendum 2).
                 let [wide1, wide2] = super::we_exec::qmsg_mparams([mp1, mp2]);
+                // The Shell's Shut down: this program recorded for the
+                // next session first (ADR-0199).
+                if msg == WM_SAVEAPPLICATION { self.record_session_entry(hwnd); }
                 if pfn_wp != 0 {
                     debug!("  [VCPU {}] Callback: msg={} to pfn_wp 0x{:08X}", vcpu_id, msg, pfn_wp);
                     return ApiResult::Callback { wnd_proc: pfn_wp, hwnd, msg, mp1: wide1, mp2: wide2 };

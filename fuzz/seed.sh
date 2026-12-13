@@ -122,6 +122,8 @@ printf '; warpine-profile 1\n["App"]\n"Key" = "value\\0"\n"Blob" = "\\x01\\xff\\
 { printf 'WRPWPOS1'; head -c 44 /dev/zero; } > corpus/pm_records/winpos
 printf 'C:\\OS2\\OS2.INI\n' > corpus/pm_records/profile_path
 printf '10.Helv.Underscore\0' > corpus/pm_records/font
+# A session-restore record (ADR-0199).
+printf 'PROGRAM=C:\\APPS\\EDIT.EXE\nPARAMETERS=notes.txt\nSTARTUPDIR=C:\\WORK\nPOS=40,50,400,300,2\n\0' > corpus/pm_records/session
 printf '3;0,10,20,300,200;Title' > corpus/pm_records/start
 # session_records seeds: a queue request and a thread record.
 printf '\001\001\000\000\000\004\000\000\000\000\000\000\000\001\000\000\000\011\000\\QUEUES\\A' > corpus/session_records/queue

@@ -11126,6 +11126,105 @@ fn gui_the_shells_desktop_stays_below_other_programs() {
     assert_matches_golden("wps_desktop_below_programs", w, h, &rgb, true);
 }
 
+/// Session restore (ADR-0199), over two sessions. In the first, a program on
+/// drive C with an `FCF_TASKLIST` frame runs beside `WPSHELL /DESKTOP`; the
+/// desktop's Shut down marks the user profile, and the program, taking
+/// `WM_SAVEAPPLICATION`, records itself under `WrpWPS:Session` before it
+/// closes. `WPSHELL /RESTORE ALWAYS` sets the setting; the second session's
+/// desktop takes the record, deletes it with the mark, and starts the
+/// program again.
+#[test]
+fn gui_the_shell_restores_the_programs_of_the_last_session() {
+    const PM: &str = "samples/pm_font_test/pm_font_test.exe";
+    if !can_run(PM) || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell(dir.path());
+    let drive_c = home.join("warpine/drive_c");
+    std::fs::create_dir_all(drive_c.join("APPS")).unwrap();
+    let program_exe = drive_c.join("APPS/FONTTEST.EXE");
+    std::fs::copy(sample_path(PM), &program_exe).unwrap();
+    let script = dir.path().join("shutdown.script");
+    // The desktop's pop-up menu's Shut down, by its mnemonic, confirmed.
+    std::fs::write(&script, "5000 rclick 1000 740\n5600 text h\n6600 key enter\n").unwrap();
+    let start = |program: &std::path::Path, args: &[&str], scripted: bool| {
+        let mut c = Command::new(warpine());
+        c.arg(program).args(args)
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        if scripted { c.env("WARPINE_GUI_SCRIPT", &script); } else { c.env_remove("WARPINE_GUI_SCRIPT"); }
+        // A group of its own, ended whole below.
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        c
+    };
+    let end_group = |p: &std::process::Child| {
+        // SAFETY: killpg(2) on a process group this test made (its other
+        // members: the desktop server, the bus, programs it started).
+        unsafe { libc::killpg(p.id() as i32, libc::SIGKILL); }
+    };
+    let shell_exe = shell_dir.join("WPSHELL.EXE");
+    let profile = drive_c.join("OS2/OS2.INI");
+
+    // The first session.
+    let mut shell = start(&shell_exe, &["/DESKTOP", "/NOLAUNCHPAD", "/NOTASKBAR"], true).spawn().expect("start the shell");
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
+    let first = lines.next().and_then(Result::ok).unwrap_or_default();
+    let mut program = start(&program_exe, &["first"], false).stdout(Stdio::null()).spawn().expect("start the program");
+    let rest = std::thread::spawn(move || lines.map_while(Result::ok).collect::<Vec<_>>());
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let (mut shell_end, mut program_end) = (None, None);
+    while (shell_end.is_none() || program_end.is_none()) && std::time::Instant::now() < deadline {
+        if shell_end.is_none() { shell_end = shell.try_wait().unwrap(); }
+        if program_end.is_none() { program_end = program.try_wait().unwrap(); }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for p in [&shell, &program] { end_group(p); }
+    let _ = (shell.wait(), program.wait());
+    let rest = rest.join().unwrap_or_default();
+    assert!(first.contains("no session to restore"), "the shell's first line: {first}");
+    assert!(program_end.is_some(), "the program did not end by the desktop's Shut down");
+    assert_eq!(shell_end.and_then(|s| s.code()), Some(0), "the shell did not end by Shut down: {rest:?}");
+    // The record, in the profile's text (`\\` and `\n` escaped).
+    let text = std::fs::read_to_string(&profile).expect("the user profile");
+    assert!(text.contains(r#""Recording" = "1\0""#), "the mark: {text}");
+    assert!(text.contains(r#"PROGRAM=C:\\APPS\\FONTTEST.EXE\nPARAMETERS=first\n"#), "the record: {text}");
+
+    // The setting, then the second session.
+    let set = start(&shell_exe, &["/RESTORE", "ALWAYS"], false).output().expect("set the setting");
+    assert!(set.status.success() && String::from_utf8_lossy(&set.stdout).contains("Restore=always"), "{set:?}");
+    let mut shell = start(&shell_exe, &["/DESKTOP", "/NOLAUNCHPAD", "/NOTASKBAR"], false).spawn().expect("start the shell");
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
+    let first = lines.next().and_then(Result::ok).unwrap_or_default();
+    // The program started again: a process running it with this test's
+    // drives (it has a host session of its own, ADR-0020).
+    let ours = format!("XDG_DATA_HOME={}", home.display()).into_bytes();
+    let restarted = || std::fs::read_dir("/proc").into_iter().flatten().flatten().find_map(|e| {
+        let pid = e.file_name().to_str()?.parse::<i32>().ok()?;
+        let runs_it = std::fs::read(e.path().join("cmdline")).ok()?.split(|&b| b == 0).any(|a| a.ends_with(b"FONTTEST.EXE"));
+        let env = std::fs::read(e.path().join("environ")).ok()?;
+        (runs_it && env.split(|&b| b == 0).any(|v| v == ours.as_slice())).then_some(pid)
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut running = None;
+    while running.is_none() && std::time::Instant::now() < deadline {
+        running = restarted();
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    if let Some(pid) = running {
+        // SAFETY: kill(2) on the program this test's shell started.
+        unsafe { libc::kill(pid, libc::SIGKILL); }
+    }
+    end_group(&shell);
+    let _ = shell.wait();
+    assert!(first.contains("1 of 1 programs of the last session restored"), "the shell's first line: {first}");
+    assert!(running.is_some(), "the program was not started again");
+    let text = std::fs::read_to_string(&profile).expect("the user profile");
+    assert!(!text.contains("PROGRAM=") && !text.contains(r#""Recording""#), "the records and the mark stay: {text}");
+    assert!(text.contains(r#""Restore" = "always\0""#), "{text}");
+}
+
 /// The Workplace Shell's Task Bar (ADR-0192): with `WPSHELL /DESKTOP` a
 /// bar across the top of the screen, above the desktop and a program's
 /// frame, shows the Warpine menu, the Window List button, a button for the

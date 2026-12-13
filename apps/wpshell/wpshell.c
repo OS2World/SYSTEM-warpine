@@ -25,6 +25,9 @@
  *                    as the screen's background (ADR-0190): how the
  *                    session's service, WPSHELL.SVC, starts it
  *   WPSHELL /Q       ask the running shell to stop
+ *   WPSHELL /RESTORE ALWAYS|ASK|NEVER
+ *                    whether the next desktop starts the programs open at
+ *                    the last Shut down again (ADR-0199, session.c)
  *
  * On the session's message bus (ADR-0166, step 4) it serves
  * org.warpine.Shell (open an object, or a file with the program for its
@@ -58,6 +61,7 @@
 #include <wptrans.h>
 #include "wrpsvc.ih"
 #include "wrpsvc_bus.h"
+#include "session.h"
 
 #define WPS_PIPE      "\\PIPE\\WARPINE\\WPS"
 #define PIPE_BUFFER   32768
@@ -1396,9 +1400,10 @@ int main( int argc, char **argv )
     QMSG qmsg;
     TID  tid;
     ULONG made, apps, packages, removed;
-    const char *on_bus, *shown = "no desktop asked for";
+    const char *on_bus, *shown = "no desktop asked for", *restored = "no session restored";
     BOOL desktop;
     if( argc > 1 && ( strcmp( argv[1], "/Q" ) == 0 || strcmp( argv[1], "/q" ) == 0 ) ) return( stop_shell() );
+    if( argc > 2 && stricmp( argv[1], "/RESTORE" ) == 0 ) return( session_set_restore( argv[2] ) );
     desktop = argc > 1 && ( strcmp( argv[1], "/DESKTOP" ) == 0 || strcmp( argv[1], "/desktop" ) == 0 );
     if( DosCreateNPipe( WPS_PIPE, &pipe, NP_ACCESS_DUPLEX, NP_WAIT | NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1,
                         PIPE_BUFFER, PIPE_BUFFER, 0 ) ) {
@@ -1441,9 +1446,11 @@ int main( int argc, char **argv )
         if( bar ) wrp_wps_set_desktop_inset( taskbar_height() );
         shown = open_desktop( launchpad );
         if( bar && !taskbar_open( hab ) ) shown = "the desktop open, no Task Bar";
+        /* The programs open at the last Shut down (ADR-0199). */
+        restored = session_restore( HWND_DESKTOP );
     }
-    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s, %s\n", WPS_PIPE, made, apps,
-            packages, removed, on_bus, shown );
+    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s, %s, %s\n", WPS_PIPE, made,
+            apps, packages, removed, on_bus, shown, restored );
     fflush( stdout );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
     DosClose( pipe );
