@@ -382,6 +382,10 @@ pub const EN_MEMERROR:  u32 = 0x0010;
 
 /// Entry field style: the text can be selected and copied but not changed.
 pub const ES_READONLY: u32 = 0x0000_0020;
+/// `<pmwin.h>` entry field styles: scroll as typed past the edge, and a
+/// margin round the text.
+pub const ES_AUTOSCROLL: u32 = 0x0000_0004;
+pub const ES_MARGIN: u32 = 0x0000_0008;
 /// MLE style: the text can be selected and copied but not changed.
 pub const MLS_READONLY: u32 = 0x0000_0010;
 /// MLE style: lines wider than the control wrap at word boundaries.

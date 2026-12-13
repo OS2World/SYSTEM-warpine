@@ -8855,6 +8855,18 @@ fn gui_help_viewer_matches_golden() {
         "700 key tab\n900 dump {dump}\n1000 quit\n");
 }
 
+/// The help window's row (round six, ADR-0146 addendum): "data" typed into
+/// the search field and Search clicked lists the Data files panel as a
+/// link; Previous then brings the Objects panel back.
+#[test]
+fn gui_help_viewer_searches_and_goes_back() {
+    const SEARCH: &str = "700 click 380 525\n900 text data\n1100 click 615 525\n";
+    check_gui_golden("pm_help_search", "samples/pm_helpview_test/pm_helpview_test.exe",
+        &format!("{SEARCH}1600 dump {{dump}}\n1700 quit\n"));
+    check_gui_golden("pm_help_previous", "samples/pm_helpview_test/pm_helpview_test.exe",
+        &format!("{SEARCH}1600 click 538 525\n2000 dump {{dump}}\n2100 quit\n"));
+}
+
 /// pm_profile_test: PMSHAPI profiles — PrfWriteProfileString / Data,
 /// PrfQueryProfileString / Int / Size / Data with defaults, truncation,
 /// enumeration and deletion, PrfOpenProfile / PrfCloseProfile and their

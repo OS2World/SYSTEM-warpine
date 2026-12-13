@@ -90,3 +90,13 @@ Tests: `ipf_bitmap` (wipfc's bitmap decodes to the source picture; an LZW round 
 Warpine's choices (unverified): hot spots in the bitmap's pels from its lower-left corner (wipfc stores the numbers as given; the IPF reference's units and origin were not at hand), the first matching hot spot winning, and `fit` keeping proportions and centring.
 
 **Run-in pictures and selected links (2026-12-08).** A `runin` picture (flag `0x10`) is a row of no height: the rows after it start past its right edge (and a gap) until they have covered its height and gaps, each counted as a row of the system font, and empty rows fill what text does not before the next picture or the page's end; a click on it is tested before the rows beside it. A picture link selected with Tab is outlined with dots round its hot spot, or the whole picture. Warpine's own (unverified): the counting by system rows, the empty rows, the dotted outline.
+
+## Addendum (2026-12-13): Previous, Search and Print (round six)
+
+- **A row below the viewer:** a search field and three push buttons, Previous, Search and Print (`HELP_FIND_ID`, `HELP_PREV_ID`, `HELP_SEARCH_ID`, `HELP_PRINT_ID` in `helpmgr.rs`); the viewer and its scroll bar sit above them.
+- **Previous** goes back to the panel shown before, as Backspace and Esc do, but keeps the window when there is none (Esc then hides it).
+- **Search** lists, as a panel of links titled "Search results", the visible headings of the instance's first library that has any whose title holds the search text (ASCII letters case aside), then the index entries holding it whose panel is not listed yet ("entry - title"), at most 200 (`search_lines`); with none, one line saying so. Choosing a result shows its panel, and Previous comes back to the list.
+- **Print** writes the panel shown as plain text, its title, a blank line, then its text with CR LF line ends (`print_text`), to `C:\HELP.TXT` through the drives, replacing it: Warpine has no printers.
+- **Warpine's own (unverified):** the row instead of IBM's menu bar (Services: Search, Print; Options: Previous …), whose layout and dialogs the public references describe only in outline; the search covering headings and index entries, not the panels' full text; Print as a file at a fixed path; the buttons' size and labels.
+- **Tests:** `helpmgr.rs`'s `the_help_windows_row_goes_back_searches_and_prints` and `search_lines_match_titles_then_index_entries`; `gui_help_viewer_searches_and_goes_back` (goldens `pm_help_search`, `pm_help_previous`, looked at); the viewer's goldens regenerated for the row.
+

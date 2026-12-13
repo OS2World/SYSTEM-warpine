@@ -51,6 +51,23 @@ pub const HELP_SCROLL_ID: u32 = 2;
 /// The contents window's title (unverified: Warpine's own).
 const HELP_CONTENTS_TITLE: &[u8] = b"Contents";
 const HELP_INDEX_TITLE: &[u8] = b"Index";
+/// The help window's row of controls below the viewer (round six, ADR-0146
+/// addendum): the search text, then Previous, Search and Print.
+const HELP_FIND_ID: u32 = 3;
+const HELP_PREV_ID: u32 = 4;
+const HELP_SEARCH_ID: u32 = 5;
+const HELP_PRINT_ID: u32 = 6;
+/// The row's buttons and its height (Warpine's own).
+const HELP_BUTTON_CX: i32 = 72;
+const HELP_ROW_CY: i32 = 24;
+/// The search results' title (unverified: Warpine's own).
+const HELP_SEARCH_TITLE: &[u8] = b"Search results";
+/// Where Print writes the panel shown, as plain text (Warpine has no
+/// printers; Warpine's own choice, unverified).
+pub const HELP_PRINT_FILE: &str = "C:\\HELP.TXT";
+/// The most search results listed, and the longest search text read.
+const MAX_SEARCH_RESULTS: usize = 200;
+const MAX_SEARCH_TEXT: usize = 64;
 
 /// Which panel `HM_DISPLAY_HELP` asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -498,11 +515,32 @@ impl super::Loader {
                     let inset = CHROME_BORDER_W + HELP_WINDOW_MARGIN;
                     // The viewer, and a vertical scroll bar at its right
                     // whose notifications reach it through the window.
-                    let text_cy = HELP_WINDOW_CY - 2 * inset - chrome_title_height();
+                    // The row of controls takes the bottom: the search text,
+                    // then Previous, Search and Print.
+                    let row_top = inset + HELP_ROW_CY + HELP_WINDOW_MARGIN;
+                    let text_cy = HELP_WINDOW_CY - inset - row_top - chrome_title_height();
+                    let add = |wm: &mut WindowManager, class: &str, text: &str, x: i32, cx: i32, id: u32, style: u32| {
+                        let c = wm.create_window(class.to_string(), w, hmq);
+                        if let Some(c) = wm.get_window_mut(c) {
+                            (c.x, c.y, c.cx, c.cy) = (x, inset, cx, HELP_ROW_CY);
+                            c.text = text.to_string();
+                            c.id = id;
+                            c.style = style | WS_VISIBLE | WS_TABSTOP;
+                            c.visible = true;
+                            c.owner = w;
+                        }
+                    };
+                    let buttons_x = HELP_WINDOW_CX - inset - 3 * HELP_BUTTON_CX - 2 * HELP_WINDOW_MARGIN;
+                    add(&mut wm, super::pm_controls::CLASS_ENTRYFIELD, "", inset, buttons_x - HELP_WINDOW_MARGIN - inset,
+                        HELP_FIND_ID, ES_MARGIN | ES_AUTOSCROLL);
+                    for (k, (label, id)) in [("Previous", HELP_PREV_ID), ("Search", HELP_SEARCH_ID), ("Print", HELP_PRINT_ID)].into_iter().enumerate() {
+                        let x = buttons_x + k as i32 * (HELP_BUTTON_CX + HELP_WINDOW_MARGIN);
+                        add(&mut wm, "WC_BUTTON", label, x, HELP_BUTTON_CX, id, BS_PUSHBUTTON);
+                    }
                     let bar_w = super::pm_frame::FRAME_SCROLLBAR_W;
                     let sb = wm.create_window(super::pm_scrollbar::CLASS_SCROLLBAR.to_string(), w, hmq);
                     if let Some(c) = wm.get_window_mut(sb) {
-                        (c.x, c.y) = (HELP_WINDOW_CX - inset - bar_w, inset);
+                        (c.x, c.y) = (HELP_WINDOW_CX - inset - bar_w, row_top);
                         (c.cx, c.cy) = (bar_w, text_cy);
                         c.id = HELP_SCROLL_ID;
                         c.style = SBS_VERT | WS_VISIBLE;
@@ -511,7 +549,7 @@ impl super::Loader {
                     }
                     let m = wm.create_window(super::pm_helpview::HELP_VIEW_CLASS.to_string(), w, hmq);
                     if let Some(c) = wm.get_window_mut(m) {
-                        (c.x, c.y) = (inset, inset);
+                        (c.x, c.y) = (inset, row_top);
                         c.cx = HELP_WINDOW_CX - 2 * inset - bar_w;
                         c.cy = text_cy;
                         c.id = HELP_TEXT_ID;
@@ -572,6 +610,30 @@ impl super::Loader {
             self.help_view_message(view, WM_VSCROLL, mp1, mp2);
             return Some(ApiResult::Normal(0));
         }
+        // The row's buttons (round six): Previous goes back without hiding
+        // the window, Search lists what matches the search text, Print
+        // writes the panel shown to a file.
+        let command = if msg == WM_COMMAND { Some(mp1 & 0xFFFF) } else { None };
+        if matches!(command, Some(HELP_PREV_ID | HELP_SEARCH_ID | HELP_PRINT_ID)) {
+            let (help, view, query) = {
+                let wm = self.shared.window_mgr.lock_or_recover();
+                if !wm.help.is_help_window(hwnd) { return None; }
+                let help = wm.help.windows.iter().find(|&(_, &w)| w == hwnd).map(|(&h, _)| h).unwrap_or(0);
+                let view = wm.find_child_by_id(hwnd, HELP_TEXT_ID).unwrap_or(0);
+                let query = wm.find_child_by_id(hwnd, HELP_FIND_ID).and_then(|f| wm.get_window(f))
+                    .map(|f| f.text.chars().take(MAX_SEARCH_TEXT).collect::<String>()).unwrap_or_default();
+                (help, view, query)
+            };
+            match command {
+                Some(HELP_PREV_ID) => { self.help_go_back(hwnd, view); }
+                Some(HELP_SEARCH_ID) => {
+                    let tid = super::interrupt::current_vcpu().unwrap_or(0);
+                    if let Ok(panel) = self.help_search(help, query.trim()) { self.show_help_window(tid, help, &panel); }
+                }
+                _ => { let _ = self.help_print(view); }
+            }
+            return Some(ApiResult::Normal(0));
+        }
         if msg != WM_CLOSE && !cancel { return None; }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if !wm.help.is_help_window(hwnd) { return None; }
@@ -594,6 +656,69 @@ impl super::Loader {
 }
 
 impl super::Loader {
+    /// Previous: help window `win`'s viewer `view` shows the panel before;
+    /// false (nothing done) when there is none.
+    fn help_go_back(&self, win: u32, view: u32) -> bool {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let back = wm.help_views.get_mut(view).map(|v| {
+            let ok = v.back();
+            (ok, super::codepage::cp_decode(&v.page.title, v.page.codepage))
+        });
+        let Some((true, caption)) = back else { return false };
+        if let Some(w) = wm.get_window_mut(win) { w.text = caption; }
+        wm.invalidate(view, None, false);
+        wm.mark_dirty(win);
+        true
+    }
+
+    /// Search: the panels of instance `help`'s first library that has any
+    /// whose title or index entry holds `query` (case aside), as a panel of
+    /// links; one line saying none matched otherwise.
+    fn help_search(&self, help: u32, query: &str) -> Result<Panel, u32> {
+        use super::ipf_file as ipf;
+        let library = self.shared.window_mgr.lock_or_recover().help.instance(help)
+            .map(|i| i.library.clone()).unwrap_or_default();
+        let mut codepage = 437;
+        for name in library.split_whitespace() {
+            let Some(data) = self.help_library(name) else { continue };
+            let Ok(header) = ipf::parse_header(&data) else { continue };
+            let Ok(toc) = ipf::parse_toc(&data, &header) else { continue };
+            let index = ipf::parse_index(&data, &header).unwrap_or_default();
+            codepage = ipf::text_codepage(&data);
+            let lines = search_lines(&index, &toc, &super::codepage::cp_encode(query, codepage));
+            if lines.is_empty() { continue; }
+            let panel = Panel::new(HELP_SEARCH_TITLE.to_vec(), lines, codepage);
+            return Ok(Panel { library: Some(name.to_string()), ..panel });
+        }
+        let none = ipf::Line { image: None, art_links: Vec::new(), indent: 0,
+            spans: vec![ipf::Span { text: super::codepage::cp_encode(&format!("No panel matches \"{query}\"."), codepage), ..Default::default() }] };
+        Ok(Panel::new(HELP_SEARCH_TITLE.to_vec(), vec![none], codepage))
+    }
+
+    /// Print: viewer `view`'s panel as plain text, its title first, written
+    /// to `HELP_PRINT_FILE` through the drives (replacing it).
+    fn help_print(&self, view: u32) -> Result<(), super::vfs::Os2Error> {
+        use super::vfs::{FileAttribute, OpenFlags, OpenMode, SharingMode};
+        let bytes = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(v) = wm.help_views.get(view) else { return Err(super::vfs::Os2Error::INVALID_HANDLE) };
+            let text = wm.get_window(view).map(|w| w.text.clone()).unwrap_or_default();
+            let title = super::codepage::cp_decode(&v.page.title, v.page.codepage);
+            print_text(&title, &text)
+        };
+        // Opened under the drive manager's lock, written after it (ADR-0168).
+        let (handle, target) = {
+            let mut dm = self.shared.drive_mgr.lock_or_recover();
+            let (h, _) = dm.open_file(HELP_PRINT_FILE, OpenMode::WriteOnly, SharingMode::DenyNone,
+                                      OpenFlags::from_raw(HELP_PRINT_OPEN_FLAGS), FileAttribute::NORMAL)?;
+            let target = dm.io_target(h);
+            (h, target)
+        };
+        let written = target.and_then(|t| t.write(&bytes));
+        let _ = self.shared.drive_mgr.lock_or_recover().close_file(handle);
+        written.map(|_| ())
+    }
+
     /// Resource `type_id` / `id` of module `hmod`, at most `max` bytes.
     fn help_resource(&self, hmod: u32, type_id: u16, id: u16, max: usize) -> Option<Vec<u8>> {
         let (at, size) = self.shared.resource_mgr.lock_or_recover().find(hmod, type_id, id)?;
@@ -791,6 +916,50 @@ impl super::Loader {
         }
         Err(error)
     }
+}
+
+/// `OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS`.
+const HELP_PRINT_OPEN_FLAGS: u32 = 0x12;
+
+/// A panel printed as plain text: its title, a blank line, its text, each
+/// line ending in CR LF.
+pub fn print_text(title: &str, text: &str) -> Vec<u8> {
+    let mut out = format!("{title}\r\n\r\n");
+    for line in text.lines() {
+        out.push_str(line.trim_end_matches('\r'));
+        out.push_str("\r\n");
+    }
+    out.into_bytes()
+}
+
+/// `query`'s search results among a library's headings `toc` and index
+/// `index` (codepage text, ASCII letters matched case aside): the visible
+/// headings holding it, then the index entries holding it whose panel is
+/// not listed yet ("entry - title"), each a link to its panel; at most
+/// `MAX_SEARCH_RESULTS`. Nothing for an empty query.
+pub(super) fn search_lines(index: &[super::ipf_file::IndexEntry], toc: &[super::ipf_file::TocEntry], query: &[u8])
+        -> Vec<super::ipf_file::Line> {
+    use super::ipf_file::{Line, Link, Span};
+    if query.is_empty() { return Vec::new(); }
+    let holds = |text: &[u8]| text.len() >= query.len()
+        && text.windows(query.len()).any(|w| w.eq_ignore_ascii_case(query));
+    let line = |text: Vec<u8>, at: u16| Line { image: None, art_links: Vec::new(), indent: 0,
+        spans: vec![Span { text, link: Some(Link::Panel(at)), ..Default::default() }] };
+    let mut listed = std::collections::HashSet::new();
+    let mut lines = Vec::new();
+    for (i, t) in toc.iter().enumerate().filter(|(_, t)| !t.hidden && holds(&t.title)) {
+        if lines.len() == MAX_SEARCH_RESULTS { return lines; }
+        listed.insert(i as u16);
+        lines.push(line(t.title.clone(), i as u16));
+    }
+    for e in index.iter().filter(|e| holds(&e.text)) {
+        if lines.len() == MAX_SEARCH_RESULTS { break; }
+        if listed.contains(&e.toc) { continue; }
+        let Some(t) = toc.get(e.toc as usize) else { continue };
+        listed.insert(e.toc);
+        lines.push(line([e.text.as_slice(), b" - ", &t.title].concat(), e.toc));
+    }
+    lines
 }
 
 /// The index's lines: one per entry, `:i2.` entries indented, each a link
@@ -1022,6 +1191,84 @@ mod tests {
         assert_eq!(contents.library.as_deref(), Some("WPHELP.HLP"));
         let index = l.help_index(help).unwrap();
         assert!(index.lines.iter().all(|x| matches!(x.spans[0].link, Some(Link::Panel(_)))));
+    }
+
+    /// Round six (ADR-0146 addendum): the help window's row. Previous goes
+    /// back without hiding the window; Search lists the panels whose title
+    /// or index entry holds the search text (a link each), or says none
+    /// does; Print writes the panel shown to C:\HELP.TXT as plain text.
+    #[test]
+    fn the_help_windows_row_goes_back_searches_and_prints() {
+        use super::super::ipf_file::Link;
+        let l = Loader::new_mock();
+        let drive_c = tempfile::tempdir().unwrap();
+        l.shared.drive_mgr.lock_or_recover()
+            .mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(drive_c.path().to_path_buf()).unwrap()));
+        let (tx, _rx) = crate::gui::create_gui_channel();
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.gui_tx = Some(tx);
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+        }
+        let help = instance_with(&l, b"WPHELP.HLP");
+        assert!(matches!(l.dispatch_builtin_control(help, HM_DISPLAY_HELP, 100, HM_RESOURCEID), ApiResult::Normal(0)));
+        let (win, view, find) = {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let win = wm.help.help_window(help).unwrap();
+            (win, wm.find_child_by_id(win, HELP_TEXT_ID).unwrap(), wm.find_child_by_id(win, HELP_FIND_ID).unwrap())
+        };
+        for id in [HELP_PREV_ID, HELP_SEARCH_ID, HELP_PRINT_ID] {
+            assert!(l.shared.window_mgr.lock_or_recover().find_child_by_id(win, id).is_some(), "button {id}");
+        }
+        let title = || l.shared.window_mgr.lock_or_recover().get_window(win).unwrap().text.clone();
+        let visible = || l.shared.window_mgr.lock_or_recover().get_window(win).unwrap().visible;
+        let key = |vk: u32| l.dispatch_builtin_control(view, WM_CHAR, KC_VIRTUALKEY, vk << 16);
+        l.shared.window_mgr.lock_or_recover().help_views.get_mut(view).unwrap().relayout(400);
+        key(VK_TAB);
+        key(VK_ENTER);
+        assert_eq!(title(), "Folders");
+        l.dispatch_builtin_control(win, WM_COMMAND, HELP_PREV_ID, 0);
+        assert_eq!(title(), "Objects");
+        l.dispatch_builtin_control(win, WM_COMMAND, HELP_PREV_ID, 0);
+        assert!(visible() && title() == "Objects", "nothing to go back to: Previous keeps the window");
+        // Search.
+        let search = |text: &str| {
+            l.shared.window_mgr.lock_or_recover().get_window_mut(find).unwrap().text = text.into();
+            l.dispatch_builtin_control(win, WM_COMMAND, HELP_SEARCH_ID, 0);
+            l.shared.window_mgr.lock_or_recover().help_views.get(view).unwrap().page.lines.clone()
+        };
+        let found = search("FOLDER");
+        assert_eq!(title(), "Search results");
+        assert!(found.iter().any(|x| x.spans[0].link == Some(Link::Panel(2))), "the Folders panel, case aside");
+        l.dispatch_builtin_control(win, WM_COMMAND, HELP_PREV_ID, 0);
+        assert_eq!(title(), "Objects", "back from the results");
+        let none = search("no such words");
+        assert_eq!(none.len(), 1);
+        assert!(none[0].spans[0].link.is_none(), "a line saying none matched");
+        // Print.
+        l.dispatch_builtin_control(win, WM_COMMAND, HELP_PRINT_ID, 0);
+        let printed = std::fs::read(drive_c.path().join("HELP.TXT")).expect("HELP.TXT written");
+        assert!(printed.starts_with(b"Search results\r\n\r\nNo panel matches"), "{:?}", String::from_utf8_lossy(&printed));
+    }
+
+    #[test]
+    fn search_lines_match_titles_then_index_entries() {
+        use super::super::ipf_file::{IndexEntry, Link, TocEntry};
+        let toc = |title: &[u8], hidden: bool| TocEntry { level: 1, hidden, has_children: false, extended: false,
+                                                          cells: Vec::new(), title: title.to_vec() };
+        let toc = vec![toc(b"Folders", false), toc(b"Hidden folder", true), toc(b"Printing", false)];
+        let entry = |text: &[u8], at: u16| IndexEntry { primary: true, secondary: false, global: false, toc: at,
+                                                        sort_key: None, text: text.to_vec(), synonyms: Vec::new() };
+        let index = vec![entry(b"folder views", 0), entry(b"folder printing", 2), entry(b"bad", 99)];
+        let lines = search_lines(&index, &toc, b"FOLDER");
+        let got: Vec<(Vec<u8>, Option<Link>)> = lines.iter().map(|x| (x.spans[0].text.clone(), x.spans[0].link.clone())).collect();
+        assert_eq!(got, vec![(b"Folders".to_vec(), Some(Link::Panel(0))),
+                             (b"folder printing - Printing".to_vec(), Some(Link::Panel(2)))],
+                   "the hidden heading left out, a panel listed once");
+        assert!(search_lines(&index, &toc, b"").is_empty());
+        assert!(search_lines(&index, &toc, b"zz").is_empty());
+        assert_eq!(print_text("T", "a\nb\r\n"), b"T\r\n\r\na\r\nb\r\n");
     }
 
     #[test]
