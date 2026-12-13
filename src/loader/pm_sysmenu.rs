@@ -124,6 +124,16 @@ impl Loader {
     /// Show the pop-up menu `WinPopupMenu` left waiting for menu `menu`,
     /// its items read again (its owner's `WM_INITMENU` may have changed
     /// them).
+    /// The items of pop-up menu `menu` as they are now, sent to the GUI,
+    /// whose open menu of it takes them (round five P6).
+    pub(super) fn refresh_open_popup(&self, menu: u32) {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let Some((items, default)) = wm.popup_items(menu) else { return };
+        if let Some(tx) = wm.gui_tx.as_ref() {
+            let _ = tx.send(GUIMessage::PopupItems { menu, items, default });
+        }
+    }
+
     pub(super) fn show_pending_popup(&self, menu: u32) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(mut request) = wm.pending_popups.remove(&menu) else { return };
@@ -286,6 +296,17 @@ mod tests {
         // Not a menu (no items): FALSE.
         assert_eq!(call(&loader, ORD_WIN_POPUP_MENU, &[client, client, client, 0, 0, 0, 0]), 0);
         assert!(messages(&rx).is_empty());
+        // Round five P6: after an open cascade's WM_INITMENU the GUI gets
+        // the items as the owner left them.
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap().menu_items[1].text = "~Save as".into();
+        loader.shared.window_mgr.lock_or_recover().queue_owner_call(
+            super::super::pm_owner::OwnerCall { control: menu, kind: OwnerCallKind::RefreshPopup });
+        assert_eq!(run_owner_calls(&loader), vec![OwnerCallKind::RefreshPopup]);
+        let got: Vec<String> = rx.try_iter().filter_map(|m| match m {
+            GUIMessage::PopupItems { menu: m, items, .. } if m == menu => Some(items[1].text.clone()),
+            _ => None,
+        }).collect();
+        assert_eq!(got, vec!["~Save as".to_string()]);
     }
 
     /// `PU_MOUSEBUTTON1`–`3` choose the buttons that work a pop-up menu,

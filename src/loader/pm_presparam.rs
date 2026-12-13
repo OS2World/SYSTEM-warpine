@@ -417,17 +417,20 @@ impl Loader {
     }
 
     /// `WM_PRESPARAMCHANGED(id)` for the windows `told` (window, procedure):
-    /// sent to those of the calling thread's queue before the call returns
-    /// `ret`, as the Reference describes, and posted to other threads'
-    /// windows (TODO(unverified): Warpine's choice; a send across threads
-    /// would wait on them).
+    /// sent before the call returns `ret`, as the Reference describes, to
+    /// another thread's windows too as a send across threads (round five
+    /// P6, as `WinSetFocus` sends `WM_SETFOCUS`); a window without a queue
+    /// (being made or gone) is posted to.
     fn pres_param_changed(&self, tid: u32, id: u32, told: Vec<(u32, u32)>, ret: u32) -> ApiResult {
         let mut steps = Vec::new();
+        let mut across = false;
         {
             let wm = self.shared.window_mgr.lock_or_recover();
             let own = wm.tid_to_hmq.get(&tid).copied();
             for (h, pfn) in told {
-                if own.is_some() && wm.find_hmq_for_hwnd(h) == own {
+                let queue = wm.find_hmq_for_hwnd(h);
+                if pfn != 0 && queue.is_some() {
+                    across |= queue != own;
                     steps.push(super::pm_hook::CallStep::send(pfn, h, WM_PRESPARAMCHANGED, id, 0));
                 } else {
                     wm.post_msg(h, WM_PRESPARAMCHANGED, id, 0);
@@ -435,7 +438,9 @@ impl Loader {
             }
         }
         if steps.is_empty() { return ApiResult::Normal(ret); }
-        self.start_chain(super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::Return(ret)))
+        let mut chain = super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::Return(ret));
+        chain.inter_thread_send = across;
+        self.start_chain(chain)
     }
 
     /// WinQueryPresParam(HWND hwnd, ULONG id1, ULONG id2, PULONG pulId,
@@ -761,6 +766,28 @@ mod tests {
         let n = call(&loader, ORD_WIN_QUERY_PRES_PARAM, &[dlg, PP_FONTNAMESIZE, 0, 0, 3, BUF, 0]);
         assert_eq!(n, 3);
         assert_eq!(loader.guest_read_bytes(BUF, 3).unwrap(), b"10.");
+    }
+
+    /// Round five P6: another thread's window is told by a send across
+    /// threads, not a post.
+    #[test]
+    fn another_threads_window_is_sent_the_change() {
+        let loader = Loader::new_mock();
+        let theirs = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let mine = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, mine);
+            let other = wm.create_mq(437);
+            wm.tid_to_hmq.insert(5, other);
+            wm.create_window("Kid".into(), HWND_DESKTOP, other)
+        };
+        match loader.pres_param_changed(0, PP_FONTNAMESIZE, vec![(theirs, 0x1234)], 1) {
+            ApiResult::CallChain(c) => {
+                assert!(c.inter_thread_send, "a send across threads");
+                assert_eq!(c.steps.len(), 1);
+            }
+            other => panic!("expected a chain, got {other:?}"),
+        }
     }
 
     #[test]

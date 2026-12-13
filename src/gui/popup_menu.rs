@@ -395,6 +395,36 @@ impl PopupMenu {
     /// it): beside the item's row, on its right, or on its left when there
     /// is no room (Warpine's choice, as its pull-downs' cascades). With
     /// `select_first` its first item that can be chosen is highlighted.
+    /// The menu's items replaced by `items` (its owner changed them in an
+    /// open cascade's `WM_INITMENU`, round five P6): each open level takes
+    /// the new items of the row it was opened from, resized where it is, a
+    /// level whose row has no cascade any more closing with those below;
+    /// the highlights stay where they still fall on an item.
+    pub fn replace_items(&mut self, items: Vec<PopupItem>) {
+        let mut levels = std::mem::take(&mut self.levels).into_iter();
+        let Some(first) = levels.next() else { return };
+        let mut placed = vec![self.resized(first, items)];
+        for level in levels {
+            let parent = placed.last().expect("the pop-up menu");
+            let sub = parent.items.get(level.from).map(|i| i.submenu.clone()).unwrap_or_default();
+            if sub.is_empty() { break; }
+            let level = self.resized(level, sub);
+            placed.push(level);
+        }
+        self.levels = placed;
+        self.stale = true;
+    }
+
+    /// `level` with `items`, its size measured again where it is (kept on
+    /// the desktop), its highlight kept if it still falls on an item.
+    fn resized(&self, level: Level, items: Vec<PopupItem>) -> Level {
+        let (w, h) = menu_size(&items, self.desktop, self.face);
+        let x = level.rect.x0.min(self.desktop.0 - w).max(0);
+        let y = level.rect.y0.min(self.desktop.1 - h).max(0);
+        let selected = level.selected.filter(|&i| items.get(i).is_some_and(PopupItem::selectable));
+        Level { items, rect: Rect::at(x, y, w, h), selected, from: level.from }
+    }
+
     fn open_cascade(&mut self, level: usize, index: usize, select_first: bool) {
         if self.levels.len() > level + 1 && self.levels[level + 1].from == index { return; }
         self.close_below(level);
@@ -650,6 +680,25 @@ mod tests {
 
     /// A menu in a face: sized to its items in it (a wider face, a wider
     /// menu), the face no higher than a row, the rows as they were.
+    /// Round five P6: an owner's changes in an open cascade's WM_INITMENU
+    /// show at once: the cascade takes its row's new items, and closes when
+    /// its row has no cascade any more.
+    #[test]
+    fn replaced_items_reach_the_open_cascades() {
+        let sub = |n: u32| (0..n).map(|k| PopupItem::new(10 + k, &format!("Sub {k}"), "", true)).collect::<Vec<_>>();
+        let items = |n: u32| vec![PopupItem::new(1, "Plain", "", true), PopupItem::new(2, "More", "", true).with_submenu(sub(n), None)];
+        let mut m = PopupMenu::new(items(2), 10, 10, (800, 600), false);
+        m.open_cascade(0, 1, false);
+        assert_eq!(m.cascades(), 1);
+        let before = m.parts()[1];
+        m.replace_items(items(4));
+        assert_eq!(m.cascades(), 1, "still open");
+        assert_eq!(m.levels[1].items.len(), 4, "with its new items");
+        assert!(m.parts()[1].height() > before.height(), "and taller");
+        m.replace_items(vec![PopupItem::new(1, "Plain", "", true), PopupItem::new(2, "More", "", true)]);
+        assert_eq!(m.cascades(), 0, "its row has no cascade now");
+    }
+
     #[test]
     fn a_menu_in_a_face_is_sized_in_it() {
         let mono = FontSpec::from_facename("Courier", false, false, 40);

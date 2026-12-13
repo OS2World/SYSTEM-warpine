@@ -30,6 +30,9 @@ pub enum GUIMessage {
     TrackFrame { frame: u32, size: bool },
     /// Show a pop-up menu (`WinPopupMenu`).
     PopupMenu(PopupRequest),
+    /// Pop-up menu `menu`'s items as they are now, after an open
+    /// cascade's `WM_INITMENU` (round five P6): the open menu takes them.
+    PopupItems { menu: u32, items: Vec<crate::loader::pm_types::MenuItem>, default: Option<u32> },
     /// Move the host pointer to desktop point `(x, y)`, bottom-left origin
     /// (`WinSetPointerPos`).
     SetPointerPos { x: i32, y: i32 },

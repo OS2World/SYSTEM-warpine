@@ -117,7 +117,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **System and pop-up menus**
   - [ ] The greyed Window list item; Alt+F11.
   - [ ] `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` for subclassed frames (ADR-0089 phase 2), the pointer taking over keyboard tracking, `WinTrackRect` on the desktop.
-  - [ ] A cascade's items changed in its `WM_INITMENU` showing at once (they show from the next opening).
 - [ ] **Input**
   - [ ] The horizontal wheel.
 - [ ] **PM errors**
@@ -134,7 +133,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Presentation parameters**
   - [ ] Title and menu bars, and pop-up menus' rows, growing with a larger `PP_FONTNAMESIZE` (their fonts are fitted to the bars' and rows' heights).
   - [ ] A circular slider's `PP_BORDERLIGHTCOLOR` / `PP_BORDERDARKCOLOR` and disabled light / dark borders: the PM Guide's table names them but not which part of the dial they edge.
-  - [ ] `WM_PRESPARAMCHANGED` sent (not posted) to other threads' windows.
   - [ ] `SS_ICON` / `SS_BITMAP` from the dialog's module; locking one window.
   - [ ] 🚧 `DB_RAISED` / `DB_DEPRESSED`: only an unofficial source names them (Rick Papo's *Undocumented Features of OS/2*, OS2World/DEV-SAMPLES-CPI-UnDoc: 0x0400 raised, 0x0800 sunken, "not official"), not how they draw.
 - [ ] **Applications, switch list**

@@ -1655,14 +1655,18 @@ impl SdlRenderer {
     /// The pop-up menu's highlight moved: a `WinPopupMenu` menu's owner
     /// gets `WM_MENUSELECT(MPFROM2SHORT(id, FALSE), menu)`.
     fn popup_selection(&mut self, shared: &SharedState) {
-        // A cascade that opened: WM_INITMENU(item, menu) to the owner (its
-        // items show as they were; what the owner changes shows next time).
+        // A cascade that opened: WM_INITMENU(item, menu) to the owner, then
+        // the menu's items as the owner left them (round five P6: what it
+        // changed shows at once).
         let cascades = self.popup.as_ref().map(PopupMenu::open_cascade_ids).unwrap_or_default();
         if cascades != self.popup_cascades {
             if let PopupOwner::Menu { menu, .. } = &self.popup_owner {
+                let mut opened = false;
                 for id in cascades.iter().filter(|id| !self.popup_cascades.contains(id)) {
                     menu_owner_call(shared, *menu, OwnerCallKind::MenuInit { id: *id as u16 });
+                    opened = true;
                 }
+                if opened { menu_owner_call(shared, *menu, OwnerCallKind::RefreshPopup); }
             }
             self.popup_cascades = cascades;
         }
@@ -3193,6 +3197,16 @@ impl PmRenderer for SdlRenderer {
                 self.end_frame_track(shared);
                 self.close_popup(shared);
                 self.open_popup_request(req);
+            }
+            GUIMessage::PopupItems { menu, items, default } => {
+                // The open menu of `menu` only: one closed since is not opened again.
+                if let (Some(popup), PopupOwner::Menu { menu: open, styles, .. }) = (self.popup.as_mut(), &mut self.popup_owner)
+                    && *open == menu {
+                    styles.clear();
+                    collect_styles(&items, styles);
+                    popup.replace_items(menu_popup_items(&items, default));
+                    self.overlay_changed = true;
+                }
             }
             GUIMessage::SetClipboardText(text) => {
                 let _ = self.set_host_clipboard(shared, &text);
