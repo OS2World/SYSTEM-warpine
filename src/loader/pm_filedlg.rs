@@ -1070,7 +1070,7 @@ impl Loader {
         let n = files.len().min(MAX_FQF_FILES);
         let step = if wide { 8 } else { 4 };
         let size = n * (step + CCHMAXPATH);
-        let Some(block) = self.shared.mem_mgr.lock_or_recover().alloc(size as u32) else { return 0 };
+        let Some(block) = self.shared.mem_mgr.lock_or_recover().alloc_kept(size as u32) else { return 0 };
         let names = block.wrapping_add((n as u32).wrapping_mul(step as u32));
         for (i, f) in files.iter().take(n).enumerate() {
             let at = names.wrapping_add((i * CCHMAXPATH) as u32);

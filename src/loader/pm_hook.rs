@@ -504,6 +504,10 @@ pub(crate) struct CallChain {
     pub steps: VecDeque<CallStep>,
     /// Result of the last call made.
     pub last: u32,
+    /// The last call's whole RAX: a WE window procedure's 64-bit MRESULT,
+    /// which `ReturnLast` gives a WE caller whole (code review
+    /// 2026-12-14: a send to another thread's window cut it to 32 bits).
+    pub last_wide: u64,
     /// Results of the calls made, in order.
     pub results: Vec<u32>,
     /// Whether a `stop_on_true` call returned TRUE.
@@ -548,11 +552,19 @@ pub(crate) const ORD_WIN_SEND_MSG: u32 = 920;
 
 impl CallChain {
     pub fn new(tid: u32, steps: Vec<CallStep>, hooks: bool, then: ChainThen) -> Self {
-        CallChain { tid, steps: steps.into(), last: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None }
+        CallChain { tid, steps: steps.into(), last: 0, last_wide: 0, results: Vec::new(), stopped: false, calling: 0, answered: 0, hooks, inter_thread_send: false, then, we_args: None }
     }
 
     /// A call returned `result`; `stops` = it was a `stop_on_true` call.
     pub fn returned(&mut self, result: u32, stops: bool) {
+        self.returned_wide(u64::from(result), stops);
+    }
+
+    /// A call returned `rax` whole (a WE procedure's 64-bit result); its
+    /// low half is what [`Self::returned`] records.
+    pub fn returned_wide(&mut self, rax: u64, stops: bool) {
+        let result = rax as u32;
+        self.last_wide = rax;
         self.last = result;
         self.results.push(result);
         if stops && result != 0 {

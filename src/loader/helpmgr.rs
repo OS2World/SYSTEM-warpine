@@ -696,7 +696,9 @@ impl super::Loader {
     }
 
     /// Print: viewer `view`'s panel as plain text, its title first, written
-    /// to `HELP_PRINT_FILE` through the drives (replacing it).
+    /// through the drives to the first of `HELP_PRINT_FILE`, `C:\HELP1.TXT`
+    /// … `C:\HELP999.TXT` that does not exist yet (code review 2026-12-14:
+    /// it replaced a file of the user's).
     fn help_print(&self, view: u32) -> Result<(), super::vfs::Os2Error> {
         use super::vfs::{FileAttribute, OpenFlags, OpenMode, SharingMode};
         let bytes = {
@@ -709,8 +711,17 @@ impl super::Loader {
         // Opened under the drive manager's lock, written after it (ADR-0168).
         let (handle, target) = {
             let mut dm = self.shared.drive_mgr.lock_or_recover();
-            let (h, _) = dm.open_file(HELP_PRINT_FILE, OpenMode::WriteOnly, SharingMode::DenyNone,
-                                      OpenFlags::from_raw(HELP_PRINT_OPEN_FLAGS), FileAttribute::NORMAL)?;
+            let mut opened = Err(super::vfs::Os2Error::OPEN_FAILED);
+            for n in 0..=MAX_HELP_PRINT_FILES {
+                let name = help_print_file(n);
+                opened = dm.open_file(&name, OpenMode::WriteOnly, SharingMode::DenyNone,
+                                      OpenFlags::from_raw(HELP_PRINT_OPEN_FLAGS), FileAttribute::NORMAL);
+                match &opened {
+                    Err(e) if *e == super::vfs::Os2Error::OPEN_FAILED || *e == super::vfs::Os2Error::FILE_EXISTS => continue,
+                    _ => break,
+                }
+            }
+            let (h, _) = opened?;
             let target = dm.io_target(h);
             (h, target)
         };
@@ -918,8 +929,17 @@ impl super::Loader {
     }
 }
 
-/// `OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS`.
-const HELP_PRINT_OPEN_FLAGS: u32 = 0x12;
+/// `OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_FAIL_IF_EXISTS`: Print never
+/// replaces a file.
+const HELP_PRINT_OPEN_FLAGS: u32 = 0x10;
+
+/// How many numbered names Print tries after `HELP_PRINT_FILE`.
+const MAX_HELP_PRINT_FILES: u32 = 999;
+
+/// Print's `n`th file name: `HELP_PRINT_FILE`, then `C:\HELP<n>.TXT`.
+fn help_print_file(n: u32) -> String {
+    if n == 0 { HELP_PRINT_FILE.to_string() } else { format!("C:\\HELP{n}.TXT") }
+}
 
 /// A panel printed as plain text: its title, a blank line, its text, each
 /// line ending in CR LF.
@@ -1250,6 +1270,12 @@ mod tests {
         l.dispatch_builtin_control(win, WM_COMMAND, HELP_PRINT_ID, 0);
         let printed = std::fs::read(drive_c.path().join("HELP.TXT")).expect("HELP.TXT written");
         assert!(printed.starts_with(b"Search results\r\n\r\nNo panel matches"), "{:?}", String::from_utf8_lossy(&printed));
+        // Printed again: the first file is kept, the next free name taken.
+        l.dispatch_builtin_control(win, WM_COMMAND, HELP_PREV_ID, 0);
+        l.dispatch_builtin_control(win, WM_COMMAND, HELP_PRINT_ID, 0);
+        assert_eq!(std::fs::read(drive_c.path().join("HELP.TXT")).expect("kept"), printed, "HELP.TXT not replaced");
+        let again = std::fs::read(drive_c.path().join("HELP1.TXT")).expect("HELP1.TXT written");
+        assert!(again.starts_with(b"Objects\r\n"), "{:?}", String::from_utf8_lossy(&again));
     }
 
     #[test]

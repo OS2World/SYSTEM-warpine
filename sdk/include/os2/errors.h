@@ -65,8 +65,8 @@
 #define ERROR_MAX_THRDS_REACHED       164
 #define ERROR_BUSY                    170
 #define ERROR_ALREADY_EXISTS          183
-#define ERROR_BAD_EXE_FORMAT          193
 #define ERROR_SEM_NOT_FOUND           187
+#define ERROR_BAD_EXE_FORMAT          193
 #define ERROR_ENVVAR_NOT_FOUND        203
 #define ERROR_NO_SIGNAL_SENT          205
 #define ERROR_FILENAME_EXCED_RANGE    206

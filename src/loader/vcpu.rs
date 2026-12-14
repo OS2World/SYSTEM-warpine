@@ -1400,7 +1400,7 @@ impl super::Loader {
                                     FrameKind::CallChain { mut chain, stops } => {
                                         // A hook or broadcast call returned: on
                                         // with the chain (pm_hook.rs).
-                                        chain.returned(result, stops);
+                                        chain.returned_wide(if self.is_we() { regs.rax } else { u64::from(result) }, stops);
                                         continue_call_chain(
                                             &mut *vcpu, self, &mut callback_stack,
                                             chain, frame.saved_rip, frame.saved_rsp,
@@ -2839,7 +2839,11 @@ fn continue_call_chain(
         ChainEnd::Return(v) => {
             regs.rip = saved_rip;
             regs.rsp = saved_rsp;
-            regs.rax = v as u64;
+            // A WE caller gets the last procedure's whole MRESULT.
+            regs.rax = match chain.then {
+                super::pm_hook::ChainThen::ReturnLast if loader.is_we() && chain.last == v => chain.last_wide,
+                _ => v as u64,
+            };
             // A WE program's start (ADR-0198): its DLLs initialized, the
             // entry point gets the registers it started with.
             if let (super::pm_hook::ChainThen::StartProcess, Some(a)) = (&chain.then, chain.we_args) {
@@ -3441,6 +3445,27 @@ pub(super) mod tests {
         assert_eq!((regs.rip, regs.rsp, regs.rax), (0x4000, saved_rsp, 77));
         assert!(stack.is_empty());
         assert!(!loader.shared.window_mgr.lock_or_recover().owner_drawing.contains(&hmq), "the chain ended");
+    }
+
+    /// A WE caller of a chain ending `ReturnLast` (a send to another
+    /// thread's window) gets the window procedure's whole 64-bit MRESULT
+    /// (code review 2026-12-14: it was cut to its low half); a 32-bit
+    /// caller gets the low half.
+    #[test]
+    fn a_we_callers_chain_returns_the_procedures_whole_result() {
+        use super::super::pm_hook::{CallChain, CallStep, ChainThen};
+        for (we, want) in [(true, 0xFFFF_FFFF_FFFF_FFFFu64), (false, 0xFFFF_FFFF)] {
+            let loader = super::super::Loader::new_mock();
+            loader.shared.we_program.store(we, std::sync::atomic::Ordering::Relaxed);
+            let mut vcpu = MockVcpu::new();
+            let mut stack = Vec::new();
+            let mut chain = Box::new(CallChain::new(0, vec![CallStep::hook(0x7000, vec![1, 2, 3, 4], false)], false, ChainThen::ReturnLast));
+            chain.steps.clear();
+            chain.returned_wide(u64::MAX, false);
+            continue_call_chain(&mut vcpu, &loader, &mut stack, chain, 0x4000, 0x8_0000);
+            let regs = vcpu.get_regs().unwrap();
+            assert_eq!((regs.rip, regs.rax), (0x4000, want), "WE: {we}");
+        }
     }
 
     /// A call chain makes its calls just below the caller's stack, the

@@ -646,9 +646,6 @@ fn menu_command_msg(styles: &HashMap<u32, u16>, id: u32) -> u32 {
     if style & MIS_SYSCOMMAND != 0 { WM_SYSCOMMAND } else if style & MIS_HELP != 0 { WM_HELP } else { WM_COMMAND }
 }
 
-/// Queue owner call `kind` for menu window `menu` (none for 0) and wake
-/// the owner's thread with `WM_NULL` to the menu: the call runs when that
-/// thread has dispatched it (`pm_owner.rs`).
 /// The scroll messages a wheel event makes: `steps` notches up (positive)
 /// or down as `WM_VSCROLL` `SB_LINEUP` / `SB_LINEDOWN`, and `h_steps`
 /// right (positive) or left as `WM_HSCROLL` `SB_LINERIGHT` / `SB_LINELEFT`,
@@ -661,6 +658,9 @@ fn wheel_scrolls(steps: i32, h_steps: i32) -> Vec<(u32, u32)> {
     std::iter::repeat_n(v, lines(steps)).chain(std::iter::repeat_n(h, lines(h_steps))).collect()
 }
 
+/// Queue owner call `kind` for menu window `menu` (none for 0) and wake
+/// the owner's thread with `WM_NULL` to the menu: the call runs when that
+/// thread has dispatched it (`pm_owner.rs`).
 fn menu_owner_call(shared: &SharedState, menu: u32, kind: OwnerCallKind) {
     if menu == 0 { return; }
     let queued = {

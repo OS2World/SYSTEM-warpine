@@ -637,15 +637,19 @@ impl Server {
     /// go: the first event that must wait holds back those behind it.
     fn dispatch_input(&mut self) {
         while let Some((input, target)) = next_input(&mut self.queue, &mut self.model, &self.in_flight) {
-            let Some(slot) = target else { continue };
+            let pointer_input = matches!(input, Input::Motion { .. } | Input::Button { .. } | Input::Wheel { .. });
+            let Some(slot) = target else {
+                // Over no program's picture: the arrow.
+                if pointer_input && let Some(shape) = self.owners.left() { self.pointer.apply(shape); }
+                continue;
+            };
             let Some(client) = self.clients.get(&slot) else { continue };
             let token = self.next_token;
             self.next_token += 1;
             let moves_focus = moves_input(&input);
             // The pointer moving to another program shows that program's
             // pointer.
-            if matches!(input, Input::Motion { .. } | Input::Button { .. } | Input::Wheel { .. })
-                && let Some(shape) = self.owners.entered(slot) {
+            if pointer_input && let Some(shape) = self.owners.entered(slot) {
                 self.pointer.apply(shape);
             }
             client.send(&ServerMsg::Input { token, input });
@@ -861,7 +865,8 @@ impl Server {
                     Pointer::Image { width, height, hot_x, hot_y, rgba } => Some(PointerShape::Image(
                         Arc::new(PointerImage { width, height, hot_x, hot_y, rgba, hi: None }))),
                 };
-                if let Some(shape) = self.owners.asked(slot, shape) { self.pointer.apply(shape); }
+                let confined = self.is_confined(slot);
+                if let Some(shape) = self.owners.asked(slot, confined, shape) { self.pointer.apply(shape); }
             }
             ClientMsg::WarpPointer { .. } if self.is_confined(slot) && !self.may_take_pointer(slot) => {}
             ClientMsg::WarpPointer { x, y } => {
@@ -1354,22 +1359,29 @@ fn moves_input(input: &Input) -> bool {
 /// button is routed (who holds the pointer) only once it goes.
 fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: &InFlight)
     -> Option<(Input, Option<u32>)> {
-    let keys = matches!(queue.front()?, Input::Key { .. } | Input::Text(_) | Input::Compose { .. });
-    let target = match queue.front()? {
-        Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
-        | Input::Button { x, y, .. } => model.pointer_target(*x, *y),
-        Input::Key { .. } | Input::Text(_) | Input::Compose { .. } => model.key_target(),
-    };
     // A system-modal message box (MB_SYSTEMMODAL, round six): its program
-    // takes the keys, and pointer input for any other is dropped, unrouted.
-    let target = match model.system_modal() {
-        Some(m) if keys => Some(m),
-        Some(m) if target != Some(m) => {
-            let input = queue.pop_front()?;
-            return Some((input, None));
-        }
-        _ => target,
+    // takes the keys, and pointer input for any other is dropped (a
+    // button's release still counted); Ctrl+Alt+Esc lets go of its hold.
+    let modal = model.system_modal();
+    if let (Some(m), Some(Input::Key { down: true, scancode, mods, .. })) = (modal, queue.front())
+        && is_modal_escape(*scancode, *mods) && model.release_system_modal() {
+        warn!("[desktop] the user let go of client {m}'s system-modal hold");
+        let input = queue.pop_front()?;
+        return Some((input, None));
+    }
+    let target = match (queue.front()?, modal) {
+        (Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
+         | Input::Button { x, y, .. }, Some(m)) => model.modal_pointer_target(m, *x, *y),
+        (Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
+         | Input::Button { x, y, .. }, None) => model.pointer_target(*x, *y),
+        (Input::Key { .. } | Input::Text(_) | Input::Compose { .. }, Some(m)) => Some(m),
+        (Input::Key { .. } | Input::Text(_) | Input::Compose { .. }, None) => model.key_target(),
     };
+    if modal.is_some() && target.is_none() {
+        let input = queue.pop_front()?;
+        if let Input::Button { button, down, .. } = input { model.dropped_button(button, down); }
+        return Some((input, None));
+    }
     if let Some(slot) = target && !in_flight.may_send(slot, Instant::now()) {
         return None;
     }
@@ -1382,6 +1394,16 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
         _ => {}
     }
     Some((input, target))
+}
+
+/// Whether a key press is Ctrl+Alt+Esc, the user's way out of a
+/// system-modal box's hold on the session (Warpine's own choice,
+/// unverified: OS/2 documents none).
+fn is_modal_escape(scancode: i32, mods: u16) -> bool {
+    let mods = sdl3::keyboard::Mod::from_bits_truncate(mods);
+    scancode == sdl3::keyboard::Scancode::Escape as i32
+        && mods.intersects(sdl3::keyboard::Mod::LCTRLMOD | sdl3::keyboard::Mod::RCTRLMOD)
+        && mods.intersects(sdl3::keyboard::Mod::LALTMOD | sdl3::keyboard::Mod::RALTMOD)
 }
 
 /// One input event sent and not read yet.
@@ -1461,11 +1483,23 @@ struct PointerOwners {
 }
 
 impl PointerOwners {
-    /// Client `slot` asks for `shape`: kept, and the shape to show now
-    /// when the pointer is with it (or with no client yet).
-    fn asked(&mut self, slot: u32, shape: Option<PointerShape>) -> Option<Option<PointerShape>> {
+    /// Client `slot` (`confined`: a package's process) asks for `shape`:
+    /// kept, and the shape to show now when the pointer is with it, or
+    /// with no client yet and it is not confined (code review 2026-12-14:
+    /// a package's process set the host pointer before the first input
+    /// and after the current client went).
+    fn asked(&mut self, slot: u32, confined: bool, shape: Option<PointerShape>) -> Option<Option<PointerShape>> {
         self.shapes.insert(slot, shape.clone());
-        self.current.is_none_or(|c| c == slot).then_some(shape)
+        match self.current {
+            Some(c) => (c == slot).then_some(shape),
+            None => (!confined).then_some(shape),
+        }
+    }
+
+    /// The pointer's input goes to no client (bare desktop): the arrow,
+    /// when it was with one.
+    fn left(&mut self) -> Option<Option<PointerShape>> {
+        self.current.take().map(|_| Some(PointerShape::System(SystemPointer::Arrow)))
     }
 
     /// The pointer's input goes to client `slot`: the shape to show when it
@@ -1501,14 +1535,21 @@ mod tests {
         let mut o = PointerOwners::default();
         assert_eq!(o.entered(editor), Some(arrow()), "a program that never asked: the arrow");
         assert_eq!(o.entered(editor), None, "still with it: nothing to change");
-        assert_eq!(o.asked(editor, text()), Some(text()), "its own pointer, shown at once");
+        assert_eq!(o.asked(editor, false, text()), Some(text()), "its own pointer, shown at once");
         assert_eq!(o.entered(shell), Some(arrow()), "another program: its pointer, not the editor's");
-        assert_eq!(o.asked(editor, text()), None, "the editor's ask waits while the pointer is elsewhere");
-        assert_eq!(o.asked(shell, None), Some(None), "the shell hides its pointer");
+        assert_eq!(o.asked(editor, false, text()), None, "the editor's ask waits while the pointer is elsewhere");
+        assert_eq!(o.asked(shell, false, None), Some(None), "the shell hides its pointer");
         assert_eq!(o.entered(editor), Some(text()), "back at the editor: its kept pointer");
         o.gone(editor);
         assert_eq!(o.entered(shell), Some(None), "the shell's kept (hidden) pointer");
         assert_eq!(o.entered(editor), Some(arrow()), "a slot used again starts with the arrow");
+        // Over the bare desktop: the arrow, and then nobody has the pointer.
+        assert_eq!(o.left(), Some(arrow()));
+        assert_eq!(o.left(), None, "already shown");
+        let package = 3;
+        assert_eq!(o.asked(package, true, text()), None, "a package's process sets no pointer while nobody has it");
+        assert_eq!(o.asked(shell, false, None), Some(None), "a program outside packages does");
+        assert_eq!(o.entered(package), Some(text()), "the package's own pointer, once the pointer is with it");
     }
 
     #[test]
@@ -1711,6 +1752,56 @@ mod tests {
         model.update(3, &update(3, 400, 0, true), |f| f >> 20 == 3);
         model.confine(3);
         assert!(!model.set_system_modal(3, boxed(3)));
+    }
+
+    /// A program holding a button or the capture as another program's
+    /// system-modal box comes up keeps neither the box's clicks nor its
+    /// hold after the box (code review 2026-12-14), and Ctrl+Alt+Esc lets
+    /// go of the box's hold on the session.
+    #[test]
+    fn a_system_modal_box_takes_clicks_from_a_program_holding_the_pointer() {
+        use crate::desktop::proto::{Activation, Area, Item, Update};
+        let frame = |c: u32| c << 20 | 1;
+        let boxed = |c: u32| c << 20 | 2;
+        let update = |c: u32, x: i32, with_box: bool| {
+            let mut items = vec![Item { shadow: 0, frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }];
+            if with_box {
+                items.push(Item { shadow: 0, frame: boxed(c), pixmap: 2, x: x + 10, y: 10, parts: vec![Area::new(0, 0, 50, 30)] });
+            }
+            Update { active: Activation { frame: if c == 1 { frame(1) } else { 0 }, seq: 1 }, raised: vec![], lowered: vec![],
+                     damage: vec![], overlay: None, desktop: 0, taskbar: 0, taskbar_strip: 0, items }
+        };
+        let mut model = DesktopModel::new();
+        model.update(1, &update(1, 0, false), |f| f >> 20 == 1);
+        model.update(2, &update(2, 200, true), |f| f >> 20 == 2);
+        let button = |down, x| Input::Button { down, button: 1, clicks: 1, x, y: 50 };
+        let flight = InFlight::default();
+        let go = |m: &mut DesktopModel, input: Input| {
+            let mut q = VecDeque::from([input]);
+            next_input(&mut q, m, &flight).map(|(_, t)| t)
+        };
+        // Client 1 presses, then client 2's box comes up.
+        assert_eq!(go(&mut model, button(true, 50)), Some(Some(1)));
+        assert_eq!(model.held_by(), Some(1));
+        assert!(model.set_system_modal(2, boxed(2)));
+        assert_eq!(go(&mut model, button(false, 50)), Some(None), "client 1's release is dropped ...");
+        assert_eq!(model.held_by(), None, "... but counted");
+        // Client 1 keeps the capture: the box's clicks still reach it.
+        model.set_capture(1, true);
+        assert_eq!(go(&mut model, button(true, 250)), Some(Some(2)), "the box's program takes its click");
+        assert_eq!(go(&mut model, button(false, 250)), Some(Some(2)));
+        assert_eq!(go(&mut model, button(true, 50)), Some(None), "client 1's window, captured or not, gets nothing");
+        go(&mut model, button(false, 50));
+        // Ctrl+Alt+Esc: the session's input is free again, the box shown.
+        let escape = Input::Key { down: true, scancode: sdl3::keyboard::Scancode::Escape as i32, keycode: 27,
+            mods: (sdl3::keyboard::Mod::LCTRLMOD | sdl3::keyboard::Mod::LALTMOD).bits(), repeat: false };
+        let plain_escape = Input::Key { down: true, scancode: sdl3::keyboard::Scancode::Escape as i32, keycode: 27, mods: 0, repeat: false };
+        assert_eq!(go(&mut model, plain_escape), Some(Some(2)), "Esc alone goes to the box");
+        assert_eq!(model.system_modal(), Some(2));
+        assert_eq!(go(&mut model, escape), Some(None), "Ctrl+Alt+Esc is the server's own");
+        assert_eq!(model.system_modal(), None);
+        model.set_capture(1, false);
+        assert_eq!(go(&mut model, button(true, 50)), Some(Some(1)), "clicks reach other programs again");
         assert_eq!(model.system_modal(), None);
     }
 

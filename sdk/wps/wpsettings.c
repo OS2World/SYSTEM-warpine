@@ -529,6 +529,22 @@ static void fill_list( HWND page, ULONG id, PSZ items )
     }
 }
 
+/* Comma-separated `items` into `out` (`cap` bytes), whole items only: a
+ * list too long ends at the last item that fits (code review 2026-12-14:
+ * Undo's copy was cut inside an item). */
+static void copy_items( char *out, size_t cap, PSZ items )
+{
+    size_t n = items ? strlen( items ) : 0;
+    out[0] = '\0';
+    if( !n ) return;
+    if( n >= cap ) {
+        n = cap - 1;
+        while( n && items[n] != ',' ) n--;
+    }
+    memcpy( out, items, n );
+    out[n] = '\0';
+}
+
 /* List `id`'s items joined with commas into `out` (`cap` bytes); FALSE
  * when they do not fit. */
 static BOOL join_list( HWND page, ULONG id, char *out, size_t cap )
@@ -548,6 +564,20 @@ static BOOL join_list( HWND page, ULONG id, char *out, size_t cap )
         len += k;
     }
     return( TRUE );
+}
+
+/* `text` added at the end of list `id`, unless the list joined would no
+ * longer fit what the program keeps: then refused with a beep (code
+ * review 2026-12-14: the page showed it, the program never stored it). */
+static BOOL add_item( HWND page, ULONG id, const char *text )
+{
+    char  v[PAGE_TEXT_MAX];
+    SHORT at = (SHORT)SHORT1FROMMR( WinSendDlgItemMsg( page, id, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( text ) ) );
+    if( at < 0 ) return( FALSE );
+    if( join_list( page, id, v, sizeof( v ) ) ) return( TRUE );
+    WinSendDlgItemMsg( page, id, LM_DELETEITEM, MPFROMSHORT( at ), 0 );
+    WinAlarm( HWND_DESKTOP, WA_ERROR );
+    return( FALSE );
 }
 
 /* Whether list `id` holds `text`. */
@@ -877,8 +907,8 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         control( page, WC_BUTTON, "Remove", BS_PUSHBUTTON, 2 * MARGIN + half, y, half, ROW_CY, ID_ASC_FILTER_DEL );
         for( i = 0; ( t = wrp_wps_known_type( i ) ) != NULL; i++ )
             WinSendDlgItemMsg( page, ID_ASC_ALL, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( t ) );
-        strncpy( p->text[0], types ? types : "", PAGE_TEXT_MAX - 1 );
-        strncpy( p->text[1], filters ? filters : "", PAGE_TEXT_MAX - 1 );
+        copy_items( p->text[0], PAGE_TEXT_MAX, types );
+        copy_items( p->text[1], PAGE_TEXT_MAX, filters );
         fill_list( page, ID_ASC_TYPES, p->text[0] );
         fill_list( page, ID_ASC_FILTERS, p->text[1] );
         break;
@@ -1043,7 +1073,7 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
             text[0] = '\0';
             WinSendDlgItemMsg( page, ID_ASC_ALL, LM_QUERYITEMTEXT, MPFROM2SHORT( sel, sizeof( text ) ), MPFROMP( text ) );
             if( !text[0] || list_has( page, ID_ASC_TYPES, text ) ) return;
-            WinSendDlgItemMsg( page, ID_ASC_TYPES, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( text ) );
+            if( !add_item( page, ID_ASC_TYPES, text ) ) return;
             break;
         case ID_ASC_TYPE_DEL:
         case ID_ASC_FILTER_DEL:
@@ -1056,7 +1086,7 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
             WinQueryDlgItemText( page, ID_ASC_FILTER, sizeof( text ), text );
             /* A filter holds no comma: the list's separator. */
             if( !text[0] || strchr( text, ',' ) || list_has( page, ID_ASC_FILTERS, text ) ) return;
-            WinSendDlgItemMsg( page, ID_ASC_FILTERS, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( text ) );
+            if( !add_item( page, ID_ASC_FILTERS, text ) ) return;
             WinSetDlgItemText( page, ID_ASC_FILTER, "" );
             break;
         default:

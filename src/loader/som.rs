@@ -1215,13 +1215,13 @@ impl Loader {
             let mut rt = self.shared.som.lock_or_recover();
             if rt.heap.blocks.len() >= MAX_BLOCKS { return None; }
             let at = if rounded > SMALL_MAX {
-                let at = self.shared.mem_mgr.lock_or_recover().alloc(rounded)?;
+                let at = self.shared.mem_mgr.lock_or_recover().alloc_kept(rounded)?;
                 rt.heap.big.insert(at);
                 at
             } else if let Some(at) = rt.heap.take(rounded) {
                 at
             } else {
-                let arena = self.shared.mem_mgr.lock_or_recover().alloc(ARENA_SIZE)?;
+                let arena = self.shared.mem_mgr.lock_or_recover().alloc_kept(ARENA_SIZE)?;
                 rt.heap.add_arena(arena);
                 rt.heap.take(rounded)?
             };

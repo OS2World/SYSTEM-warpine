@@ -208,7 +208,7 @@ impl RexxApi {
 /// How a wait for an interpreter ended.
 enum Wait {
     /// Make this handler call.
-    Chain(CallChain),
+    Chain(Box<CallChain>),
     /// RexxStart returns this.
     Return(u32),
 }
@@ -377,7 +377,7 @@ impl Loader {
         }
         debug!("  RexxStart('{}'): session {}", String::from_utf8_lossy(&name), session.id);
         match self.rexx_wait(&session) {
-            Wait::Chain(chain) => self.start_chain(chain),
+            Wait::Chain(chain) => self.start_chain(*chain),
             Wait::Return(v) => ApiResult::Normal(v),
         }
     }
@@ -432,7 +432,7 @@ impl Loader {
                 Ok(ToVcpu::Call { proc_addr, args }) => {
                     session.in_handler.store(true, Ordering::Release);
                     let step = CallStep::hook(proc_addr, args, false);
-                    return Wait::Chain(CallChain::new(session.tid, vec![step], false, ChainThen::Rexx { session: session.id }));
+                    return Wait::Chain(Box::new(CallChain::new(session.tid, vec![step], false, ChainThen::Rexx { session: session.id })));
                 }
                 Ok(ToVcpu::Done { rc, retc, result }) => {
                     if session.retc_ptr != 0 { self.write_out::<i16>(session.retc_ptr, retc); }
@@ -483,7 +483,7 @@ impl Loader {
         session.in_handler.store(false, Ordering::Release);
         let _ = session.to_interp.lock_or_recover().send(ToInterp::Returned(result));
         match self.rexx_wait(&session) {
-            Wait::Chain(chain) => ChainEnd::Next(Box::new(chain)),
+            Wait::Chain(chain) => ChainEnd::Next(chain),
             Wait::Return(v) => ChainEnd::Return(v),
         }
     }

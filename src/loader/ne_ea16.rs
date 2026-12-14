@@ -56,7 +56,7 @@ impl super::Loader {
 
     /// Run `f` with a block of `size` bytes of the process's memory.
     fn with_block(&self, size: u32, f: impl FnOnce(u32) -> u32) -> u32 {
-        let Some(b) = self.shared.mem_mgr.lock_or_recover().alloc(size) else { return ERROR_NOT_ENOUGH_MEMORY };
+        let Some(b) = self.shared.mem_mgr.lock_or_recover().alloc_kept(size) else { return ERROR_NOT_ENOUGH_MEMORY };
         let rc = f(b);
         self.shared.mem_mgr.lock_or_recover().free(b);
         rc

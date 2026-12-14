@@ -339,7 +339,7 @@ impl Loader {
         let buf = if data.is_empty() {
             0
         } else {
-            match self.shared.mem_mgr.lock_or_recover().alloc(data.len() as u32) {
+            match self.shared.mem_mgr.lock_or_recover().alloc_kept(data.len() as u32) {
                 Some(b) => b,
                 None => return result,
             }

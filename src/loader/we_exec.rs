@@ -1410,7 +1410,7 @@ impl super::Loader {
                 _ => return ApiResult::Normal(ERROR_INVALID_PARAMETER),
             }
         }
-        let Some(copy) = self.shared.mem_mgr.lock_or_recover().alloc(4 * count) else {
+        let Some(copy) = self.shared.mem_mgr.lock_or_recover().alloc_kept(4 * count) else {
             return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
         };
         let bytes: Vec<u8> = entries.iter().flat_map(|p| p.to_le_bytes()).collect();
@@ -1431,7 +1431,7 @@ impl super::Loader {
     pub(crate) fn we_narrow_copy(&self, w: WideStruct, at: u32) -> Option<u32> {
         let read = |a: u32, len: usize| self.guest_read_bytes(a, len);
         let bytes = narrow(&read, &|p| self.we_lower(p), w.layout(), at, 1)?;
-        let copy = self.shared.mem_mgr.lock_or_recover().alloc(bytes.len() as u32)?;
+        let copy = self.shared.mem_mgr.lock_or_recover().alloc_kept(bytes.len() as u32)?;
         if self.guest_write_bytes(copy, &bytes).is_none() {
             self.we_free_copy(copy);
             return None;
@@ -1488,7 +1488,7 @@ impl super::Loader {
                 free(&copies);
                 return ApiResult::Normal(ERROR_INVALID_PARAMETER);
             };
-            let Some(copy) = self.shared.mem_mgr.lock_or_recover().alloc(bytes.len() as u32) else {
+            let Some(copy) = self.shared.mem_mgr.lock_or_recover().alloc_kept(bytes.len() as u32) else {
                 free(&copies);
                 return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
             };
@@ -1614,6 +1614,22 @@ mod tests {
         assert!(l.shared.dll_mgr.lock_or_recover().pending_free.is_empty());
         let again = l.shared.mem_mgr.lock_or_recover().alloc(0x1000);
         assert_eq!(again, Some(object), "its object was freed");
+    }
+
+    /// A standard dialog's 32-bit copy of a WE program's structure is
+    /// Warpine's while the dialog runs: the program's `DosFreeMem` cannot
+    /// take it (code review 2026-12-14, ADR-0193 rule 3), Warpine's own
+    /// free gives it back.
+    #[test]
+    fn a_dialogs_narrow_copy_is_out_of_the_programs_reach() {
+        let l = super::super::Loader::new_mock();
+        let size = WideStruct::FileDlg.size64();
+        let wide = l.shared.mem_mgr.lock_or_recover().alloc(size).expect("memory");
+        assert!(l.guest_write::<u32>(wide, size).is_some(), "cbSize");
+        let copy = l.we_narrow_copy(WideStruct::FileDlg, wide).expect("a copy");
+        assert!(!l.shared.mem_mgr.lock_or_recover().begin_program_free(copy), "the program cannot free it");
+        l.we_free_copy(copy);
+        assert!(l.shared.mem_mgr.lock_or_recover().block_size(copy).is_none(), "Warpine's free gives it back");
     }
 
     /// Registers in order, then the stack; pointers whole, values

@@ -40,7 +40,7 @@ impl super::Loader {
     /// Run `f` with a block of `OUT_BLOCK` bytes for a 32-bit call's
     /// outputs, freed afterwards.
     pub(crate) fn with_out_block(&self, f: impl FnOnce(u32) -> u32) -> u32 {
-        let Some(block) = self.shared.mem_mgr.lock_or_recover().alloc(OUT_BLOCK) else {
+        let Some(block) = self.shared.mem_mgr.lock_or_recover().alloc_kept(OUT_BLOCK) else {
             return ERROR_NOT_ENOUGH_MEMORY;
         };
         // Warpine's own block, just taken.

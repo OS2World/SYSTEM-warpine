@@ -78,7 +78,13 @@ static WPFolder *results_folder( void )
             if( _somIsA( o, _WPShadow ) && wrp_wps_lock_if_awake( o ) ) objs[n++] = o;
         }
         for( i = 0; i < n; i++ ) {
-            if( _wpDelete( objs[i], 0 ) != OK_DELETE ) { wrp_wps_unlock_if_awake( objs[i] ); n = 0; break; }
+            if( _wpDelete( objs[i], 0 ) != OK_DELETE ) {
+                /* This one and the rest of the batch let go (code review
+                 * 2026-12-14: the rest stayed locked). */
+                for( ; i < n; i++ ) wrp_wps_unlock_if_awake( objs[i] );
+                n = 0;
+                break;
+            }
         }
         cleared += n;
     } while( n == 64 && cleared < FIND_MAX_CLEAR );
@@ -114,6 +120,8 @@ static void search( const char *dir, const char *pattern, BOOL subfolders, ULONG
             strcpy( path, dir );
             if( path[n - 1] != '\\' ) strcat( path, "\\" );
             strcat( path, ff.achName );
+            /* Never the results folder itself (code review 2026-12-14). */
+            if( !stricmp( path, FIND_DIR ) ) { cnt = 1; continue; }
             if( ( obj = _wpclsQueryObjectFromPath( _WPFileSystem, path ) ) != 0 ) {
                 if( wrp_wps_new_shadow( obj, (WPObject *)results, FALSE ) ) ( *found )++;
                 _wpUnlockObject( obj );

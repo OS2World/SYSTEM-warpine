@@ -50,6 +50,9 @@ def read_png(path):
     while at + 8 <= len(data):
         length, kind = struct.unpack('>I4s', data[at:at + 8])
         body = data[at + 8:at + 8 + length]
+        crc = data[at + 8 + length:at + 12 + length]
+        if len(body) != length or len(crc) != 4 or struct.unpack('>I', crc)[0] != zlib.crc32(kind + body):
+            sys.exit(f'{path}: a {kind!r} chunk cut short or damaged')
         if kind == b'IHDR':
             header = struct.unpack('>IIBBBBB', body)
         elif kind == b'IDAT':
@@ -63,8 +66,13 @@ def read_png(path):
     if depth != 8 or color not in (COLOR_RGB, COLOR_RGBA) or interlace:
         sys.exit(f'{path}: wants 8-bit RGB or RGBA, not interlaced')
     bpp = 4 if color == COLOR_RGBA else 3
-    raw = zlib.decompress(idat)
+    try:
+        raw = zlib.decompress(idat)
+    except zlib.error as e:
+        sys.exit(f'{path}: its picture data does not unpack: {e}')
     stride = w * bpp
+    if len(raw) < h * (stride + 1):
+        sys.exit(f'{path}: its picture data is cut short')
     rows, prev = [], bytearray(stride)
     for y in range(h):
         start = y * (stride + 1)

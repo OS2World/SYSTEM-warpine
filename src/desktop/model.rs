@@ -460,6 +460,43 @@ impl DesktopModel {
         self.items.get(&c)?.iter().any(|i| i.frame == frame).then_some(c)
     }
 
+    /// The user let go of the system-modal box's hold on the session
+    /// (`Ctrl+Alt+Esc`, Warpine's own escape, code review 2026-12-14: any
+    /// program outside a package could hold the session's input for good);
+    /// its box stays modal within its own program. Whether one was held.
+    pub fn release_system_modal(&mut self) -> bool {
+        let held = self.system_modal().is_some();
+        self.system_modal = None;
+        held
+    }
+
+    /// Where a pointer event at `(x, y)` goes while client `m`'s
+    /// system-modal box holds the session: `m`, when its own overlay,
+    /// capture or held button has the pointer, or its picture is under it;
+    /// `None` (dropped) otherwise. Other clients' holds count for nothing
+    /// meanwhile (code review 2026-12-14: a program holding a button or a
+    /// capture as the box came up took every pointer event, the box's own
+    /// clicks too).
+    pub fn modal_pointer_target(&self, m: ClientId, x: i32, y: i32) -> Option<ClientId> {
+        let mine = |c: Option<ClientId>| c == Some(m);
+        let target = if mine(self.overlay.as_ref().map(|(c, _)| *c)) || mine(self.capture) || mine(self.held_by) {
+            Some(m)
+        } else {
+            self.client_at(x, y)
+        };
+        target.filter(|&c| c == m)
+    }
+
+    /// A pointer button `button` went up (`down` false) or down while the
+    /// system-modal box held the session and the event was dropped: a
+    /// release is still counted, so a button held before the box does not
+    /// stay held after it (code review 2026-12-14).
+    pub fn dropped_button(&mut self, button: u8, down: bool) {
+        if down { return; }
+        self.buttons &= !(1 << (button & 31));
+        if self.buttons == 0 { self.held_by = None; }
+    }
+
     /// Client `c` is a package's process (module comment), for good.
     pub fn confine(&mut self, c: ClientId) {
         self.confined.insert(c);

@@ -141,6 +141,13 @@ static void draw_brand_button( HPS hps, RECTL *r )
         tried = TRUE;
         picture = GpiLoadBitmap( hps, NULLHANDLE, ID_BRAND, 0, 0 );
         mask = GpiLoadBitmap( hps, NULLHANDLE, ID_BRAND_MASK, 0, 0 );
+        /* Both or neither: one alone is no use, so it goes (code review
+         * 2026-12-14). */
+        if( !picture || !mask ) {
+            if( picture ) GpiDeleteBitmap( picture );
+            if( mask ) GpiDeleteBitmap( mask );
+            picture = mask = NULLHANDLE;
+        }
     }
     memset( &info, 0, sizeof( info ) );
     info.cbFix = sizeof( info );

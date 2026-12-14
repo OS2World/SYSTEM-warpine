@@ -546,7 +546,11 @@ static const char *package_setup( const char *pkg, const char *setup, int cls, i
             for( c = inner + strlen( file ); *c; c++ ) if( *c == '/' ) *c = '\\';
             if( DosQueryPathInfo( inner, FIL_STANDARD, &st, sizeof( st ) ) != NO_ERROR || ( st.attrFile & FILE_DIRECTORY ) )
                 return( "an icon resource of a module the package does not hold" );
-            n = snprintf( out + used, SETUP_MAX - used, "ICONRESOURCE=%lu,%s;", id, inner );
+            /* The value as wpSetup reads it, in CCHMAXPATH bytes (code
+             * review 2026-12-14: a longer one was dropped in silence). */
+            len = snprintf( file, sizeof( file ), "%lu,%s", id, inner );
+            if( len < 0 || len >= (int)sizeof( file ) ) return( "the module's path is too long for an icon resource" );
+            n = snprintf( out + used, SETUP_MAX - used, "ICONRESOURCE=%s;", file );
         } else if( strcmp( package_keys[known].key, "HELPPANEL" ) == 0 ) {
             char *end;
             unsigned long panel = strtoul( value, &end, 10 );

@@ -463,7 +463,9 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         break;
     case DM_DRAGOVER: {
         /* Over a program object's button: as the program object takes it
-         * (a file starts it); elsewhere a button, or the drawer, for it. */
+         * (a file starts it), or, what it refuses, as the bar does (code
+         * review 2026-12-14: an object dropped there made no button);
+         * elsewhere a button, or the drawer, for it. */
         PDRAGINFO di = (PDRAGINFO)mp1;
         BOOL      on_arrow;
         ULONG     b;
@@ -474,8 +476,8 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         if( !lp || !di ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
         b = drop_button( hwnd, di->xDrop, di->yDrop, &on_arrow );
         obj = !on_arrow ? button_object( d, b ) : NULL;
-        if( obj && _somIsA( obj, _WPProgram ) ) mr = _wpDragOver( obj, NULLHANDLE, di );
-        else mr = _wpDragOver( lp, NULLHANDLE, di );
+        mr = obj && _somIsA( obj, _WPProgram ) ? _wpDragOver( obj, NULLHANDLE, di ) : MRFROM2SHORT( DOR_NEVERDROP, 0 );
+        if( SHORT1FROMMR( mr ) != DOR_DROP ) mr = _wpDragOver( lp, NULLHANDLE, di );
         if( obj ) _wpUnlockObject( obj );
         return( mr );
     }
@@ -489,7 +491,11 @@ static MRESULT EXPENTRY bar_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         n = (USHORT)DrgQueryDragitemCount( di );
         b = drop_button( hwnd, di->xDrop, di->yDrop, &on_arrow );
         prog = !on_arrow ? button_object( d, b ) : NULL;
-        if( prog && !_somIsA( prog, _WPProgram ) ) { _wpUnlockObject( prog ); prog = NULL; }
+        /* The program takes it only as it said over its button. */
+        if( prog && ( !_somIsA( prog, _WPProgram ) || SHORT1FROMMR( _wpDragOver( prog, NULLHANDLE, di ) ) != DOR_DROP ) ) {
+            _wpUnlockObject( prog );
+            prog = NULL;
+        }
         for( i = 0; i < n; i++ ) {
             PDRAGITEM it = DrgQueryDragitemPtr( di, i );
             if( prog ) _wpDrop( prog, NULLHANDLE, di, it );

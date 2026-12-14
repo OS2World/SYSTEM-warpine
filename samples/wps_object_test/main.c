@@ -150,6 +150,7 @@ static BOOL enum_lists( const char *name, const char *module, BOOL *builtin_firs
 }
 
 static void check_disk_checks( WPObject *disk );
+static void icon_setting_checks( void );
 static BOOL exists( const char *name );
 /* The mark a package's run of this program leaves in its data folder. */
 #define OPENED_MARK "C:\\WARPINE\\DATA\\org.warpine.tests.icons\\OPENED.TXT"
@@ -327,6 +328,65 @@ static LONG icon_side( HPOINTER h )
 {
     POINTERINFO pi;
     return( h && WinQueryPointerInfo( h, &pi ) ? pi.xHotspot * 2 : 0 );
+}
+
+/* A fingerprint of icon h's picture: drawn over white in a 32 x 32
+ * memory presentation space, its pels' colours summed by place. */
+static ULONG icon_print( HPOINTER h )
+{
+    SIZEL             size = { 32, 32 };
+    BITMAPINFOHEADER2 bmih;
+    HDC               hdc = DevOpenDC( WinQueryAnchorBlock( HWND_DESKTOP ), OD_MEMORY, "*", 0, NULL, NULLHANDLE );
+    HPS               hps = hdc ? GpiCreatePS( WinQueryAnchorBlock( HWND_DESKTOP ), hdc, &size, PU_PELS | GPIT_MICRO | GPIA_ASSOC ) : NULLHANDLE;
+    HBITMAP           hbm;
+    RECTL             all = { 0, 0, 32, 32 };
+    ULONG             sum = 0;
+    LONG              x, y;
+    if( !hps ) { if( hdc ) DevCloseDC( hdc ); return( 0 ); }
+    memset( &bmih, 0, sizeof( bmih ) );
+    bmih.cbFix = sizeof( bmih ); bmih.cx = 32; bmih.cy = 32; bmih.cPlanes = 1; bmih.cBitCount = 24;
+    hbm = GpiCreateBitmap( hps, &bmih, 0, NULL, NULL );
+    GpiSetBitmap( hps, hbm );
+    GpiCreateLogColorTable( hps, 0, LCOLF_RGB, 0, 0, NULL );
+    WinFillRect( hps, &all, 0xFFFFFF );
+    WinDrawPointer( hps, 0, 0, h, DP_NORMAL );
+    for( y = 0; y < 32; y++ )
+        for( x = 0; x < 32; x++ ) {
+            POINTL p = { x, y };
+            sum = sum * 31 + (ULONG)GpiQueryPel( hps, &p );
+        }
+    GpiSetBitmap( hps, NULLHANDLE );
+    GpiDeleteBitmap( hbm );
+    GpiDestroyPS( hps );
+    DevCloseDC( hdc );
+    return( sum );
+}
+
+/* ICONRESOURCE then ICONFILE: the newer one is the icon kept, after the
+ * object is awakened again too (code review 2026-12-14: the older
+ * ICONRESOURCE came back at the next start). APPICON.EXE's first icon
+ * resource is the Text Editor's picture; a .TXT file's is the library's. */
+static void icon_setting_checks( void )
+{
+    WPObject *card = (WPObject *)_wpclsNew( _Card, "Iconed", "ICONRESOURCE=1,C:\\APPICON.EXE", NULL, FALSE );
+    HOBJECT   h = card ? _wpQueryHandle( card ) : NULLHANDLE;
+    HPOINTER  module = WrpLoadModuleIcon( "C:\\APPICON.EXE", 1 );
+    ULONG     from_module = icon_print( module ), from_file;
+    WPObject *again;
+    make_file( "C:\\ICONPICK.TXT", "x" );
+    check( "ICONRESOURCE: the module's icon", card && module && icon_print( _wpQueryIcon( card ) ) == from_module );
+    if( !card ) return;
+    _wpSetup( card, "ICONFILE=C:\\ICONPICK.TXT" );
+    from_file = icon_print( _wpQueryIcon( card ) );
+    check( "ICONFILE after it: the file's icon", from_file != from_module );
+    _wpSaveImmediate( card );
+    _somFree( card );
+    again = _wpclsQueryObject( _WPObject, h );
+    check( "... kept when the object is awakened again, the resource not restored over it",
+           again && icon_print( _wpQueryIcon( again ) ) == from_file );
+    if( again ) _wpFree( again );
+    WinDestroyPointer( module );
+    DosDelete( "C:\\ICONPICK.TXT" );
 }
 
 /* Icons from Warpine's icon library (ADR-0164): folders, the desktop, the
@@ -1138,6 +1198,14 @@ static void find_checks( void )
     check( "Find: nothing found leaves the results empty", results && found == 0 && shadows_in( results, NULL, NULL ) == 0 );
     check( "Find: a pattern with a path is refused",
            !wrp_wps_find( dir, "..\\*", TRUE, 0, &found ) && found == 0 && !wrp_wps_find( dir, "", FALSE, 0, &found ) );
+    {
+        /* The results folder is never one of its own results (code
+         * review 2026-12-14). */
+        WPFolder *warpine = _wpclsQueryFolder( _WPObject, "C:\\WARPINE", FALSE );
+        results = warpine ? wrp_wps_find( warpine, "FIND", FALSE, 0, &found ) : NULL;
+        check( "Find: the results folder is not found in itself", results && found == 0 && shadows_in( results, NULL, NULL ) == 0 );
+        if( warpine ) _wpUnlockObject( (WPObject *)warpine );
+    }
     menu = _wpDisplayMenu( (WPObject *)dir, NULLHANDLE, NULLHANDLE, NULL, MENU_FOLDERPULLDOWN | MENU_NODISPLAY, 0 );
     text[0] = '\0';
     if( menu ) WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( WPMENUID_FIND, sizeof( text ) ), MPFROMP( text ) );
@@ -1449,6 +1517,36 @@ static void launchpad_program_drop( HAB hab, WPObject *prog )
     wait_for_runs( hab, prog );
     check( "... dropped there, the program started with it", file_size( "DROP ME.TXT" ) == 7 );
     check( "... and no button was added for the file", _wpQueryLaunchPadObjects( lp, NULL, 0 ) == 1 );
+    {
+        /* An object the program refuses (not a file): the bar takes it,
+         * a button of its own (code review 2026-12-14). */
+        WPObject *card = (WPObject *)_wpclsNew( _Card, "Dropped card", "OBJECTID=<WPS_TEST_DROPPED>", NULL, FALSE );
+        over = 0;
+        /* Dragged from a window of this process: an object that is no
+         * file is named by itself (DRM_OBJECT), as a folder view drags it. */
+        if( card ) {
+            PDRAGINFO pdi = DrgAllocDraginfo( 1 );
+            DRAGITEM  it;
+            POINTL    p = { LP_GRIP_CX + LP_BUTTON_CX / 2, LP_BUTTON_CY / 2 };
+            if( pdi ) {
+                memset( &it, 0, sizeof( it ) );
+                _wpFormatDragItem( card, &it );
+                DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
+                pdi->hwndSource = client;
+                pdi->usOperation = DO_DEFAULT;
+                WinMapWindowPoints( client, HWND_DESKTOP, &p, 1 );
+                pdi->xDrop = (SHORT)p.x;
+                pdi->yDrop = (SHORT)p.y;
+                over = WinSendMsg( client, DM_DRAGOVER, MPFROMP( pdi ), 0 );
+                WinSendMsg( client, DM_DROP, MPFROMP( pdi ), 0 );
+                DrgDeleteDraginfoStrHandles( pdi );
+                DrgFreeDraginfo( pdi );
+            }
+        }
+        check( "launchpad: an object a program's button refuses gets a button of its own",
+               card && SHORT1FROMMR( over ) == DOR_DROP && _wpQueryLaunchPadObjects( lp, NULL, 0 ) == 2 );
+        if( card ) _wpFree( card );
+    }
     _wpUnlockObject( file );
     _wpDelete( file, 0 );
     _wpFree( (WPObject *)lp );
@@ -3459,7 +3557,7 @@ int main( int argc, char **argv )
     /* Each group of checks, then libwps's invariants (ADR-0191 rule 8). */
     {
         static const struct { const char *name; void ( *run )( void ); } groups[] = {
-            { "abstract", abstract_checks }, { "create", create_checks },
+            { "abstract", abstract_checks }, { "icon settings", icon_setting_checks }, { "create", create_checks },
             { "class registry", class_registry_checks }, { "file", file_checks },
             { "folder", folder_checks }, { "view", view_checks }, { "copy and move", copy_move_checks },
             { "listing locks", listing_lock_checks }, { "kept pointers", kept_pointer_checks },

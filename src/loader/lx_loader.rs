@@ -468,6 +468,13 @@ impl super::Loader {
             return Err(DllLoadError { rc: ERROR_BAD_EXE_FORMAT,
                 message: format!("DLL '{dll_name_upper}' is {dll}: {process} process cannot load it") });
         }
+        // A WE DLL needing a CPU the host cannot give is refused as the
+        // program is (code review 2026-12-14: it loaded, then trapped at
+        // its first instruction of a later level).
+        if let Some(we) = &lx_file.we && we.cpu_level > self.vm.we_cpu_level() {
+            return Err(DllLoadError { rc: ERROR_BAD_EXE_FORMAT,
+                message: format!("DLL '{dll_name_upper}' needs x86-64-v{}, this computer gives x86-64-v{}", we.cpu_level, self.vm.we_cpu_level()) });
+        }
 
         // Verify it is a library
         if lx_file.header.module_flags & 0x8000 == 0 {
@@ -1404,8 +1411,8 @@ mod tests {
         use super::super::constants::{ERROR_BAD_EXE_FORMAT, ERROR_MOD_NOT_FOUND};
         // A library without objects: the LX layout, or WE's with its
         // extension (no stack, as `lx-link --we --dll` writes it).
-        let dll = |sig: &[u8; 2]| {
-            let ext = WeExtension { cpu_level: 1, image_base: 0x10000, stack_reserve: 0, stack_commit: 0, unwind_object: 0 };
+        let dll_at = |sig: &[u8; 2], cpu_level: u8| {
+            let ext = WeExtension { cpu_level, image_base: 0x10000, stack_reserve: 0, stack_commit: 0, unwind_object: 0 };
             let mut data = vec![0u8; 1024];
             data[0] = b'M'; data[1] = b'Z';
             data[0x3C] = 0x80;
@@ -1419,6 +1426,7 @@ mod tests {
             }
             data
         };
+        let dll = |sig: &[u8; 2]| dll_at(sig, 1);
         let dir = tempfile::TempDir::new().unwrap();
         let we_path = dir.path().join("WEDLL.DLL");
         let lx_path = dir.path().join("LXDLL.DLL");
@@ -1437,6 +1445,12 @@ mod tests {
         assert_eq!(e.rc, ERROR_BAD_EXE_FORMAT, "{e}");
         let h = we_process.load_dll("WEDLL", &we_file).expect("a WE DLL in a WE process");
         assert!(we_process.shared.dll_mgr.lock_or_recover().find_by_handle(h).is_some());
+        // One needing a later CPU level than the host's (the mock's is 1).
+        let v2_path = dir.path().join("WEV2.DLL");
+        std::fs::write(&v2_path, dll_at(b"WE", 2)).unwrap();
+        let v2: ModuleFile = v2_path.to_str().unwrap().into();
+        let e = we_process.load_dll("WEV2", &v2).expect_err("a WE DLL of x86-64-v2 on a v1 host");
+        assert_eq!(e.rc, ERROR_BAD_EXE_FORMAT, "{e}");
         // Other failures stay ERROR_MOD_NOT_FOUND.
         let gone: ModuleFile = dir.path().join("GONE.DLL").to_str().unwrap().into();
         assert_eq!(we_process.load_dll("GONE", &gone).expect_err("no file").rc, ERROR_MOD_NOT_FOUND);

@@ -183,6 +183,9 @@ static BOOL set_icon_file( WPObject *somSelf, const char *file )
     _style |= OBJSTYLE_NOTDEFAULTICON;
     if( _iconFile ) SOMFree( _iconFile );
     _iconFile = copy;
+    /* The newer setting is the one kept (code review 2026-12-14: a saved
+     * ICONRESOURCE came back over it at the next start). */
+    if( _iconResource ) { SOMFree( _iconResource ); _iconResource = NULL; }
     return( TRUE );
 }
 
@@ -205,6 +208,7 @@ static BOOL set_icon_resource( WPObject *somSelf, const char *value )
     _style |= OBJSTYLE_NOTDEFAULTICON;
     if( _iconResource ) SOMFree( _iconResource );
     _iconResource = copy;
+    if( _iconFile ) { SOMFree( _iconFile ); _iconFile = NULL; }
     return( TRUE );
 }
 
@@ -570,8 +574,9 @@ SOM_Scope BOOL SOMLINK wpobj_wpSaveState( WPObject *somSelf )
     if( ok ) ok = _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_BUTTON, _buttonAppearance );
     if( ok ) ok = _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_MINWIN, _minWindow );
     if( ok ) ok = _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_CCVIEW, _concurrentView );
-    if( ok && _iconFile ) ok = _wpSaveString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_ICONFILE, _iconFile );
-    if( ok && _iconResource ) ok = _wpSaveString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_ICONRES, _iconResource );
+    /* Both always too: one replaced by the other is not restored. */
+    if( ok ) ok = _wpSaveString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_ICONFILE, _iconFile ? _iconFile : (PSZ)"" );
+    if( ok ) ok = _wpSaveString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_ICONRES, _iconResource ? _iconResource : (PSZ)"" );
     return( ok );
 }
 
@@ -1624,9 +1629,16 @@ BOOL wrp_wps_is_package( const char *file )
 
 /* Icons read from files, by path, kept for the process (never destroyed):
  * a file without one is kept too, so it is not read again at each paint. */
+struct icon_entry { char *path; HPOINTER icon; };
+
+/* Icons kept per file: `room` entries (static: kept without allocating in
+ * the critical section), of which at most `max_icons` hold a pointer.
+ * Kept pointers are never destroyed, as views may still draw them, so a
+ * file past `max_icons` is kept as having none (the class's or type's
+ * icon), not read again at each paint (code review 2026-12-14). */
 struct icon_cache {
-    struct { char *path; HPOINTER icon; } entries[WRP_WPS_MAX_ICONS];
-    ULONG count;
+    struct icon_entry *entries;
+    ULONG              room, count, icons, max_icons;
 };
 
 /* Whether `file` is in `c`, its icon in *h. */
@@ -1641,31 +1653,36 @@ static BOOL icon_cached( struct icon_cache *c, const char *file, HPOINTER *h )
     return( known );
 }
 
-/* Icon `h` of `file` kept in `c` and given back; one that cannot be kept
- * (the cache full, no memory) is destroyed and NULLHANDLE given, as each
- * paint would make another (2026-12-14). */
+/* Icon `h` of `file` kept in `c`, and the icon to show given back: `h`,
+ * or NULLHANDLE (and `h` destroyed) when `c` holds `max_icons` pointers
+ * already. When `c` is full or memory runs out, nothing is kept and `h`
+ * destroyed, as each paint would make another (2026-12-14). */
 static HPOINTER icon_keep( struct icon_cache *c, const char *file, HPOINTER h )
 {
-    char *path = malloc( strlen( file ) + 1 );
-    BOOL  kept = FALSE;
+    char    *path = malloc( strlen( file ) + 1 );
+    BOOL     kept = FALSE;
+    HPOINTER shown = h;
     if( path ) {
         strcpy( path, file );
         DosEnterCritSec();
-        if( c->count < WRP_WPS_MAX_ICONS ) {
+        if( c->count < c->room ) {
+            if( h && c->icons >= c->max_icons ) shown = NULLHANDLE;
             c->entries[c->count].path = path;
-            c->entries[c->count++].icon = h;
+            c->entries[c->count++].icon = shown;
+            if( shown ) c->icons++;
             kept = TRUE;
         }
         DosExitCritSec();
     }
-    if( kept ) return( h );
-    free( path );
-    if( h ) WinDestroyPointer( h );
-    return( NULLHANDLE );
+    if( !kept ) { free( path ); shown = NULLHANDLE; }
+    if( h && shown != h ) WinDestroyPointer( h );
+    return( shown );
 }
 
 /* The packages and programs whose icons this process has asked for. */
-static struct icon_cache package_icons, program_icons;
+static struct icon_entry package_entries[WRP_WPS_MAX_ICONS], program_entries[WRP_WPS_MAX_PROGRAMS];
+static struct icon_cache package_icons = { package_entries, WRP_WPS_MAX_ICONS, 0, 0, WRP_WPS_MAX_ICONS };
+static struct icon_cache program_icons = { program_entries, WRP_WPS_MAX_PROGRAMS, 0, 0, WRP_WPS_MAX_PROGRAM_ICONS };
 
 HPOINTER wrp_wps_package_icon( const char *file )
 {
