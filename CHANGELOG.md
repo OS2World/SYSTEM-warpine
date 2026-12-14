@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.38] - 2026-12-14
+
 ### Added
 
 - **Programs' own icons in the Workplace Shell, and the Text Editor's icon**: a program object and a program file in a folder now show the program's own icon (its first icon resource) instead of the generic program icon, after an icon of the object's own or a package's. `WrpLoadModuleIcon` (WARPINE.40) takes `idIcon` 0 for a module's first icon. The Text Editor binds Breeze's `accessories-text-editor` at 16, 32 and 64 pels (`apps/textedit/textedit.ico`), written from the pinned Breeze archive by `assets/src/app_icons.sh` through `assets/src/os2_icon.py`, a PNG to OS/2 colour icon converter in the documented bitmap format. `wps_object_test` checks both (488 checks). Fixed on the way: the package icon cache no longer made a new pointer at every paint once full.
