@@ -39,7 +39,7 @@ When capturing screenshots for the README, always follow these steps:
    - If a sample binary is missing, build it (`./vendor/setup_watcom.sh` once, then `make -C samples/<name>`). If it cannot be built, skip that shot and say so in the final report — do not reuse an old image under a new claim.
    - Text-mode (VIO) programs, such as the built-in `CMD.EXE`, open only on a terminal, so `snap.sh` cannot run them; capture them under a pseudo-terminal with the same GUI scripts. By default they run in a window on the PM desktop (dump the desktop and trim it like `snap.sh`); the README's hero image is the full-screen text window (`WARPINE_VIO=fullscreen`), converted without trimming (the frame is a fixed 640 × 400):
      ```bash
-     printf '1500 text ver\n1700 key enter\n2300 text dir\n2500 key enter\n3500 dump /ABS/PATH/cmd.ppm\n3600 quit\n' > s.script
+     printf '1500 text ver\n1700 key enter\n2300 text mkdir PROJECTS\n2500 key enter\n2900 text echo Hello from Warpine! > HELLO.TXT\n3100 key enter\n3500 text dir\n3700 key enter\n4300 text type HELLO.TXT\n4500 key enter\n5500 dump /ABS/PATH/cmd.ppm\n5600 quit\n' > s.script
      mkdir -m 700 /ABS/PATH/home   # a scratch drive C and runtime directory, never the user's
      XDG_DATA_HOME=/ABS/PATH/home XDG_RUNTIME_DIR=/ABS/PATH/home \
      SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RUST_LOG=error WARPINE_COUNTRY=1 WARPINE_CODEPAGE=437 WARPINE_VIO=fullscreen WARPINE_GUI_SCRIPT=s.script \

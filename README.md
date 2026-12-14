@@ -18,7 +18,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 - **Source-level compatible where binaries cannot be:** where no public source gives a DLL's ordinals, Warpine numbers the documented calls itself and programs built with its tools link them by name ([ADR-0123](doc/adr/0123-own-ordinals-where-none-are-public.md)).
 - **Free of proprietary material:** behaviour comes from public documentation and from what test programs observe (near-clean-room); anything needing proprietary IP is left out, not worked around.
 
-![The built-in CMD.EXE in its 80×25 text window: ver, then dir on the empty drive C:](doc/screenshots/cmd.png)
+![The built-in CMD.EXE in its 80×25 text window: ver, mkdir PROJECTS, echo into HELLO.TXT, dir listing both, then type HELLO.TXT](doc/screenshots/cmd.png)
 
 ![The Workplace Shell desktop: the Task Bar across the top with the Warpine logo on its main button, the desktop's objects, a message box with a soft shadow, and the LaunchPad at the bottom](doc/screenshots/wps_task_bar_launchpad.png)
 
