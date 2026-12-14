@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-14
+
+### Changed
+
+- **The README shows the Workplace Shell at work**: its picture of the shell is an animated screencast (`doc/screenshots/wps_task_bar_launchpad.webp`): the Drives folder and drive C opened from the LaunchPad, the Text Editor started there and typed into, the Task Bar's Warpine menu.
+
 ### Fixed
 
 - **A drive's root folder has a title**: the folder of a drive's root directory (`WPRootFolder`, opened from the Drives folder) was titled "", its window "- Icon View"; it is titled by its path, `C:\`, and no `.LONGNAME` is written for it. `wps_object_test` checks it (489 checks).
