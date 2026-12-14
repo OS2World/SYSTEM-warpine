@@ -21,6 +21,7 @@ When committing the uncommitted changes by topic, always follow these steps. Thi
    4. Commit (step 4).
    5. `git stash drop`, then restore with `tar xmf <scratchpad>/backup.tar`. The `m` refreshes the modification times; without it cargo keeps a stale build.
    For the last commit, no stash is needed.
+   A docs-only commit (every staged file a Markdown document, but `doc/os2_ordinals.md`, which tests read, or a picture in `doc/screenshots/`) runs no checks: the hook ends at once. It still needs the stash when code changes are left in the tree, so that the commit holds only its own files.
 
 4. **Commit.** Use a [Conventional Commits](https://www.conventionalcommits.org/) message that explains *why*, passed through a heredoc. Append the co-author trailer naming the model actually running the session (from the session's own model information, never a copied name):
    ```
