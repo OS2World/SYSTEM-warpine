@@ -48,6 +48,27 @@ When capturing screenshots for the README, always follow these steps:
      ```
      Run it from the repository root. `doc/screenshots/cmd.png` is the README's hero image (outside the screenshot markers). Recapture it only when asked or when text mode changed visibly, and when you do, update that image's alt text.
 
+   - The README's second hero image, `doc/screenshots/wps_task_bar_launchpad.webp` (animated, outside the screenshot markers), is the Workplace Shell as the session's desktop. `snap.sh` cannot take it: only the program in `C:\WARPINE\SHELL` may create the shell's pipe, so the shell runs from a scratch drive C the apps are installed on. From the repository root, after `cargo build` and `make -C apps`:
+     ```bash
+     W=/ABS/PATH; mkdir -m 700 $W/home; mkdir -p $W/home/warpine/drive_c/Desktop $W/f
+     make -s -C apps install DRIVE_C=$W/home/warpine/drive_c
+     steps='1500 move 700 420
+     2000 glide 700 420 519 735 600
+     2700 click 519 735
+     3600 glide 519 735 138 182 600
+     4300 dblclick 138 182
+     5800 glide 138 182 475 735 700
+     6600 click 475 735'
+     t=8100; for c in H e l l "o f" r o "m W" a r p i n e '!'; do steps+=$'\n'"$t text $c"; t=$((t + 90)); done
+     steps+=$'\n'"$((t + 700)) glide 475 735 52 14 900"$'\n'"$((t + 1800)) click 52 14"$'\n'"$((t + 3300)) key esc"
+     { echo "$steps"; for ((f = 1500; f <= 13000; f += 40)); do printf '%d pdump %s/f/f-%06d.ppm\n' $f $W $f; done; echo '13300 quit'; } | sort -n -s -k1,1 > $W/s.script
+     XDG_DATA_HOME=$W/home XDG_STATE_HOME=$W/home XDG_RUNTIME_DIR=$W/home SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+     RUST_LOG=error WARPINE_COUNTRY=1 WARPINE_CODEPAGE=437 WARPINE_NOTIFICATIONS=desktop WARPINE_GUI_SCRIPT=$W/s.script \
+       setsid timeout 90 target/debug/warpine $W/home/warpine/drive_c/WARPINE/SHELL/WPSHELL.EXE /DESKTOP
+     magick -delay 4 $W/f/f-*.ppm -loop 0 -strip -define webp:lossless=true -define webp:method=6 doc/screenshots/wps_task_bar_launchpad.webp
+     ```
+     It opens the Drives folder and drive C's root folder from the LaunchPad, starts the Text Editor from it and types a line, then opens the Task Bar's Warpine menu (the whole 1024 × 768 screen, untrimmed). A space in a `text` step must not lead it (the step's text is trimmed), hence `"o f"`. Recapture it when the shell's look changes, and look at its frames first.
+
 4. **Look at every image before using it** — open each PNG with the Read tool. Reject and investigate any that is blank, shows only the desktop, is cut off, or does not show what its caption will claim (for example a menu that did not open because a click missed). A screenshot is evidence: the caption must describe what is actually visible.
 
 5. **Update `README.md`** — maintain one section delimited by these exact marker comments, placed after the introductory paragraph and existing hero image and before "Key Features". Replace everything between the markers on each run; create the markers if they are missing; never touch the rest of the README.
