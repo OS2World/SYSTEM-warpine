@@ -199,6 +199,15 @@ static const char *last_part( const char *path )
     return( p ? p + 1 : path );
 }
 
+/* The title a file's name gives: its last part, or a root directory's
+ * whole path (X:\, which has no name: its folder was titled "", 2026-12-14;
+ * Warpine's own, unverified). */
+static const char *name_title( const char *path )
+{
+    const char *name = last_part( path );
+    return( *name ? name : path );
+}
+
 /* ---- Extended attributes, through the Dos calls ---- */
 
 /* EA name's value (SOMMalloc'd, at *len); NULL when the file has none. */
@@ -281,7 +290,7 @@ static void file_title( WPFileSystem *somSelf, char *title )
     ULONG          len = 0;
     unsigned char *v = wrp_wps_read_ea( path, LONGNAME_EA, &len );
     if( !v || !ascii_value( v, len, title, WP_MAX_TITLE ) ) {
-        strncpy( title, last_part( path ), WP_MAX_TITLE - 1 );
+        strncpy( title, name_title( path ), WP_MAX_TITLE - 1 );
         title[WP_MAX_TITLE - 1] = '\0';
     }
     if( v ) SOMFree( v );
@@ -584,7 +593,7 @@ SOM_Scope BOOL SOMLINK wpfs_wpSaveImmediate( WPFileSystem *somSelf )
     ok = size <= MAX_EA_VALUE && wrp_wps_write_ea( _realName, STATE_EA, rec, size );
     SOMFree( rec );
     title = _wpQueryTitle( somSelf );
-    if( ok && strcmp( title, last_part( _realName ) ) != 0 ) {
+    if( ok && strcmp( title, name_title( _realName ) ) != 0 ) {
         size_t        n = strlen( title );
         unsigned char v[4 + WP_MAX_TITLE];
         USHORT        word = EAT_ASCII, len = (USHORT)n;

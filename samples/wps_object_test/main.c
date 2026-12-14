@@ -150,6 +150,8 @@ static BOOL enum_lists( const char *name, const char *module, BOOL *builtin_firs
 }
 
 static void check_disk_checks( WPObject *disk );
+/* libwps's EA reader (wpsint.h): a value, SOMMalloc'd, or NULL. */
+unsigned char *wrp_wps_read_ea( PSZ path, const char *name, ULONG *len );
 static void icon_setting_checks( void );
 static BOOL exists( const char *name );
 /* The mark a package's run of this program leaves in its data folder. */
@@ -196,6 +198,9 @@ static void drives_checks( void )
     check( "the disk found again by its object ID", o == disk_c );
     if( o ) _wpUnlockObject( o );
     check( "wpQueryDisk: the root folder's disk, drive C's", root && (WPObject *)_wpQueryDisk( (WPFileSystem *)root ) == disk_c );
+    check( "the root folder titled C:\\, not left without a title (2026-12-14), nor saved as a long name",
+           root && strcmp( _wpQueryTitle( (WPObject *)root ), "C:\\" ) == 0 && _wpSaveImmediate( (WPObject *)root )
+           && !wrp_wps_read_ea( (PSZ)"C:\\", ".LONGNAME", &cb ) );
     {
         ULONG status = 7, count = 7;
         check( "wpQueryDriveLockStatus: media present, unlocked, no locks",

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **A drive's root folder has a title**: the folder of a drive's root directory (`WPRootFolder`, opened from the Drives folder) was titled "", its window "- Icon View"; it is titled by its path, `C:\`, and no `.LONGNAME` is written for it. `wps_object_test` checks it (489 checks).
+
 ## [0.0.38] - 2026-12-14
 
 ### Added
