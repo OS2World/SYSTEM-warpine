@@ -8,6 +8,22 @@ set -euo pipefail
 # out-of-memory killer ending unrelated work. Override the limits with
 # WARPINE_TEST_MEMORY_MAX / WARPINE_TEST_TASKS_MAX; without a user systemd
 # instance (CI containers, other systems) the checks run without the caps.
+# Docs only: a commit whose every staged file is a Markdown document or a
+# screenshot runs no checks (the user's rule, 2026-12-14). doc/os2_ordinals.md
+# is not docs here: tests and the generators read it.
+docs_only=1
+while IFS= read -r -d '' path; do
+    case "$path" in
+        doc/os2_ordinals.md) docs_only=0 ;;
+        *.md|doc/screenshots/*) ;;
+        *) docs_only=0 ;;
+    esac
+done < <(git diff --cached --name-only -z)
+if [[ $docs_only == 1 ]] && [[ -n $(git diff --cached --name-only) ]]; then
+    echo "Docs only: no checks run."
+    exit 0
+fi
+
 MEMORY_MAX="${WARPINE_TEST_MEMORY_MAX:-24G}"
 TASKS_MAX="${WARPINE_TEST_TASKS_MAX:-4096}"
 
