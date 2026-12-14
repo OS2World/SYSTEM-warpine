@@ -87,7 +87,7 @@ use super::damage::{Damage, Rect};
 use super::desktop_events::{to_input, SYSTEM_POINTERS};
 use super::gui_script::{self, GuiScript};
 use super::message::GuiWake;
-use super::pointer::{HostPointer, PointerImage, PointerShape};
+use super::pointer::{HostPointer, PointerImage, PointerShape, SystemPointer};
 use super::sdl_renderer::compositor::{CompositorKind, PixmapCompositor, Placed};
 use super::sdl_renderer::{driver_can_wait, is_host_input, is_wake_event, script_input_to_event, WakeEvent};
 
@@ -317,6 +317,8 @@ struct Server {
     pump: sdl3::EventPump,
     mouse: sdl3::mouse::MouseUtil,
     pointer: HostPointer,
+    /// Each client's pointer, and the client the pointer is with.
+    owners: PointerOwners,
     comp: PixmapCompositor,
     /// Timing of composites, presents and input (`RUST_LOG=warpine::gui=debug`).
     stats: crate::gui::frame_stats::FrameStats,
@@ -459,7 +461,7 @@ impl Server {
         model.set_screen(w, h);
         Ok(Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
-            mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()),
+            mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()), owners: PointerOwners::default(),
             video, pump, comp, stats,
             clients: HashMap::new(), model, calls: CallRouter::new(), services: Services::new(), announced_active: 0, work_area: None,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
@@ -640,6 +642,12 @@ impl Server {
             let token = self.next_token;
             self.next_token += 1;
             let moves_focus = moves_input(&input);
+            // The pointer moving to another program shows that program's
+            // pointer.
+            if matches!(input, Input::Motion { .. } | Input::Button { .. } | Input::Wheel { .. })
+                && let Some(shape) = self.owners.entered(slot) {
+                self.pointer.apply(shape);
+            }
             client.send(&ServerMsg::Input { token, input });
             if !client.unresponsive {
                 self.in_flight.sent(token, slot, moves_focus, Instant::now());
@@ -853,7 +861,7 @@ impl Server {
                     Pointer::Image { width, height, hot_x, hot_y, rgba } => Some(PointerShape::Image(
                         Arc::new(PointerImage { width, height, hot_x, hot_y, rgba, hi: None }))),
                 };
-                self.pointer.apply(shape);
+                if let Some(shape) = self.owners.asked(slot, shape) { self.pointer.apply(shape); }
             }
             ClientMsg::WarpPointer { .. } if self.is_confined(slot) && !self.may_take_pointer(slot) => {}
             ClientMsg::WarpPointer { x, y } => {
@@ -1070,6 +1078,7 @@ impl Server {
     /// `Gone`).
     fn remove_client(&mut self, slot: u32) {
         let Some(c) = self.clients.remove(&slot) else { return };
+        self.owners.gone(slot);
         self.notifying.retain(|&(s, _)| s != slot);
         c.kill();
         self.comp.forget_client(slot);
@@ -1437,10 +1446,70 @@ impl InFlight {
     fn is_empty(&self) -> bool { self.0.is_empty() }
 }
 
+/// The session's one host pointer among its programs: each client sets
+/// the pointer of its own process (`WinSetPointer`, and the controls'
+/// pointers), and sends it only when that changes, so the server keeps
+/// each client's last one and shows the pointer of the client the pointer
+/// is with, the one its moves and buttons go to (a program's text cursor
+/// stayed over another program's windows, 2026-12-14).
+#[derive(Default)]
+struct PointerOwners {
+    /// Each client's last pointer (`None`: hidden).
+    shapes: HashMap<u32, Option<PointerShape>>,
+    /// The client the pointer's input last went to.
+    current: Option<u32>,
+}
+
+impl PointerOwners {
+    /// Client `slot` asks for `shape`: kept, and the shape to show now
+    /// when the pointer is with it (or with no client yet).
+    fn asked(&mut self, slot: u32, shape: Option<PointerShape>) -> Option<Option<PointerShape>> {
+        self.shapes.insert(slot, shape.clone());
+        self.current.is_none_or(|c| c == slot).then_some(shape)
+    }
+
+    /// The pointer's input goes to client `slot`: the shape to show when it
+    /// came from another client, the arrow for one that never asked.
+    fn entered(&mut self, slot: u32) -> Option<Option<PointerShape>> {
+        if self.current == Some(slot) { return None; }
+        self.current = Some(slot);
+        Some(self.shapes.get(&slot).cloned().unwrap_or(Some(PointerShape::System(SystemPointer::Arrow))))
+    }
+
+    /// Client `slot` is gone.
+    fn gone(&mut self, slot: u32) {
+        self.shapes.remove(&slot);
+        if self.current == Some(slot) { self.current = None; }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Hostile peers (ADR-0156): none of them can stall the server.
     use super::*;
+
+    /// The host pointer follows the program the pointer is with: a
+    /// program's pointer is shown while its input goes to it, kept while
+    /// another's shows, and shown again when the pointer comes back; a
+    /// program that never asked shows the arrow (2026-12-14: an editor's
+    /// text cursor stayed over the Workplace Shell's windows).
+    #[test]
+    fn the_host_pointer_follows_the_program_the_pointer_is_with() {
+        let text = || Some(PointerShape::System(SystemPointer::Text));
+        let arrow = || Some(PointerShape::System(SystemPointer::Arrow));
+        let (editor, shell) = (1, 2);
+        let mut o = PointerOwners::default();
+        assert_eq!(o.entered(editor), Some(arrow()), "a program that never asked: the arrow");
+        assert_eq!(o.entered(editor), None, "still with it: nothing to change");
+        assert_eq!(o.asked(editor, text()), Some(text()), "its own pointer, shown at once");
+        assert_eq!(o.entered(shell), Some(arrow()), "another program: its pointer, not the editor's");
+        assert_eq!(o.asked(editor, text()), None, "the editor's ask waits while the pointer is elsewhere");
+        assert_eq!(o.asked(shell, None), Some(None), "the shell hides its pointer");
+        assert_eq!(o.entered(editor), Some(text()), "back at the editor: its kept pointer");
+        o.gone(editor);
+        assert_eq!(o.entered(shell), Some(None), "the shell's kept (hidden) pointer");
+        assert_eq!(o.entered(editor), Some(arrow()), "a slot used again starts with the arrow");
+    }
 
     #[test]
     fn input_goes_ahead_to_a_slow_reader_and_waits_only_behind_focus_moves() {
