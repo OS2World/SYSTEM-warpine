@@ -4,6 +4,12 @@
 #include <os2.h>
 #include "textedit.h"
 
+/* The program's icon: Breeze's accessories-text-editor at 16, 32 and 64
+ * pels, written by assets/src/app_icons.sh. A program object of the editor
+ * shows it (its program file's icon); the window takes the icon library's
+ * picture at run time. */
+ICON ID_MAIN textedit.ico
+
 /* File and Edit are drawn by the editor, with the icon library's pictures
  * (MIS_OWNERDRAW: WM_MEASUREITEM, WM_DRAWITEM; ADR-0148 addendum). */
 MENU ID_MAIN

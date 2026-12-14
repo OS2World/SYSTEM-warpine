@@ -54,6 +54,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wpdesk.h>
+#include <wpdisk.h>
+#include <wpdrives.h>
+#include <wprootf.h>
 #include <wptrash.h>
 #include <wplaunch.h>
 #include <wppgm.h>
@@ -1418,9 +1421,14 @@ int main( int argc, char **argv )
     WinRegisterClass( hab, SHELL_CLASS, shell_proc, 0, 0 );
     WinRegisterClass( hab, NOTE_CLASS, note_proc, CS_SIZEREDRAW, sizeof( PVOID ) );
     hwnd_shell = WinCreateWindow( HWND_OBJECT, SHELL_CLASS, "", 0, 0, 0, 0, 0, NULLHANDLE, HWND_TOP, 0, NULL, NULL );
-    /* The SDK's classes, before any record names one. */
+    /* The SDK's classes, before any record names one: an object whose
+     * class is not registered yet comes back as its nearest parent the
+     * library knows (the Drives folder as a plain folder, 2026-12-14). */
     somEnvironmentNew();
     WPTransientNewClass( WPTransient_MajorVersion, WPTransient_MinorVersion );
+    WPDrivesNewClass( WPDrives_MajorVersion, WPDrives_MinorVersion );
+    WPDiskNewClass( WPDisk_MajorVersion, WPDisk_MinorVersion );
+    WPRootFolderNewClass( WPRootFolder_MajorVersion, WPRootFolder_MinorVersion );
     WPProgramNewClass( WPProgram_MajorVersion, WPProgram_MinorVersion );
     WPShadowNewClass( WPShadow_MajorVersion, WPShadow_MinorVersion );
     WPDesktopNewClass( WPDesktop_MajorVersion, WPDesktop_MinorVersion );

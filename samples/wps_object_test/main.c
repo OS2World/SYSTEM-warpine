@@ -2301,6 +2301,24 @@ static void view_checks( void )
         check( "WPProgram: made, its default view OPEN_RUNNING",
                prog && _wpQueryDefaultView( prog ) == OPEN_RUNNING && strcmp( _wpQueryTitle( prog ), "Runner" ) == 0 );
         if( !prog ) goto program_done;
+        /* A program object shows its program file's own icon, and so does
+         * the file in its folder; a program not there keeps the class's.
+         * C:\APPICON.EXE is a copy of this program on drive C (the test
+         * puts it there: this program itself may run from outside the
+         * drives). */
+        {
+            WPObject *file = (WPObject *)_wpclsQueryObjectFromPath( _WPFileSystem, "C:\\APPICON.EXE" );
+            WPObject *app = _wpclsNew( _WPProgram, "Its icon", "EXENAME=C:\\APPICON.EXE", NULL, FALSE );
+            WPObject *none = _wpclsNew( _WPProgram, "Missing", "EXENAME=C:\\NOWHERE\\NONE.EXE", NULL, FALSE );
+            HPOINTER  own = app ? _wpQueryIcon( app ) : NULLHANDLE;
+            check( "WPProgram: its program's own icon", own && own != _wpclsQueryIcon( (M_WPObject *)_WPProgram ) );
+            check( "WPDataFile: a program file shows its own icon", file && _wpQueryIcon( file ) == own );
+            check( "WPProgram: a missing program shows the class's icon",
+                   none && _wpQueryIcon( none ) == _wpclsQueryIcon( (M_WPObject *)_WPProgram ) );
+            if( file ) _wpUnlockObject( file );
+            if( app ) _wpFree( app );
+            if( none ) _wpFree( none );
+        }
         check( "wpQueryProgDetails: the size alone",
                _wpQueryProgDetails( (WPProgram *)prog, NULL, &cb ) && cb > sizeof( PROGDETAILS ) && cb <= sizeof( buf ) );
         cb = sizeof( buf );

@@ -17,7 +17,7 @@ endif
 $(BUILD)/textedit.o: textedit.c textedit.h $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/os2/*.h)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/textedit.res: textedit.rc textedit.h
+$(BUILD)/textedit.res: textedit.rc textedit.h textedit.ico
 	$(OS2_RC) $(OS2_RCFLAGS) $< -o $@
 
 $(BUILD)/textedit.exe: $(BUILD)/textedit.o $(BUILD)/textedit.res $(OS2_CRT0) $(OS2_LIBC)

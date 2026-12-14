@@ -35,7 +35,7 @@ $(BUILD)/note.o: note.c note_res.h $(BUILD)/note.ih
 $(BUILD)/main.o: main.c $(BUILD)/note.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/note.res: note.rc note_res.h
+$(BUILD)/note.res: note.rc note_res.h ../../apps/textedit/textedit.ico
 	mkdir -p $(BUILD)
 	$(OS2_RC) $(OS2_RCFLAGS) $< -o $@
 

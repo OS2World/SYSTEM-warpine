@@ -4,6 +4,11 @@
 #include <os2.h>
 #include "note_res.h"
 
+/* The program's own icon (the Text Editor's, written by
+   assets/src/app_icons.sh): the program object made of this program, and
+   the program's file, show it. */
+ICON NOTE_ICON "../../apps/textedit/textedit.ico"
+
 MENU NOTE_MENU
 BEGIN
     MENUITEM "Read ~aloud", NOTE_READ

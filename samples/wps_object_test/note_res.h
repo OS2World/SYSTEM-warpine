@@ -10,3 +10,5 @@
 /* Note's settings page (a dialog) and its text. */
 #define NOTE_PAGE      310
 #define NOTE_PAGE_TEXT 311
+/* The program's icon: a program object of it shows it. */
+#define NOTE_ICON      1

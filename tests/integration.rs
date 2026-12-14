@@ -5961,6 +5961,10 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
         std::fs::create_dir_all(&own).unwrap();
         std::fs::copy(dir.path().join("wps_object_test.exe"), own.join("APP.EXE")).unwrap();
         std::fs::copy("samples/pm_pointer_test/cross.ptr", own.join("APP.ICO")).unwrap();
+        // A program file with an icon of its own on drive C: its program
+        // object and the file show it (the program itself runs from
+        // outside the drives).
+        std::fs::copy(dir.path().join("wps_object_test.exe"), dir.path().join("warpine/drive_c/APPICON.EXE")).unwrap();
         std::fs::write(own.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.ownicon\"\nname = \"Own icon\"\nversion = \"1\"\nprogram = \"APP.EXE\"\nicon-file = \"APP.ICO\"\n").unwrap();
         wap(&["build".as_ref(), own.as_os_str(), "-o".as_ref(), dir.path().join("warpine/drive_c/OWN.WAP").as_os_str()]);
         // A package of a later format (ADR-0165 addendum), which `wap build`
@@ -5983,7 +5987,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .stdin(Stdio::null()).output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("broke an invariant") && !text.contains("FAIL"), "{compiler}, checked libwps:\n{text}");
-        assert!(text.contains("wps_object_test: done 479/479"), "{compiler}, checked libwps:\n{text}");
+        assert!(text.contains("wps_object_test: done 482/482"), "{compiler}, checked libwps:\n{text}");
         // And it stops at a break: an object listed as holding a lock it
         // was never given.
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test_checked.exe"))
@@ -6012,7 +6016,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 479/479"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 482/482"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
@@ -8229,7 +8233,7 @@ fn gui_pm_track_test_tracks_with_the_pointer_and_the_keyboard() {
 /// — checked by the guest itself.
 #[test]
 fn gui_pm_winutil_test_checks_the_tier_one_pm_calls() {
-    assert_sample_checks_pass("samples/pm_winutil_test/pm_winutil_test.exe", "pm_winutil_test", 97);
+    assert_sample_checks_pass("samples/pm_winutil_test/pm_winutil_test.exe", "pm_winutil_test", 102);
 }
 
 /// pm_paint_test: update rectangles (WinInvalidateRect / WinValidateRect /
@@ -11049,6 +11053,69 @@ fn the_shell_and_its_programs_end_with_the_session_s_desktop() {
     let rest = rest.join().unwrap_or_default();
     assert!(program_end.is_some(), "the program did not end with the session's desktop");
     assert!(shell_end.is_some(), "the shell did not end with the session's desktop: {rest:?}");
+}
+
+/// The desktop opened again looks as it was made: in the second session
+/// the shell brings its objects back from their records, and the
+/// LaunchPad's buttons (the Text Editor's program object, the Drives
+/// folder, the Trash Bin) show the same icons as in the first, where they
+/// were made. The Drives folder came back a plain folder (its class,
+/// `WPDrives`, registered only when the folder was first made), and the
+/// Text Editor's button, a program object showing its class's icon, was
+/// blank (`WinDrawPointer` of `SPTR_PROGRAM`) (2026-12-14).
+#[test]
+fn gui_the_shells_desktop_opened_again_shows_the_same_launchpad() {
+    if !can_run("samples/hello/hello.exe") || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, shell_dir) = install_the_shell(dir.path());
+    let editor = dir.path().join("textedit");
+    std::fs::create_dir(&editor).unwrap();
+    let out = Command::new("make").args(["-s", "-C", "apps/textedit"])
+        .args(["CC=gcc".to_string(), format!("BUILD={}", editor.display()),
+               format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")), format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))])
+        .output().expect("run make");
+    assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let apps = home.join("warpine/drive_c/WARPINE/APPS/TEXTEDIT");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::copy(editor.join("textedit.exe"), apps.join("TEXTEDIT.EXE")).unwrap();
+    // One session: the shell's desktop dumped, then closed (the script's
+    // quit), which ends the shell.
+    let session = |n: u32| -> (usize, usize, Vec<u8>) {
+        let dump = home.join(format!("desktop{n}.ppm"));
+        let script = dir.path().join(format!("session{n}.script"));
+        std::fs::write(&script, format!("5000 dump {}\n5500 quit\n", dump.display())).unwrap();
+        let mut c = Command::new(warpine());
+        c.arg(shell_dir.join("WPSHELL.EXE")).arg("/DESKTOP")
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .env("WARPINE_GUI_SCRIPT", &script)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // A group of its own, ended whole below.
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        let mut shell = c.spawn().expect("start the shell");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut end = None;
+        while end.is_none() && std::time::Instant::now() < deadline {
+            end = shell.try_wait().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // SAFETY: killpg(2) on a process group this test made (its other
+        // members: the desktop server, the bus).
+        unsafe { libc::killpg(shell.id() as i32, libc::SIGKILL); }
+        let _ = shell.wait();
+        assert!(end.is_some(), "session {n}: the shell did not end with its desktop");
+        parse_ppm(&std::fs::read(&dump).unwrap_or_else(|e| panic!("session {n}: no dump: {e}")))
+    };
+    let (w, h, made) = session(1);
+    let (w2, h2, again) = session(2);
+    assert_eq!((w, h), (w2, h2), "the screen's size");
+    // The LaunchPad opens centred near the bottom of the screen.
+    let rows = 96.min(h);
+    let bottom = |rgb: &[u8]| rgb[(h - rows) * w * 3..].to_vec();
+    let differ = bottom(&made).chunks(3).zip(bottom(&again).chunks(3)).filter(|(a, b)| a != b).count();
+    assert_eq!(differ, 0, "the LaunchPad of the desktop opened again differs from the one first made");
 }
 
 /// The Workplace Shell as the session's desktop (ADR-0190): `WPSHELL

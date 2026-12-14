@@ -243,6 +243,25 @@ static void fill( HPS hps, LONG l, LONG b, LONG r, LONG t, LONG rgb )
     WinFillRect( hps, &rc, rgb );
 }
 
+/* How many of the 32 x 32 pels at (x, y) differ from white. */
+static int drawn_pels( HPS hps, LONG x, LONG y )
+{
+    LONG c, r;
+    int  n = 0;
+    for( r = 0; r < 32; r++ )
+        for( c = 0; c < 32; c++ ) n += pel_rgb( hps, x + c, y + r ) != 0xFFFFFF;
+    return( n );
+}
+
+/* A system icon drawn by its handle, as the Workplace classes draw their
+ * class icons (WinQuerySysPointer without a copy): its picture shows. */
+static void system_icon_drawn( HPS hps, const char *what, LONG sptr )
+{
+    fill( hps, 100, 100, 140, 140, 0xFFFFFF );
+    WinDrawPointer( hps, 102, 102, WinQuerySysPointer( HWND_DESKTOP, sptr, FALSE ), DP_NORMAL );
+    check( what, drawn_pels( hps, 102, 102 ) > 0, TRUE );
+}
+
 static void pointer_checks( HWND hwndClient )
 {
     SIZEL            size = { 16, 32 };
@@ -279,6 +298,13 @@ static void pointer_checks( HWND hwndClient )
     fill( hps, 200, 100, 240, 140, 0 );
     WinDrawPointer( hps, 200, 100, hptr, DP_INVERTED );
     check( "WinDrawPointer inverted", pel_rgb( hps, 210, 105 ), 0xFFFFFF );
+    system_icon_drawn( hps, "WinDrawPointer SPTR_PROGRAM", SPTR_PROGRAM );
+    system_icon_drawn( hps, "WinDrawPointer SPTR_FILE", SPTR_FILE );
+    system_icon_drawn( hps, "WinDrawPointer SPTR_FOLDER", SPTR_FOLDER );
+    system_icon_drawn( hps, "WinDrawPointer SPTR_ICONINFORMATION", SPTR_ICONINFORMATION );
+    fill( hps, 100, 100, 140, 140, 0xFFFFFF );
+    WinDrawPointer( hps, 102, 102, WinQuerySysPointer( HWND_DESKTOP, SPTR_ARROW, FALSE ), DP_NORMAL );
+    check( "WinDrawPointer SPTR_ARROW draws nothing", drawn_pels( hps, 102, 102 ), 0 );
     WinReleasePS( hps );
 
     check( "WinDestroyPointer", WinDestroyPointer( hptr ), TRUE );

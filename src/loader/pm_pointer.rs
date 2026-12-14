@@ -82,6 +82,9 @@ const MAX_FILE_ICON_BYTES: usize = 1 << 20;
 /// The largest program `WinLoadFileIcon` reads for its icon (Warpine's
 /// own bound).
 const MAX_PROGRAM_ICON_SOURCE: usize = 16 << 20;
+/// `WrpLoadModuleIcon`'s `idIcon` asking for a module's first icon
+/// resource (resource ids count from 1).
+const FIRST_ICON_RESOURCE: u16 = 0;
 /// The longest module path `WrpLoadModuleIcon` takes (`CCHMAXPATH`).
 const MAX_MODULE_PATH: usize = 260;
 
@@ -172,9 +175,10 @@ pub fn system_shape(sptr: u32) -> PointerShape {
     PointerShape::System(sys)
 }
 
-/// A message-box icon (`SPTR_ICON*`) as a pointer image, hot spot in the
-/// middle.
-fn icon_image(sptr: u32) -> Option<PointerImage> {
+/// A system icon of the assets pack (`SPTR_ICON*`, and the object icons
+/// `SPTR_FILE`, `SPTR_FOLDER`, `SPTR_PROGRAM` …) as a pointer image, hot
+/// spot in the middle.
+pub(super) fn icon_image(sptr: u32) -> Option<PointerImage> {
     let n = super::pm_msgbox::MSGBOX_ICON_SIZE as u32;
     let pels = super::pm_msgbox::icon_pels(sptr)?;
     let rgba = pels.iter().flat_map(|p| match p {
@@ -478,9 +482,12 @@ impl super::Loader {
     /// unconfined Shell reads packages' modules too). A plain module name
     /// is searched for as `DosLoadModule` searches (`find_dll_path`); a
     /// path is read through the drives, inside a `.WAP` too (ADR-0170
-    /// addendum). NULLHANDLE with `PMERR_RESOURCE_NOT_FOUND` for a module
-    /// or resource that is not there (a built-in module has no file);
-    /// freed by `WinDestroyPointer`.
+    /// addendum). `idIcon` 0 asks for the module's first icon resource,
+    /// the one a program file shows (the Workplace classes' program
+    /// objects and program files, 2026-12-14; resource ids count from 1).
+    /// NULLHANDLE with `PMERR_RESOURCE_NOT_FOUND` for a module or resource
+    /// that is not there (a built-in module has no file); freed by
+    /// `WinDestroyPointer`.
     pub(crate) fn wrp_load_module_icon(&self, tid: u32, psz: u32, id: u32) -> ApiResult {
         let name = self.read_guest_string(psz);
         let image = u16::try_from(id).ok().and_then(|id| self.module_icon(&name, id));
@@ -491,7 +498,8 @@ impl super::Loader {
         }
     }
 
-    /// Icon resource `id` of module `name` (see [`Self::wrp_load_module_icon`]).
+    /// Icon resource `id` of module `name`, its first for 0 (see
+    /// [`Self::wrp_load_module_icon`]).
     fn module_icon(&self, name: &str, id: u16) -> Option<(PointerImage, Option<PointerImage>)> {
         use std::io::Read;
         let bytes = if super::lx_loader::is_plain_module_name(name) {
@@ -507,7 +515,11 @@ impl super::Loader {
             super::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, name, MAX_PROGRAM_ICON_SOURCE).ok()?
         };
         let lx = crate::lx::LxFile::parse_any(std::io::Cursor::new(&bytes)).ok()?;
-        let res = lx.resource(crate::lx::header::RT_POINTER, id)?;
+        let res = if id == FIRST_ICON_RESOURCE {
+            lx.first_resource(crate::lx::header::RT_POINTER)?
+        } else {
+            lx.resource(crate::lx::header::RT_POINTER, id)?
+        };
         pointer_from_resource(&lx.resource_bytes(&bytes, res)?)
     }
 
@@ -929,10 +941,20 @@ pub(crate) mod tests {
             assert!(l.shared.pointers.lock_or_recover().mini(h).is_some(), "{name}: with its mini entry");
             assert!(matches!(l.win_destroy_pointer(0, h), ApiResult::Normal(1)));
         }
+        // Id 0: the module's first icon, the one a program file shows.
+        let h = load("C:\\TOOL.EXE", 0);
+        assert!(matches!(l.shared.pointers.lock_or_recover().shape(h), Some(PointerShape::Image(ref i)) if i.width == 32),
+                "id 0: its first icon");
+        assert!(matches!(l.win_destroy_pointer(0, h), ApiResult::Normal(1)));
         assert_eq!(load("C:\\TOOL.EXE", 2), 0, "no icon 2");
         assert_eq!(load("C:\\TOOL.EXE", 0x1_0001), 0, "an id past 16 bits");
         assert_eq!(load("C:\\X.WAP\\BIN\\NONE.EXE", 1), 0, "not in the package");
         assert_eq!(load("NOSUCHMOD", 1), 0, "a module that is nowhere");
+        // A program without icons has no first one either.
+        if let Ok(plain) = std::fs::read("samples/hello/hello.exe") {
+            std::fs::write(dir.path().join("PLAIN.EXE"), plain).unwrap();
+            assert_eq!(load("C:\\PLAIN.EXE", 0), 0, "a program without icons");
+        }
     }
 
     /// Round six's final review: a WE module's icon is read too (its
@@ -993,6 +1015,27 @@ pub(crate) mod tests {
         assert_eq!(larger_render(32, &set.larger, 3.0).map(|h| h.w), Some(64));
         assert!(larger_render(32, &set.larger, 1.0).is_none());
         assert!(larger_render(32, &[], 2.0).is_none());
+    }
+
+    /// The icon assets/src/os2_icon.py writes (the Text Editor's, from
+    /// Breeze): a colour icon of 32 pels with its 16-pel mini entry and its
+    /// 64-pel render, transparent in its corners and drawn in its middle.
+    #[test]
+    fn the_converters_icons_decode_with_their_sizes_and_mask() {
+        let res = include_bytes!("../../apps/textedit/textedit.ico");
+        let set = super::super::pointer_codec::decode_pointer_set(res).expect("an icon");
+        assert_eq!((set.image.width, set.image.height), (32, 32));
+        assert_eq!(set.mini.as_ref().map(|m| (m.width, m.height)), Some((16, 16)));
+        assert_eq!(set.larger.iter().map(|l| l.width).collect::<Vec<_>>(), vec![64]);
+        let alpha = |img: &PointerImage, x: u32, y: u32| img.rgba[((y * img.width + x) * 4 + 3) as usize];
+        for img in [&set.image, &set.larger[0]] {
+            let n = img.width;
+            assert_eq!(alpha(img, 0, 0), 0, "a corner shows through ({n} pels)");
+            assert_eq!(alpha(img, n / 2, n / 2), 0xFF, "the middle is drawn ({n} pels)");
+            let drawn = (0..n * n).filter(|&i| img.rgba[(i * 4 + 3) as usize] == 0xFF).count();
+            let colours: std::collections::HashSet<_> = img.rgba.chunks(4).filter(|p| p[3] == 0xFF).map(|p| (p[0], p[1], p[2])).collect();
+            assert!(drawn > (n * n / 4) as usize && colours.len() > 8, "a picture in colour ({n} pels)");
+        }
     }
 
     #[test]

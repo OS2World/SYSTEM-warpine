@@ -362,13 +362,16 @@ static BOOL package_of( const char *exe, char *pkg )
 }
 
 /* Its own icon; for a package (ADR-0165), or a program inside one, the
- * icon its manifest names; else its class's. */
+ * icon its manifest names; else its program file's own (its first icon
+ * resource, as a program object shows its program's icon); else its
+ * class's. */
 SOM_Scope HPOINTER SOMLINK wppg_wpQueryIcon( WPProgram *somSelf )
 {
     WPProgramData *somThis = WPProgramGetData( somSelf );
     HPOINTER       h = wrp_wps_own_icon( (WPObject *)somSelf );
     char           pkg[CCHMAXPATH];
     if( !h && _exe ) h = wrp_wps_package_icon( package_of( _exe, pkg ) ? pkg : _exe );
+    if( !h && _exe && !package_of( _exe, pkg ) ) h = wrp_wps_program_icon( _exe );
     return( h ? h : WPProgram_parent_WPAbstract_wpQueryIcon( somSelf ) );
 }
 

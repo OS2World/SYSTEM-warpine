@@ -377,7 +377,8 @@ impl super::Loader {
                 // WinDrawPointer(HPS hps, LONG x, LONG y, HPOINTER hptr, ULONG fs) -> BOOL:
                 // its image with its lower-left corner at (x, y); DP_HALFTONED every other
                 // pel, DP_INVERTED the colours inverted, DP_MINI its mini icon. A system
-                // pointer draws nothing.
+                // icon (SPTR_FILE, SPTR_PROGRAM …, the Workplace classes' class icons, by
+                // their handles) draws its picture; a system pointer draws nothing.
                 let (hps, x, y, hptr, fs) = (read_stack(4), read_stack(8) as i32, read_stack(12) as i32, read_stack(16), read_stack(20));
                 // Its arguments in their order, the PS first (round four:
                 // a missing PS failed with no error, after the pointer's).
@@ -387,7 +388,14 @@ impl super::Loader {
                     (mgr.shape(hptr), mgr.mini(hptr))
                 };
                 let Some(shape) = shape else { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_HPTR)) };
-                if let crate::gui::pointer::PointerShape::Image(img) = shape {
+                let image = match shape {
+                    crate::gui::pointer::PointerShape::Image(img) => Some(img),
+                    crate::gui::pointer::PointerShape::System(_) => hptr
+                        .checked_sub(super::pm_pointer::PointerManager::system_handle(0))
+                        .and_then(super::pm_pointer::icon_image)
+                        .map(std::sync::Arc::new),
+                };
+                if let Some(img) = image {
                     let (w, h, top, hi) = drawn_pointer(&img, mini.as_deref(), fs);
                     let argb = top.chunks(w.max(1) as usize).rev().enumerate().flat_map(|(r, row)| {
                         // Rows from the bottom here; the halftone counts
@@ -1029,6 +1037,32 @@ mod tests {
         // A mini bitmap that is none fails the call.
         put_info([1, 0, 0, mask, 0, 0xDEAD, 0]);
         assert_eq!(call(&l, 942, &[HWND_DESKTOP, INFO]), 0);
+    }
+
+    /// WinDrawPointer of a system icon by its handle (no copy), as the
+    /// Workplace classes draw their class icons: the object icons draw
+    /// their pictures, a system pointer nothing (a program object without
+    /// an icon of its own was a blank LaunchPad button, 2026-12-14).
+    #[test]
+    fn system_object_icons_draw_by_their_handles() {
+        use super::super::pm_region::testing::setup;
+        let (l, hwnd, hps) = setup();
+        let surface = l.shared.window_mgr.lock_or_recover().frame_surface(hwnd).expect("a surface");
+        let pels = || {
+            let s = surface.lock_or_recover();
+            (0..s.width as i32).flat_map(|x| (0..s.height as i32).map(move |y| (x, y))).map(|(x, y)| s.pel(x, y)).collect::<Vec<_>>()
+        };
+        let drawn = |sptr: u32| {
+            let before = pels();
+            let hptr = call(&l, 828, &[HWND_DESKTOP, sptr, 0]);
+            assert_ne!(hptr, 0, "SPTR {sptr} has a handle");
+            assert_eq!(call(&l, 732, &[hps, 10, 10, hptr, 0]), 1, "WinDrawPointer SPTR {sptr}");
+            before.iter().zip(&pels()).filter(|(a, b)| a != b).count()
+        };
+        for sptr in [SPTR_PROGRAM, SPTR_FILE, SPTR_FOLDER, SPTR_MULTFILE, SPTR_APPICON] {
+            assert!(drawn(sptr) > 0, "SPTR {sptr} draws its picture");
+        }
+        assert_eq!(drawn(SPTR_ARROW), 0, "a system pointer draws nothing");
     }
 
     /// HiDPI step 5: WinDrawPointer of a system icon carries its 64-pel

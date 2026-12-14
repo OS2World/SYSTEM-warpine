@@ -1622,35 +1622,68 @@ BOOL wrp_wps_is_package( const char *file )
     return( dot && !strchr( dot, '\\' ) && stricmp( dot + 1, "WAP" ) == 0 );
 }
 
-/* The packages whose icons this process has asked for, by path. */
-static struct { char *path; HPOINTER icon; } package_icons[WRP_WPS_MAX_ICONS];
-static ULONG package_count;
+/* Icons read from files, by path, kept for the process (never destroyed):
+ * a file without one is kept too, so it is not read again at each paint. */
+struct icon_cache {
+    struct { char *path; HPOINTER icon; } entries[WRP_WPS_MAX_ICONS];
+    ULONG count;
+};
+
+/* Whether `file` is in `c`, its icon in *h. */
+static BOOL icon_cached( struct icon_cache *c, const char *file, HPOINTER *h )
+{
+    ULONG i;
+    BOOL  known = FALSE;
+    DosEnterCritSec();
+    for( i = 0; i < c->count && !known; i++ )
+        if( stricmp( c->entries[i].path, file ) == 0 ) { *h = c->entries[i].icon; known = TRUE; }
+    DosExitCritSec();
+    return( known );
+}
+
+/* Icon `h` of `file` kept in `c` and given back; one that cannot be kept
+ * (the cache full, no memory) is destroyed and NULLHANDLE given, as each
+ * paint would make another (2026-12-14). */
+static HPOINTER icon_keep( struct icon_cache *c, const char *file, HPOINTER h )
+{
+    char *path = malloc( strlen( file ) + 1 );
+    BOOL  kept = FALSE;
+    if( path ) {
+        strcpy( path, file );
+        DosEnterCritSec();
+        if( c->count < WRP_WPS_MAX_ICONS ) {
+            c->entries[c->count].path = path;
+            c->entries[c->count++].icon = h;
+            kept = TRUE;
+        }
+        DosExitCritSec();
+    }
+    if( kept ) return( h );
+    free( path );
+    if( h ) WinDestroyPointer( h );
+    return( NULLHANDLE );
+}
+
+/* The packages and programs whose icons this process has asked for. */
+static struct icon_cache package_icons, program_icons;
 
 HPOINTER wrp_wps_package_icon( const char *file )
 {
-    HPOINTER       h = NULLHANDLE;
-    ULONG          i;
-    BOOL           known = FALSE;
-    char          *path;
+    HPOINTER h = NULLHANDLE;
     if( !wrp_wps_is_package( file ) ) return( NULLHANDLE );
-    DosEnterCritSec();
-    for( i = 0; i < package_count && !known; i++ )
-        if( stricmp( package_icons[i].path, file ) == 0 ) { h = package_icons[i].icon; known = TRUE; }
-    DosExitCritSec();
-    if( known ) return( h );
+    if( icon_cached( &package_icons, file, &h ) ) return( h );
     /* Asked outside the critical section: it reads the package. */
-    h = WrpLoadPackageIcon( (PCSZ)file, 0 );
-    if( ( path = malloc( strlen( file ) + 1 ) ) == NULL ) return( h );
-    strcpy( path, file );
-    DosEnterCritSec();
-    if( package_count < WRP_WPS_MAX_ICONS ) {
-        package_icons[package_count].path = path;
-        package_icons[package_count++].icon = h;
-        path = NULL;
-    }
-    DosExitCritSec();
-    free( path );
-    return( h );
+    return( icon_keep( &package_icons, file, WrpLoadPackageIcon( (PCSZ)file, 0 ) ) );
+}
+
+HPOINTER wrp_wps_program_icon( const char *file )
+{
+    const char *dot = strrchr( file, '.' );
+    HPOINTER    h = NULLHANDLE;
+    if( !dot || strchr( dot, '\\' ) || stricmp( dot + 1, "EXE" ) != 0 ) return( NULLHANDLE );
+    if( icon_cached( &program_icons, file, &h ) ) return( h );
+    /* Asked outside the critical section: it reads the program's file. */
+    return( icon_keep( &program_icons, file, WrpLoadModuleIcon( (PCSZ)file, 0 ) ) );
 }
 
 HAPP wrp_wps_start_package( const char *file )

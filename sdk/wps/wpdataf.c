@@ -319,9 +319,10 @@ ULONG wrp_wps_programs_by_name( const char *name, WPObject **out )
 
 /* OPEN_RUNNING: the associated program started with the file; without
  * one, the Settings notebook. A package (.WAP, ADR-0165) runs itself. */
-/* Its own icon; a package's, from its manifest (ADR-0165); else its type's
- * from the library (ADR-0164): by its .TYPE's first predefined type, else
- * by its extension; else its class's. */
+/* Its own icon; a package's, from its manifest (ADR-0165); a program's own
+ * (its first icon resource); else its type's from the library (ADR-0164):
+ * by its .TYPE's first predefined type, else by its extension; else its
+ * class's. */
 SOM_Scope HPOINTER SOMLINK wpdf_wpQueryIcon( WPDataFile *somSelf )
 {
     char        name[CCHMAXPATH];
@@ -330,6 +331,9 @@ SOM_Scope HPOINTER SOMLINK wpdf_wpQueryIcon( WPDataFile *somSelf )
     if( own ) return( own );
     /* A package: the icon its manifest names (ADR-0165). */
     if( _wpQueryFilename( (WPFileSystem *)somSelf, name, TRUE ) && ( own = wrp_wps_package_icon( name ) ) != NULLHANDLE )
+        return( own );
+    /* A program: its own icon, when it has one. */
+    if( _wpQueryFilename( (WPFileSystem *)somSelf, name, TRUE ) && ( own = wrp_wps_program_icon( name ) ) != NULLHANDLE )
         return( own );
     if( ( icon = wrp_wps_type_icon_name( _wpQueryType( (WPFileSystem *)somSelf ) ) ) != NULL )
         return( wrp_wps_library_icon( icon, SPTR_FILE ) );

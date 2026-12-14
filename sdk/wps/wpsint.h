@@ -395,6 +395,10 @@ BOOL        wrp_wps_is_package( const char *file );
  * WRP_WPS_MAX_ICONS packages); NULLHANDLE for a package without one, or a
  * file that is no package. */
 HPOINTER    wrp_wps_package_icon( const char *file );
+/* A program file's own icon (its first icon resource, WrpLoadModuleIcon),
+ * read once per process and kept (at most WRP_WPS_MAX_ICONS programs);
+ * NULLHANDLE for a file that is not a program (.EXE) or has none. */
+HPOINTER    wrp_wps_program_icon( const char *file );
 /* Start package `file` (WinStartApp runs its program); its HAPP. */
 HAPP        wrp_wps_start_package( const char *file );
 
